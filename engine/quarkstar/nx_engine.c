@@ -208,7 +208,7 @@ static int bench(int argc, char **argv) {
     char *text = read_text(o.prompt);
     q36_tokens prompt = {0};
     if (!text) return 1;
-    q36_tokenize_rendered_chat(e, text, &prompt);
+    q36_tokenize_text(e, text, &prompt);
     free(text);
     double *itl = malloc((size_t)o.tokens * sizeof *itl);
     int *ids = malloc((size_t)o.tokens * sizeof *ids), rc = 0;
