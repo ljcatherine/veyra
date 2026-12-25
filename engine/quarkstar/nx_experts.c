@@ -20,9 +20,9 @@
 #define O_DIRECT 0
 #endif
 
-/* The drive reads one long piece best with few readers: 12 load 9 GiB in 4 s,
- * 32 take 18 s. Experts from all over it are faster with more. */
-enum { FEW = 12 };
+/* With more than about 8 MiB of reads on their way at once, the console lets
+ * some of them sleep for half a second. 6 MiB already reach its full speed. */
+enum { FLYING = 6 << 20 };
 enum { BLOCK = 4096, PIECES = 128, THREADS_MAX = 96, QUEUE = 1 << 15, PART = 512 << 10, ROWS = 8192, NONE = 0xffff };
 
 /* A use counts for this much less with every token after it. */
@@ -52,7 +52,7 @@ struct reader { _Atomic uint64_t since, at; };
 
 struct nx_experts {
     struct nx_expert_header *head;
-    int fd[PIECES], pieces, threads, want;
+    int fd[PIECES], pieces, threads;
     uint64_t size, spare_bytes;
     struct pool pool[NX_EXPERT_LAYERS];
     struct spare spare[2];
@@ -63,7 +63,7 @@ struct nx_experts {
     pthread_mutex_t mu;
     pthread_cond_t wake;
     bool stop;
-    uint32_t head_at, tail;
+    uint32_t head_at, tail, flying; /* bytes being read */
     struct part queue[QUEUE];
     uint8_t *row;
     int row_token[ROWS];
@@ -118,6 +118,12 @@ static bool read_file(const struct nx_experts *x, uint8_t *buffer, const struct 
     return true;
 }
 
+static bool may_start(const struct nx_experts *x) {
+    if (x->head_at == x->tail) return false;
+    const struct part *p = &x->queue[x->head_at % QUEUE];
+    return p->from || !x->flying || x->flying + p->bytes <= FLYING;
+}
+
 static void *thread_main(void *arg) {
     struct nx_experts *x = arg;
     struct reader *me = &x->reader[atomic_fetch_add(&x->readers, 1)];
@@ -128,9 +134,12 @@ static void *thread_main(void *arg) {
     }
     pthread_mutex_lock(&x->mu);
     for (;;) {
-        while (!x->stop && x->head_at == x->tail) pthread_cond_wait(&x->wake, &x->mu);
+        while (!x->stop && !may_start(x)) pthread_cond_wait(&x->wake, &x->mu);
         if (x->stop) break;
         const struct part p = x->queue[x->head_at++ % QUEUE];
+        const uint32_t flies = p.from ? 0 : p.bytes;
+        x->flying += flies;
+        if (may_start(x)) pthread_cond_signal(&x->wake); /* whoever it was meant for may have found no room */
         pthread_mutex_unlock(&x->mu);
         bool ok = true;
         atomic_store_explicit(&me->at, p.at, memory_order_relaxed);
@@ -141,6 +150,7 @@ static void *thread_main(void *arg) {
         if (!ok) atomic_store(&p.ticket->failed, true);
         atomic_fetch_sub_explicit(&p.ticket->left, 1, memory_order_release);
         pthread_mutex_lock(&x->mu);
+        x->flying -= flies;
     }
     pthread_mutex_unlock(&x->mu);
     free(buffer);
@@ -231,8 +241,7 @@ struct nx_experts *nx_experts_open(const char *folder, uint64_t model_bytes) {
     int threads = want ? atoi(want) : 32;
     if (threads < 1) threads = 1;
     if (threads > THREADS_MAX) threads = THREADS_MAX;
-    x->want = threads;
-    more_threads(x, threads < FEW ? threads : FEW);
+    more_threads(x, threads);
     if (!x->threads) { nx_experts_close(x); return NULL; }
     return x;
 }
@@ -341,9 +350,7 @@ bool nx_experts_load(struct nx_experts *x) {
         for (uint32_t i = 0; i < p->slots; i++) p->expert[i] = e->order[i], p->slot[e->order[i]] = (uint16_t)i;
         submit(x, &t, e->offset, NULL, p->memory, (uint64_t)p->slots * e->record);
     }
-    const bool ok = finish(&t);
-    more_threads(x, x->want);
-    return ok;
+    return finish(&t);
 }
 
 static void age(struct pool *p, uint32_t tokens) {

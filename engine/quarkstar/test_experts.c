@@ -46,7 +46,12 @@ static bool holds(const struct nx_expert_header *h, uint32_t layer, uint32_t exp
     uint32_t place = 0;
     while (l->order[place] != expert) place++;
     const uint32_t bytes = l->bytes[0] + l->bytes[1] + l->bytes[2];
-    return plain(l->offset + (uint64_t)place * l->record, want, bytes) && !memcmp(want, memory, bytes);
+    if (!plain(l->offset + (uint64_t)place * l->record, want, bytes)) { printf("cannot read expert %u of layer %u\n", expert, layer); return false; }
+    uint32_t from = 0, wrong = 0, last = 0;
+    for (uint32_t i = 0; i < bytes; i++) if (want[i] != memory[i] && (last = i, !wrong++)) from = i;
+    if (wrong) printf("expert %u of layer %u, place %u at %llu: %u of %u bytes differ, from %u to %u\n", expert, layer, place,
+                      (unsigned long long)(l->offset + (uint64_t)place * l->record), wrong, bytes, from, last);
+    return !wrong;
 }
 
 /* A pack of five layers whose records cross the edge between two pieces. */

@@ -1006,7 +1006,7 @@ static void *stream_main(void *arg) {
     for (off_t at; (at = __atomic_fetch_add(&r->at, (off_t)r->chunk, __ATOMIC_RELAXED)) < r->end;) {
         const double t = now();
         if (pread(r->fd[at >> 29], to, r->chunk, at & ((1 << 29) - 1)) != (ssize_t)r->chunk) r->failed = true;
-        const double took = now() - t;
+        double took = now() - t;
         double worst = r->worst;
         while (took > worst && !__atomic_compare_exchange(&r->worst, &worst, &took, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
         if (took > 0.02) __atomic_fetch_add(&r->slow, 1, __ATOMIC_RELAXED);

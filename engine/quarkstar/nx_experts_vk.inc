@@ -6,7 +6,7 @@
  * of microseconds, where submitting again would take a hundred.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 
-enum { NX_POLLS = 4000000 }; /* a second or two, then the GPU gives up */
+enum { NX_POLLS = 16000000 }; /* about two seconds, then the GPU gives up */
 
 static struct {
     struct nx_experts *x;
