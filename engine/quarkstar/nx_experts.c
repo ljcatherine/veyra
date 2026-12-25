@@ -260,6 +260,22 @@ uint64_t nx_experts_plan(struct nx_experts *x, uint32_t layers, uint64_t budget,
     return used;
 }
 
+uint64_t nx_experts_fit(struct nx_experts *x, uint32_t layers, uint64_t budget) {
+    uint64_t best = 0, most = 0;
+    double fewest = 0;
+    if (layers > x->head->layers) layers = x->head->layers;
+    for (uint32_t l = 0; l < layers; l++) if (x->head->layer[l].record > most) most = x->head->layer[l].record;
+    for (uint64_t spare = 8 * most; spare <= 128 * most && 2 * spare < budget; spare += 4 * most) {
+        double missing = 0;
+        if (nx_experts_plan(x, layers, budget - 2 * spare, spare) > budget - 2 * spare) continue;
+        for (uint32_t l = 0; l < layers; l++)
+            for (uint32_t i = x->pool[l].slots; i < NX_EXPERTS; i++) missing += x->head->layer[l].use[x->head->layer[l].order[i]];
+        if (!best || missing < fewest) best = spare, fewest = missing;
+    }
+    if (best) nx_experts_plan(x, layers, budget - 2 * best, best);
+    return best;
+}
+
 uint32_t nx_experts_slots(const struct nx_experts *x, uint32_t layer) { return x->pool[layer].slots; }
 void nx_experts_place(struct nx_experts *x, uint32_t layer, uint8_t *memory) { x->pool[layer].memory = memory; }
 
@@ -460,3 +476,99 @@ struct nx_expert_stats nx_experts_stats(struct nx_experts *x, bool reset) {
     if (reset) memset(&x->stats, 0, sizeof x->stats);
     return s;
 }
+
+/* The post. */
+
+struct question { uint16_t layer, tokens; uint32_t number; };
+struct nx_pager {
+    struct nx_experts *x;
+    volatile uint32_t *mail;
+    uint32_t layers;
+    pthread_t thread;
+    pthread_mutex_t mu;
+    pthread_cond_t wake;
+    bool asleep;
+    atomic_bool stop, failed;
+    atomic_uint asked, answered;
+    struct question question[NX_LETTERS];
+};
+
+static bool serve(struct nx_pager *p, const struct question *q, volatile uint32_t *letter) {
+    const bool list = q->tokens <= NX_LIST_TOKENS;
+    const uint32_t n = list ? 8 * q->tokens : NX_EXPERTS, tag = q->number << 16;
+    uint16_t ids[8 * NX_LIST_TOKENS], slots[NX_EXPERTS] = {0};
+    uint32_t uses[NX_EXPERTS], v;
+    for (uint32_t i = 0; i < n; i++) {
+        while (((v = letter[i]) & 0xffff0000u) != tag) {
+            if (atomic_load_explicit(&p->stop, memory_order_relaxed)) return false;
+            __builtin_ia32_pause();
+        }
+        if (list) ids[i] = (uint16_t)v;
+        else uses[i] = v & 0xffffu;
+    }
+    /* The GPU gets an answer whatever happens: it is waiting. */
+    bool ok = !atomic_load(&p->failed);
+    ok = ok && (list ? nx_experts_need(p->x, q->layer, ids, n, slots) : nx_experts_batch(p->x, q->layer, q->tokens, uses, slots));
+    __builtin_ia32_sfence(); /* the experts first */
+    for (uint32_t i = 0; i < n; i++) letter[NX_LETTER_ANSWER + i] = tag | (ok ? slots[i] : 0);
+    __builtin_ia32_sfence();
+    /* A prompt's last layer runs for its last token alone, so nothing is read ahead for it. */
+    return ok && nx_experts_after(p->x, q->layer, list ? p->layers : p->layers - 1, q->tokens);
+}
+
+static void *pager_main(void *arg) {
+    struct nx_pager *p = arg;
+    while (!atomic_load(&p->stop)) {
+        const uint32_t i = atomic_load_explicit(&p->answered, memory_order_relaxed);
+        if (i == atomic_load(&p->asked)) {
+            pthread_mutex_lock(&p->mu);
+            p->asleep = true;
+            while (!atomic_load(&p->stop) && i == atomic_load(&p->asked)) pthread_cond_wait(&p->wake, &p->mu);
+            p->asleep = false;
+            pthread_mutex_unlock(&p->mu);
+            continue;
+        }
+        const struct question q = p->question[i % NX_LETTERS];
+        if (!serve(p, &q, p->mail + i % NX_LETTERS * NX_LETTER)) atomic_store(&p->failed, true);
+        atomic_store_explicit(&p->answered, i + 1, memory_order_release);
+    }
+    return NULL;
+}
+
+struct nx_pager *nx_pager_start(struct nx_experts *x, volatile uint32_t *mail, uint32_t layers) {
+    struct nx_pager *p = calloc(1, sizeof *p);
+    if (!p) return NULL;
+    p->x = x, p->mail = mail, p->layers = layers;
+    for (uint32_t i = 0; i < NX_MAIL_WORDS; i++) mail[i] = 0;
+    pthread_mutex_init(&p->mu, NULL);
+    pthread_cond_init(&p->wake, NULL);
+    if (pthread_create(&p->thread, NULL, pager_main, p)) { free(p); return NULL; }
+    return p;
+}
+
+void nx_pager_stop(struct nx_pager *p) {
+    if (!p) return;
+    pthread_mutex_lock(&p->mu);
+    atomic_store(&p->stop, true);
+    pthread_cond_signal(&p->wake);
+    pthread_mutex_unlock(&p->mu);
+    pthread_join(p->thread, NULL);
+    free(p);
+}
+
+bool nx_pager_ask(struct nx_pager *p, uint32_t layer, uint32_t tokens, uint32_t *at, uint32_t *number) {
+    const uint32_t i = atomic_load_explicit(&p->asked, memory_order_relaxed);
+    if (atomic_load(&p->failed) || !tokens || tokens > 4096 || nx_pager_behind(p) >= NX_LETTERS - 1) return false;
+    *at = i % NX_LETTERS * NX_LETTER;
+    *number = i % 65535 + 1; /* never the 0 of an empty letter */
+    pthread_mutex_lock(&p->mu);
+    p->question[i % NX_LETTERS] = (struct question){(uint16_t)layer, (uint16_t)tokens, *number};
+    atomic_store(&p->asked, i + 1);
+    if (p->asleep) pthread_cond_signal(&p->wake);
+    pthread_mutex_unlock(&p->mu);
+    return true;
+}
+
+uint32_t nx_pager_behind(const struct nx_pager *p) { return atomic_load(&p->asked) - atomic_load(&p->answered); }
+
+bool nx_pager_ok(const struct nx_pager *p) { return !atomic_load(&p->failed) && !p->mail[NX_MAIL_DEAD]; }

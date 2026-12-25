@@ -35,19 +35,10 @@ static double now(void) {
     return t.tv_sec + t.tv_nsec * 1e-9;
 }
 
-#ifdef __PROSPERO__
-size_t sceKernelGetDirectMemorySize(void);
-int sceKernelAvailableDirectMemorySize(int64_t start, int64_t end, size_t alignment, int64_t *address, size_t *size);
-/* The largest free block: the pool is one block until something fragments it. */
 static double free_gib(void) {
-    int64_t at = 0;
-    size_t size = 0;
-    if (sceKernelAvailableDirectMemorySize(0, (int64_t)sceKernelGetDirectMemorySize(), 1u << 16, &at, &size)) return -1;
-    return size / 1073741824.0;
+    const uint64_t left = nx_free_memory();
+    return left ? left / 1073741824.0 : -1;
 }
-#else
-static double free_gib(void) { return -1; }
-#endif
 
 static int by_value(const void *a, const void *b) {
     double x = *(const double *)a, y = *(const double *)b;
@@ -166,6 +157,21 @@ static struct guess guess(const float *logits, int vocab, int target) {
     return g;
 }
 
+/* What the experts on the drive cost since the last call. */
+static void paged(q36_engine *e, const char *what, int tokens, bool print) {
+    static struct nx_expert_stats last;
+    struct nx_experts *x = q36_engine_nx_experts(e);
+    if (!x) return;
+    const struct nx_expert_stats s = nx_experts_stats(x, false);
+    if (print)
+        printf("{\"paged\":\"%s\",\"missed_per_token\":%.3f,\"stalls_per_token\":%.3f,\"wait_ms_per_token\":%.3f,\"worst_ms\":%.2f,"
+               "\"hit_rate\":%.5f,\"read_gib\":%.3f,\"ahead\":%llu,\"moved\":%llu}\n", what, (double)(s.missed - last.missed) / tokens,
+               (double)(s.stalls - last.stalls) / tokens, (s.seconds - last.seconds) * 1e3 / tokens, s.worst * 1e3,
+               s.asked > last.asked ? 1 - (double)(s.missed - last.missed) / (s.asked - last.asked) : 1.0, (s.bytes - last.bytes) / 1073741824.0,
+               (unsigned long long)(s.ahead - last.ahead), (unsigned long long)(s.moved - last.moved));
+    last = s;
+}
+
 static int predict(q36_session *s, const struct options *o, const q36_tokens *text, int size) {
     char err[256] = "";
     struct guess *g = malloc((size_t)o->tokens * sizeof *g);
@@ -192,6 +198,7 @@ static int run(q36_engine *e, q36_session *s, const struct options *o, const q36
 #ifndef Q36_NO_GPU
     q36_gpu_prof_reset();
 #endif
+    paged(e, "", 1, false);
     double t0 = now();
     if (q36_session_sync(s, &prefix, err, sizeof err)) { printf("FAIL prefill of %d: %s\n", size, err); return 1; }
     int token = q36_session_argmax_excluding(s, eos);
@@ -206,6 +213,7 @@ static int run(q36_engine *e, q36_session *s, const struct options *o, const q36
 #endif
 
     if (o->nll && number >= 0) return predict(s, o, prompt, size);
+    paged(e, "prompt", size, number >= 0);
     bool spec = q36_engine_mtp_draft_tokens(e) > 1;
     int made = 0, steps = 0;
     double begin = now(), last = begin;
@@ -227,6 +235,7 @@ static int run(q36_engine *e, q36_session *s, const struct options *o, const q36
     if (getenv("NX_PROF")) q36_gpu_prof_report("decode");
 #endif
     if (o->logits && number == 0 && !save(o->logits, "tokens", size, ids, made * sizeof *ids)) return 1;
+    paged(e, "generated", made, true);
     double max = 0;
     qsort(itl, (size_t)steps, sizeof *itl, by_value);
     max = itl[steps - 1];

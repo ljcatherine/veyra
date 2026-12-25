@@ -47,6 +47,9 @@ bool nx_model_copy(void *dst, const void *src, uint64_t bytes);
 /* Bytes read and seconds spent in nx_model_copy and nx_model_need so far. */
 void nx_model_io_stats(uint64_t *bytes, double *seconds);
 
+/* Bytes the GPU can still get in one piece, 0 if the system does not say. */
+uint64_t nx_free_memory(void);
+
 /* With NX_ROUTE_TRACE=FILE, appends which experts each token used: one byte
  * for the layer, then one per expert. The tokens of a batch follow in order. */
 bool nx_route_tracing(void);

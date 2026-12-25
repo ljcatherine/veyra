@@ -6,6 +6,7 @@
  *
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -84,7 +85,6 @@ static int make(void) {
     return 0;
 }
 
-enum { SPARE = 90 };
 static uint8_t *memory[NX_EXPERT_LAYERS], *spare[2];
 
 static uint8_t *at_slot(struct nx_experts *x, uint32_t layer, uint32_t slot) {
@@ -96,11 +96,11 @@ static struct nx_experts *start(uint32_t layers, uint64_t model_bytes, uint64_t 
     struct nx_experts *x = nx_experts_open(folder, model_bytes);
     if (!x) return NULL;
     const struct nx_expert_header *h = nx_experts_header(x);
-    *most = 0;
-    for (uint32_t l = 0; l < layers; l++) if (h->layer[l].record > *most) *most = h->layer[l].record;
-    *most *= SPARE;
-    const uint64_t used = nx_experts_plan(x, layers, budget, *most);
-    if (used > budget) { printf("FAIL %llu bytes of slots do not fit in %llu\n", (unsigned long long)used, (unsigned long long)budget); return NULL; }
+    uint64_t used = 0;
+    *most = nx_experts_fit(x, layers, budget);
+    for (uint32_t l = 0; l < layers; l++) used += (uint64_t)nx_experts_slots(x, l) * h->layer[l].record;
+    if (!*most || used + 2 * *most > budget) { printf("FAIL %llu bytes of slots and 2 x %llu do not fit in %llu\n", (unsigned long long)used, (unsigned long long)*most, (unsigned long long)budget); return NULL; }
+    printf("%.2f GiB of slots, 2 x %.0f MiB on the way\n", used / 1073741824.0, *most / 1048576.0);
     for (uint32_t l = 0; l < layers; l++) {
         if (posix_memalign((void **)&memory[l], 4096, (size_t)nx_experts_slots(x, l) * h->layer[l].record)) return NULL;
         nx_experts_place(x, l, memory[l]);
@@ -108,6 +108,61 @@ static struct nx_experts *start(uint32_t layers, uint64_t model_bytes, uint64_t 
     for (int i = 0; i < 2; i++) if (posix_memalign((void **)&spare[i], 4096, *most)) return NULL;
     nx_experts_spare(x, spare[0], spare[1], *most);
     return nx_experts_load(x) ? x : NULL;
+}
+
+/* What the GPU does: asks, waits, and only then uses the slots. It runs
+ * behind the thread that announces its questions. */
+struct step { uint32_t layer, tokens, at, number; };
+enum { STEPS = 3000 };
+static struct step step[STEPS];
+static volatile uint32_t mail[NX_MAIL_WORDS], announced;
+static struct nx_experts *served;
+static int wrong;
+
+static void *gpu_main(void *unused) {
+    const struct nx_expert_header *h = nx_experts_header(served);
+    uint64_t seed = 12345;
+    for (uint32_t s = 0; s < STEPS; s++) {
+        while (s >= __atomic_load_n(&announced, __ATOMIC_ACQUIRE)) __builtin_ia32_pause();
+        const struct step q = step[s];
+        const uint32_t tag = q.number << 16;
+        const bool list = q.tokens <= NX_LIST_TOKENS;
+        uint32_t id[8 * NX_LIST_TOKENS], uses[NX_EXPERTS] = {0};
+        for (uint32_t i = 0; i < 8 * q.tokens; i++) {
+            seed ^= seed << 13, seed ^= seed >> 7, seed ^= seed << 17;
+            const uint32_t e = h->layer[q.layer].order[seed % (seed / 256 % 256 + 1)];
+            uses[e]++;
+            if (list) id[i] = e;
+        }
+        const uint32_t n = list ? 8 * q.tokens : NX_EXPERTS;
+        for (uint32_t i = 0; i < n; i++) mail[q.at + i] = tag | (list ? id[i] : uses[i]);
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t v;
+            while (((v = mail[q.at + NX_LETTER_ANSWER + i]) & 0xffff0000u) != tag) __builtin_ia32_pause();
+            const uint32_t e = list ? id[i] : i;
+            if ((list || uses[i]) && (e + s) % 7 == 0) wrong += !holds(h, q.layer, e, at_slot(served, q.layer, v & 0xffffu));
+        }
+    }
+    return unused;
+}
+
+static int post_test(struct nx_experts *x, uint32_t layers) {
+    pthread_t gpu;
+    served = x;
+    struct nx_pager *p = nx_pager_start(x, mail, layers);
+    CHECK(p && !pthread_create(&gpu, NULL, gpu_main, NULL));
+    for (uint32_t s = 0, layer = 0, tokens = 1; s < STEPS; s++, layer = (layer + 1) % layers) {
+        if (!layer) tokens = next() % 3 ? 1 : 1 + (uint32_t)(next() % 512);
+        while (nx_pager_behind(p) > 100) usleep(50);
+        step[s] = (struct step){.layer = layer, .tokens = tokens};
+        CHECK(nx_pager_ask(p, layer, tokens, &step[s].at, &step[s].number));
+        __atomic_store_n(&announced, s + 1, __ATOMIC_RELEASE);
+        if (s % 400 == 399) usleep(20000); /* long enough for the pager to go to sleep */
+    }
+    pthread_join(gpu, NULL);
+    CHECK(!wrong && nx_pager_ok(p));
+    nx_pager_stop(p);
+    return 0;
 }
 
 static int random_test(void) {
@@ -122,7 +177,8 @@ static int random_test(void) {
     CHECK(x = start(LAYERS, 12345, budget, &most));
     const struct nx_expert_header *h = nx_experts_header(x);
     for (uint32_t l = 0; l < LAYERS; l++) {
-        CHECK(nx_experts_slots(x, l) >= NX_EXPERTS - SPARE && nx_experts_slots(x, l) <= NX_EXPERTS);
+        CHECK(nx_experts_slots(x, l) >= 128 && nx_experts_slots(x, l) <= NX_EXPERTS);
+        CHECK((uint64_t)(NX_EXPERTS - nx_experts_slots(x, l)) * h->layer[l].record <= most);
         for (uint32_t i = 0; i < nx_experts_slots(x, l); i++) CHECK(holds(h, l, h->layer[l].order[i], at_slot(x, l, i)));
     }
     for (int round = 0; round < 400; round++) {
@@ -159,6 +215,7 @@ static int random_test(void) {
         CHECK(nx_experts_embedding(x, tokens, 512, rows));
         for (int i = 0; i < 512; i += 7) CHECK(plain(h->embedding + (uint64_t)tokens[i] * 4096, row, 4096) && !memcmp(row, rows + i * 4096, 4096));
     }
+    if (post_test(x, LAYERS)) return 1;
     tokens[0] = 20000;
     CHECK(!nx_experts_embedding(x, tokens, 1, rows)); /* past the end */
     const struct nx_expert_stats s = nx_experts_stats(x, true);

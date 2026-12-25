@@ -1,0 +1,199 @@
+/* The GPU's half of nx_experts.h, for q36_vulkan.c, which includes it.
+ *
+ * All layers of a step are recorded and submitted as if every expert were in
+ * memory. Behind each router the GPU asks for the experts it chose and waits,
+ * inside the command buffer, for the slots a thread answers with: a round trip
+ * of microseconds, where submitting again would take a hundred.
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+
+enum { NX_POLLS = 4000000 }; /* a second or two, then the GPU gives up */
+
+static struct {
+    struct nx_experts *x;
+    struct nx_pager *pager;
+    uint32_t layers;
+    q36_gpu_tensor *pool[NX_EXPERT_LAYERS], *spare[2], *mail, *map;
+    q36_vk_kernel page[4], row[2][32], tile[2][32][3];
+} nx_paged;
+
+bool q36_gpu_nx_paged(void) { return nx_paged.pager != NULL; }
+
+static void nx_paged_free_unlocked(void) {
+    nx_pager_stop(nx_paged.pager);
+    for (uint32_t i = 0; i < NX_EXPERT_LAYERS; i++) if (nx_paged.pool[i]) q36_vk_tensor_free_unlocked(nx_paged.pool[i]);
+    for (uint32_t i = 0; i < 2; i++) if (nx_paged.spare[i]) q36_vk_tensor_free_unlocked(nx_paged.spare[i]);
+    if (nx_paged.mail) q36_vk_tensor_free_unlocked(nx_paged.mail);
+    if (nx_paged.map) q36_vk_tensor_free_unlocked(nx_paged.map);
+    for (uint32_t i = 0; i < 4; i++) q36_vk_kernel_destroy(&nx_paged.page[i]);
+    for (uint32_t d = 0; d < 2; d++) for (uint32_t t = 0; t < 32; t++) {
+        q36_vk_kernel_destroy(&nx_paged.row[d][t]);
+        for (uint32_t p = 0; p < 3; p++) q36_vk_kernel_destroy(&nx_paged.tile[d][t][p]);
+    }
+    memset(&nx_paged, 0, sizeof nx_paged);
+}
+
+void q36_gpu_nx_experts_stop(void) {
+    if (!nx_paged.x) return;
+    q36_gpu_synchronize();
+    pthread_mutex_lock(&q36_vk_mu);
+    nx_paged_free_unlocked();
+    pthread_mutex_unlock(&q36_vk_mu);
+}
+
+/* Gives the experts of the first layers layers budget bytes, and fills them. */
+int q36_gpu_nx_experts_start(struct nx_experts *x, uint32_t layers, uint64_t budget) {
+    const struct nx_expert_header *h = nx_experts_header(x);
+    const uint64_t spare = layers <= h->layers ? nx_experts_fit(x, layers, budget) : 0;
+    if (!spare || nx_paged.x) {
+        fprintf(stderr, "nexus: %.2f GiB is too little for the experts of %u layers\n", budget / 1073741824.0, layers);
+        return 0;
+    }
+    if (!q36_gpu_qwen4_native() || !q36_gpu_inkling_int16() || !q36_vk.ink_tiled || !q36_vk.subgroup_arithmetic) {
+        fprintf(stderr, "nexus: this GPU cannot run experts from the drive\n");
+        return 0;
+    }
+    pthread_mutex_lock(&q36_vk_mu);
+    nx_paged.x = x;
+    nx_paged.layers = layers;
+    bool ok = true;
+    uint64_t slots = 0;
+    for (uint32_t l = 0; ok && l < layers; l++) {
+        const uint64_t bytes = (uint64_t)nx_experts_slots(x, l) * h->layer[l].record;
+        slots += bytes;
+        q36_gpu_tensor *t = nx_paged.pool[l] = q36_vk_tensor_alloc_kind_unlocked(bytes, true, false);
+        ok = t && t->data;
+        if (ok) t->weight_only = true, nx_experts_place(x, l, t->data);
+    }
+    for (uint32_t i = 0; ok && i < 2; i++) {
+        q36_gpu_tensor *t = nx_paged.spare[i] = q36_vk_tensor_alloc_kind_unlocked(spare, true, false);
+        ok = t && t->data;
+        if (ok) t->weight_only = true;
+    }
+    if (ok) {
+        nx_experts_spare(x, nx_paged.spare[0]->data, nx_paged.spare[1]->data, spare);
+        nx_paged.mail = q36_vk_tensor_alloc_kind_unlocked(NX_MAIL_WORDS * 4, false, true);
+        nx_paged.map = q36_vk_tensor_alloc_kind_unlocked(NX_EXPERTS * 4, true, true);
+        ok = nx_paged.mail && nx_paged.map;
+    }
+    for (uint32_t i = 0; i < 4; i++) {
+        /* The question reads ids and writes mail. The wait writes both. */
+        nx_paged.page[i] = Q36_VK_KERNEL("vulkan/nx_page.spv", 2, 16, i % 2 ? 3 : 2);
+        nx_paged.page[i].tokens = i;
+    }
+    for (uint32_t down = 0; down < 2; down++) for (uint32_t type = 0; type < 32; type++) {
+        const bool k = (type >= 12 && type <= 14) || type == 23;
+        q36_vk_kernel *row = &nx_paged.row[down][type];
+        *row = Q36_VK_KERNEL("vulkan/quant_matvec_nx.spv", 5, 28, 4);
+        row->tokens = (k ? 3 : 2) * Q36_VK_INK_ALT_WEIGHT + 64 * (down ? 512 : 2048) + type;
+        for (uint32_t i = 0; i < 3; i++) {
+            nx_paged.tile[down][type][i] = *row;
+            nx_paged.tile[down][type][i].path = "vulkan/qwen4_iq_tile_nx.spv";
+            nx_paged.tile[down][type][i].tokens += i * Q36_VK_QWEN4_IQ_PATHS;
+        }
+    }
+    const uint64_t begin = q36_vk_now_ns();
+    ok = ok && nx_experts_load(x) && (nx_paged.pager = nx_pager_start(x, (volatile uint32_t *)nx_paged.mail->data, layers));
+    if (ok) {
+        const double seconds = (q36_vk_now_ns() - begin) * 1e-9;
+        uint64_t all = 0;
+        for (uint32_t l = 0; l < layers; l++) all += (uint64_t)NX_EXPERTS * h->layer[l].record;
+        fprintf(stderr, "nexus: %.2f of %.2f GiB of experts in memory, 2 x %.0f MiB on the way, read in %.1f s\n",
+                slots / 1073741824.0, all / 1073741824.0, spare / 1048576.0, seconds);
+    } else {
+        fprintf(stderr, "nexus: cannot load the experts\n");
+        nx_paged_free_unlocked();
+    }
+    pthread_mutex_unlock(&q36_vk_mu);
+    return ok;
+}
+
+/* False once an expert could not be read, or came too late for the GPU. */
+bool q36_gpu_nx_experts_ok(void) { return !nx_paged.pager || nx_pager_ok(nx_paged.pager); }
+
+/* What the GPU wrote goes to the CPU, and what the CPU wrote to the GPU. */
+static int nx_host_barrier_unlocked(void) {
+    VkCommandBuffer cmd;
+    if (!q36_vk_begin_batch_unlocked(&cmd)) return 0;
+    const VkPipelineStageFlags stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
+    const VkMemoryBarrier barrier = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_HOST_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                         VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+    };
+    vkCmdPipelineBarrier(cmd, stages, stages, 0, 1, &barrier, 0, NULL, 0, NULL);
+    q36_vk_hazard_reset();
+    return 1;
+}
+
+/* Part 0, 1 or 2 (gate, up, down) of the chosen experts. In tiles, those that
+ * have a slot run first, then those in the spare buffer. */
+static int nx_expert_run_unlocked(uint32_t il, unsigned part, const q36_gpu_tensor *in, const q36_gpu_tensor *out,
+                                  const q36_gpu_tensor *ids, uint32_t tokens, uint32_t tiles) {
+    static const char *names[2][3] = {{"nx_gate", "nx_up", "nx_down"}, {"nx_gate_tile", "nx_up_tile", "nx_down_tile"}};
+    const struct nx_expert_layer *l = &nx_experts_header(nx_paged.x)->layer[il];
+    const bool down = part == 2;
+    const uint32_t type = l->type[part], width = down ? 512 : 2048, rows = down ? 2048 : 512, slots = nx_experts_slots(nx_paged.x, il);
+    const uint32_t paths = tiles ? q36_vk_qwen4_expert_paths(tokens) : 0;
+    const uint64_t at = part == 0 ? 0 : part == 1 ? l->bytes[0] : (uint64_t)l->bytes[0] + l->bytes[1];
+    q36_vk_kernel *kernel = tiles ? &nx_paged.tile[down][type][paths < 16 ? paths / 4 : 0] : &nx_paged.row[down][type];
+    q36_gpu_tensor *tables = type == 21 || type == 29 ? q36_vk_iq_tables_unlocked() : q36_vk_ink_tables_unlocked();
+    int ok = tables != NULL;
+    for (unsigned spare = 0; ok && spare < (tiles && slots < NX_EXPERTS ? 2u : 1u); spare++) {
+        q36_gpu_tensor *root = spare ? nx_paged.spare[il % 2] : nx_paged.pool[il];
+        q36_gpu_tensor weights = {.owner = root, .offset = at, .bytes = root->bytes - at};
+        const q36_gpu_tensor *b[5] = {&weights, in, out, tables, ids};
+        const uint32_t p[7] = {paths ? paths : width, rows, width / 256 * nx_expert_block(type), down ? 2 : 1, l->record,
+                               spare ? slots : 0, spare ? 2 * NX_EXPERTS : slots};
+        ok = q36_vk_run_unlocked(names[tiles != 0][part], kernel, b, p, sizeof p, rows / (tiles ? 16 : 8), tiles ? tiles : 8, tiles ? 1 : tokens);
+    }
+    return ok;
+}
+
+/* The experts of one layer, like q36_gpu_qwen4_experts(): t holds the outputs,
+ * gate, up, gate again, the quantized product, the router's choice, the input. */
+int q36_gpu_nx_experts(q36_gpu_tensor *const t[7], uint32_t il, uint32_t tokens) {
+    if (!nx_paged.pager || il >= nx_paged.layers || !tokens || tokens > Q36_GPU_QWEN4_BATCH_MAX) return 0;
+    const bool list = tokens <= NX_LIST_TOKENS;
+    const unsigned paths = q36_vk_qwen4_expert_paths(tokens);
+    const uint32_t tiles = list ? 0 : q36_vk_moe_tile_bound(8 * tokens, NX_EXPERTS, paths);
+    const uint64_t panel = (uint64_t)tiles * paths * 129 * 4, plan_at = t[0]->bytes >= 65536 ? t[0]->bytes - 65536 : 0;
+    if (tiles && (panel * 8 > plan_at || panel * 2 > t[3]->bytes || (uint64_t)tiles * (paths + 1) * 4 > 65536)) {
+        fprintf(stderr, "nexus: a batch of %u has no room for its experts\n", tokens);
+        return 0;
+    }
+    pthread_mutex_lock(&q36_vk_mu);
+    int ok = 1;
+    if (nx_pager_behind(nx_paged.pager) > NX_LETTERS / 2) {
+        /* Letters are used again once their answer has been read. */
+        ok = q36_vk_submit_eager_unlocked(false);
+        while (ok && nx_pager_behind(nx_paged.pager) > NX_LETTERS / 2 && q36_gpu_nx_experts_ok()) nx_cpu_relax();
+    }
+    uint32_t page[4] = {0, 0, tokens, NX_POLLS};
+    ok = ok && nx_pager_ask(nx_paged.pager, il, tokens, &page[0], &page[1]);
+    const q36_gpu_tensor *question[2] = {t[5], nx_paged.mail}, *answer[2] = {list ? t[5] : nx_paged.map, nx_paged.mail};
+    ok = ok && q36_vk_run_unlocked("nx_ask", &nx_paged.page[list ? 0 : 2], question, page, 16, 1, 1, 1) && nx_host_barrier_unlocked() &&
+         q36_vk_run_unlocked("nx_wait", &nx_paged.page[list ? 1 : 3], answer, page, 16, 1, 1, 1) && nx_host_barrier_unlocked();
+
+    q36_gpu_tensor plan = {.owner = t[0], .offset = plan_at, .bytes = (uint64_t)tiles * (paths + 1) * 4};
+    const q36_gpu_tensor *ids = list ? t[5] : &plan;
+    if (ok && tiles) {
+        const q36_gpu_tensor *b[3] = {t[5], &plan, nx_paged.map};
+        const uint32_t p[5] = {8 * tokens, NX_EXPERTS, 1, paths, tiles};
+        ok = q36_vk_run_unlocked("moe_tiles", &q36_vk.qwen4_moe_tiles, b, p, 20, 1, 1, 1) &&
+             q36_vk_qwen4_expert_panel(t[0], t[6], ids, 8, tiles, paths, false);
+    }
+    ok = ok && nx_expert_run_unlocked(il, 0, tiles ? t[0] : t[6], t[1], ids, tokens, tiles) &&
+         nx_expert_run_unlocked(il, 1, tiles ? t[0] : t[6], t[2], ids, tokens, tiles);
+    const q36_gpu_tensor *act[3] = {t[1], t[4], t[2]};
+    const uint32_t q[3] = {8 * 512, 16, tokens};
+    ok = ok && q36_vk_run_unlocked("qwen4_routed_quant", &q36_vk.qwen4_routed_quant, act, q, 12, 16, tokens, 1) &&
+         (!tiles || q36_vk_qwen4_expert_panel(t[3], t[4], ids, 2, tiles, paths, true)) &&
+         nx_expert_run_unlocked(il, 2, tiles ? t[3] : t[4], t[0], ids, tokens, tiles);
+    pthread_mutex_unlock(&q36_vk_mu);
+    if (!q36_gpu_nx_experts_ok()) {
+        fprintf(stderr, "nexus: an expert of layer %u could not be read in time\n", il);
+        return 0;
+    }
+    return ok;
+}

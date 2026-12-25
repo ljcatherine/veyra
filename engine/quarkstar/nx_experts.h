@@ -55,6 +55,10 @@ const struct nx_expert_header *nx_experts_header(const struct nx_experts *);
 uint64_t nx_experts_plan(struct nx_experts *, uint32_t layers, uint64_t budget, uint64_t spare);
 uint32_t nx_experts_slots(const struct nx_experts *, uint32_t layer);
 
+/* The same for slots and both spare buffers together: finds the spare size
+ * that lets the fewest uses miss. Returns it, or 0 if budget is too small. */
+uint64_t nx_experts_fit(struct nx_experts *, uint32_t layers, uint64_t budget);
+
 /* The memory of a layer's slots, and the two spare buffers. */
 void nx_experts_place(struct nx_experts *, uint32_t layer, uint8_t *memory);
 void nx_experts_spare(struct nx_experts *, uint8_t *a, uint8_t *b, uint64_t bytes);
@@ -76,5 +80,23 @@ bool nx_experts_embedding(struct nx_experts *, const int *tokens, uint32_t count
 
 struct nx_expert_stats { uint64_t asked, missed, bytes, stalls, ahead, moved; double seconds, worst; };
 struct nx_expert_stats nx_experts_stats(struct nx_experts *, bool reset);
+
+/* The post between the GPU and a thread that serves it. A question takes one
+ * letter of the mail: the experts asked for, the answers, and a word the GPU
+ * sets if it gave up. Every word has the question's number in its upper half.
+ * Up to 15 tokens ask for a list of 8 experts each and get slots; more ask by
+ * 256 counts and get a slot for each expert (vulkan/nx_page.comp). */
+enum { NX_LETTERS = 128, NX_LETTER = 528, NX_LETTER_ANSWER = 256, NX_LETTER_LATE = 512, NX_LIST_TOKENS = 15,
+       NX_MAIL_DEAD = NX_LETTERS * NX_LETTER, NX_MAIL_WORDS = NX_MAIL_DEAD + 16 };
+
+struct nx_pager;
+struct nx_pager *nx_pager_start(struct nx_experts *, volatile uint32_t *mail, uint32_t layers);
+void nx_pager_stop(struct nx_pager *);
+
+/* Announces the next question, before the GPU can ask it: where its letter
+ * starts, and its number. False once anything has failed. */
+bool nx_pager_ask(struct nx_pager *, uint32_t layer, uint32_t tokens, uint32_t *at, uint32_t *number);
+uint32_t nx_pager_behind(const struct nx_pager *); /* questions not yet answered */
+bool nx_pager_ok(const struct nx_pager *);         /* every answer was good and in time */
 
 #endif

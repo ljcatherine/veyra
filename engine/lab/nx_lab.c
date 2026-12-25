@@ -664,7 +664,7 @@ static int job_stale(void) {
                 const double t = now();
                 while (!out[i] && now() - t < 1) _mm_pause();
                 uint32_t *d = data.p;
-                for (uint32_t k = 0; k < BYTES / 4; k++) d[k] = 1000 + i;
+                for (uint32_t k = 0; k < BYTES / 4; k++) d[k] = 1000 + i - (i == 7); /* step 7 is wrong on purpose */
                 _mm_sfence();
                 out[ANSWER + i * 32] = 7 + i;
                 _mm_sfence();
@@ -673,7 +673,7 @@ static int job_stale(void) {
             uint32_t gave_up = 0, steps = 0;
             uint64_t words = 0;
             for (uint32_t i = 0; i < N; i++) gave_up += out[2048 + i] != 7 + i, steps += out[3072 + i] != 0, words += out[3072 + i];
-            printf("type %u (flags %#x), %s: %u of %d steps read old words, %.2f%% of all, %u gave up\n", type, flags, how[h].name, steps, N,
+            printf("type %u (flags %#x), %s: %u of %d steps read other words (1 expected), %.2f%% of all, %u gave up\n", type, flags, how[h].name, steps, N,
                    100.0 * (double)words / ((double)N * BYTES / 4), gave_up);
             vkDestroyFence(g.device, fence, NULL);
             vkFreeCommandBuffers(g.device, g.pool, 1, &cb);

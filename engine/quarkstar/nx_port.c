@@ -322,6 +322,19 @@ static void trace_open(void) {
     const char *path = getenv("NX_ROUTE_TRACE");
     if (path && *path && !(trace_file = fopen(path, "ab"))) fprintf(stderr, "nx: cannot write %s\n", path);
 }
+#ifdef __PROSPERO__
+size_t sceKernelGetDirectMemorySize(void);
+int sceKernelAvailableDirectMemorySize(int64_t start, int64_t end, size_t alignment, int64_t *address, size_t *size);
+/* The pool is one block until something fragments it. */
+uint64_t nx_free_memory(void) {
+    int64_t at = 0;
+    size_t size = 0;
+    return sceKernelAvailableDirectMemorySize(0, (int64_t)sceKernelGetDirectMemorySize(), 1u << 16, &at, &size) ? 0 : size;
+}
+#else
+uint64_t nx_free_memory(void) { return 0; }
+#endif
+
 bool nx_route_tracing(void) {
     pthread_once(&trace_once, trace_open);
     return trace_file != NULL;
