@@ -69,6 +69,7 @@ bash "$REPO/prepare-build.sh" "$T"
 git -C "$T" submodule update --init --depth 1 third_party/llama.cpp
 git -C "$T" submodule update --init third_party/ps5-homebrew-ui
 [[ "$(git -C "$T/third_party/ps5-homebrew-ui" rev-parse HEAD)" == bf44d80384d5b8f8f4f213cf98d748887211328d ]]
+mkdir -p "$T/build"  # build-app.sh logs there before it makes its own folder
 [[ -z "${TEST_TITLE_ID:-}" ]] || python3 "$REPO/prepare-test-identity.py" "$T" --test-title-id "$TEST_TITLE_ID"
 pin_copy=$(mktemp -d)/nexus-pin.h
 trap 'rm -rf "$(dirname "$pin_copy")"' EXIT
