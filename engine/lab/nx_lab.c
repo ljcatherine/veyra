@@ -674,7 +674,7 @@ static void *random_main(void *arg) {
         int i = __atomic_fetch_add(r->next, 1, __ATOMIC_RELAXED);
         if (i >= READS) break;
         double t = now();
-        int from = r->files ? r->file[(r->seed + (uint64_t)i * 0x9e3779b97f4a7c15ull >> 33) % (unsigned)r->files] : fd;
+        int from = r->files ? r->file[((r->seed + (uint64_t)i * 0x9e3779b97f4a7c15ull) >> 33) % (unsigned)r->files] : fd;
         if (pread(from, mine, r->chunk, random_place(r, i)) != (ssize_t)r->chunk) r->failed = errno ? errno : -1;
         r->ms[i] = (now() - t) * 1e3;
     }
@@ -715,6 +715,11 @@ static int job_reads(int argc, char **argv) {
     if (vk_open()) return -1;
     struct stat st;
     int fd = open(path, O_RDONLY);
+    if (fd < 0) { /* the name of a set of files: the first one gives the size */
+        char first[512];
+        snprintf(first, sizeof first, "%s00", path);
+        fd = open(first, O_RDONLY);
+    }
     if (fd < 0 || fstat(fd, &st)) { printf("FAIL open %s: %s\n", path, strerror(errno)); return -1; }
     struct buf b;
     void *heap = NULL;
