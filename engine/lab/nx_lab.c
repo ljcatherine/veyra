@@ -6,7 +6,8 @@
  * returns from main is a crash to the console, so it leaves through LoadExec.
  *
  * Jobs here measure the console: caps, gpu, sync, cpu, io <file>. The engine
- * adds its own through nx_engine_job().
+ * adds its own through nx_engine_job(); the title starts afresh after each of
+ * those, so none inherits memory or a lost device from the one before.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include <errno.h>
 #include <fcntl.h>
@@ -17,7 +18,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -39,6 +39,8 @@ __attribute__((weak)) int nx_engine_job(int argc, char **argv) {
     printf("unknown job %s\n", argv[0]);
     return -1;
 }
+/* The end of an engine job, also for its fatal errors on any thread. */
+_Noreturn void nx_exit(int code);
 
 #define DIR_LAB "/data/nexus-engine"
 
@@ -424,15 +426,9 @@ static int job_io(const char *path) {
         if (w.out) printf("  errno %llu\n", (unsigned long long)w.out - 1);
         off += (off_t)bytes;
     }
-    void *map = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0);
-    if (map == MAP_FAILED) printf("mmap of the whole file: %s\n", strerror(errno));
-    else {
-        double t0 = now();
-        volatile uint8_t s = 0;
-        for (size_t i = 0; i < (64u << 20); i += 4096) s ^= ((uint8_t *)map)[i];
-        printf("mmap of the whole file: works; first 64 MiB touched at %.3f GB/s\n", (64 << 20) / (now() - t0) / 1e9);
-        munmap(map, (size_t)st.st_size);
-    }
+    /* Never mmap the file here: a mapped 12 GB model used up the system's memory
+     * on 14.40, left this title asleep in a page fault that cannot be killed, and
+     * froze the shell until the console was restarted (2026-12-25). */
     buf_free(&b);
     free(heap);
     close(fd);
@@ -442,7 +438,7 @@ static int job_io(const char *path) {
 
 /* ------------------------------------------------------------------ driver */
 
-static void leave(const char *path) {
+_Noreturn static void leave(const char *path) {
     fflush(NULL);
     sceKernelUsleep(200000);
     sceSystemServiceLoadExec(path, NULL);
@@ -462,13 +458,73 @@ static void status(const char *format, ...) {
     sceKernelDebugOutText(0, line);
 }
 
+/* Leaves when asked, even in the middle of a job. */
+static void *quit_main(void *arg) {
+    (void)arg;
+    for (;;) {
+        sceKernelUsleep(500000);
+        if (access(DIR_LAB "/quit", F_OK)) continue;
+        unlink(DIR_LAB "/quit");
+        status("quit");
+        leave("exit");
+    }
+    return NULL;
+}
+
+static char job_name[64];
+static double job_start;
+
+static void job_done(int rc) {
+    printf("== %s: rc %d in %.2f s\n", job_name, rc, now() - job_start);
+    fflush(NULL);
+    status("done rc %d", rc);
+}
+
+_Noreturn void nx_exit(int code) {
+    static int ended;
+    if (__atomic_exchange_n(&ended, 1, __ATOMIC_ACQ_REL)) for (;;) sceKernelUsleep(1000000);
+    job_done(code);
+    leave("/app0/eboot.bin");
+}
+
+struct engine_args { int argc; char **argv; };
+
+static void *engine_main(void *arg) {
+    struct engine_args *a = arg;
+    nx_exit(nx_engine_job(a->argc, a->argv));
+}
+
+/* The engine keeps large tables on the stack, more than a title's first thread has. */
+static int engine_job(int argc, char **argv) {
+    struct engine_args a = {argc, argv};
+    pthread_attr_t attr;
+    pthread_t id;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 32u << 20);
+    int rc = pthread_create(&id, &attr, engine_main, &a);
+    if (rc) { printf("FAIL engine thread: %s\n", strerror(rc)); return -1; }
+    pthread_join(id, NULL);
+    return -1; /* not reached: engine_main leaves the title */
+}
+
 static int job(int argc, char **argv) {
     if (!strcmp(argv[0], "caps")) return job_caps();
     if (!strcmp(argv[0], "gpu")) return job_gpu();
     if (!strcmp(argv[0], "sync")) return job_sync();
     if (!strcmp(argv[0], "cpu")) return job_cpu();
     if (!strcmp(argv[0], "io") && argc > 1) return job_io(argv[1]);
-    return nx_engine_job(argc, argv);
+    return engine_job(argc, argv);
+}
+
+/* A finished job's status stays until the next job: the title may have just
+ * restarted, and whoever sent the job may not have read it yet. */
+static bool finished(void) {
+    char text[8] = "";
+    FILE *f = fopen(DIR_LAB "/status", "r");
+    if (!f) return false;
+    bool got = fgets(text, sizeof text, f) != NULL;
+    fclose(f);
+    return got && !strncmp(text, "done", 4);
 }
 
 int main(void) {
@@ -476,14 +532,11 @@ int main(void) {
     sceSystemServiceHideSplashScreen();
     setenv("radv_enable_unified_heap_on_apu", "true", 1);
     setenv("HOME", DIR_LAB, 0);
-    status("idle");
+    pthread_t quit;
+    pthread_create(&quit, NULL, quit_main, NULL);
+    if (!finished()) status("idle");
     for (;;) {
         sceKernelUsleep(250000);
-        if (access(DIR_LAB "/quit", F_OK) == 0) {
-            unlink(DIR_LAB "/quit");
-            status("quit");
-            leave("exit");
-        }
         FILE *f = fopen(DIR_LAB "/job.txt", "r");
         if (!f) continue;
         static char line[4096];
@@ -500,13 +553,11 @@ int main(void) {
         unlink(DIR_LAB "/job.txt");
         argv[argc] = NULL;
         if (argc == 0) continue;
+        snprintf(job_name, sizeof job_name, "%s", argv[0]);
+        job_start = now();
+        status("running %s", job_name); /* before the log: a new log with an old "done" would look finished */
         if (freopen(DIR_LAB "/job.log", "w", stdout)) setvbuf(stdout, NULL, _IOLBF, 0);
         if (freopen(DIR_LAB "/job.log", "a", stderr)) setvbuf(stderr, NULL, _IONBF, 0);
-        status("running %s", argv[0]);
-        double t0 = now();
-        int rc = job(argc, argv);
-        printf("== %s: rc %d in %.2f s\n", argv[0], rc, now() - t0);
-        fflush(NULL);
-        status("done rc %d", rc);
+        job_done(job(argc, argv));
     }
 }

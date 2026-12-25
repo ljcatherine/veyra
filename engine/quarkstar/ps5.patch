@@ -1,0 +1,227 @@
+diff --git a/q36.c b/q36.c
+index c5bee3b..9ec880b 100644
+--- a/q36.c
++++ b/q36.c
+@@ -2943,6 +2943,7 @@ static bool q36_tensor_row_to_float(const q36_model *m, const q36_tensor *t, uin
+     row_count = t->elements / t->dim[0];
+     if (row >= row_count || !tensor_nbytes(t->type, t->dim[0], &row_bytes)) return false;
+     src = m->map + t->abs_offset + row * row_bytes;
++    if (!nx_model_need(src, row_bytes)) return false;
+     return q36_dequantize_row_from_ptr(t->type, src, dst, n);
+ }
+ 
+@@ -2953,6 +2954,7 @@ static bool q36_tensor_row_ptr(const q36_model *m, const q36_tensor *t, uint64_t
+     row_count = t->elements / t->dim[0];
+     if (row >= row_count || !tensor_nbytes(t->type, t->dim[0], &got_row_bytes)) return false;
+     *src = m->map + t->abs_offset + row * got_row_bytes;
++    if (!nx_model_need(*src, got_row_bytes)) return false;
+     if (row_bytes) *row_bytes = got_row_bytes;
+     return true;
+ }
+@@ -4465,8 +4467,15 @@ static void model_open(q36_model *m, const char *path, bool graph_mapping) {
+     if (fstat(fd, &st) == -1) q36_die_errno("cannot stat model", path);
+     if (st.st_size < 32) q36_die("model file is too small to be GGUF");
+     if ((uintmax_t)st.st_size > SIZE_MAX) q36_die("model file is too large to map");
+-    map = mmap(NULL, (size_t)st.st_size, PROT_READ, graph_mapping ? MAP_SHARED : MAP_PRIVATE, fd, 0);
+-    if (map == MAP_FAILED) q36_die_errno("cannot mmap model", path);
++    if (graph_mapping && nx_model_reserved_mode()) {
++        /* Weights go from the file to the GPU; only the header is loaded here. */
++        uint64_t header = nx_gguf_header_bytes(fd);
++        map = header ? (void *)nx_model_reserve(fd, (uint64_t)st.st_size) : NULL;
++        if (!map || !nx_model_need(map, header)) q36_die("cannot load the model's header");
++    } else {
++        map = mmap(NULL, (size_t)st.st_size, PROT_READ, graph_mapping ? MAP_SHARED : MAP_PRIVATE, fd, 0);
++        if (map == MAP_FAILED) q36_die_errno("cannot mmap model", path);
++    }
+     m->fd = fd;
+     m->map = map;
+     m->size = (uint64_t)st.st_size;
+@@ -4479,6 +4488,12 @@ static void model_open(q36_model *m, const char *path, bool graph_mapping) {
+     if (m->version != 3) q36_die("only GGUF v3 is supported");
+     parse_metadata(m, &c);
+     parse_tensors(m, &c);
++    /* The CPU reads norms and controls through the map: all of them are small. */
++    for (uint64_t i = 0; i < m->n_tensors && nx_model_owns(m->map); i++) {
++        const q36_tensor *t = &m->tensors[i];
++        if (t->bytes <= (256u << 10) && !nx_model_need(m->map + t->abs_offset, t->bytes))
++            q36_die("cannot load the model's small tensors");
++    }
+ }
+ 
+ static q36_tensor *model_find_tensor(const q36_model *m, const char *name) {
+@@ -5710,9 +5725,12 @@ static uint64_t q36_model_fingerprint(const q36_model *m, bool skip_draft) {
+     for (uint64_t i = 0; i < m->n_tensors; i++) {
+         const q36_tensor *t = &m->tensors[i];
+         if (t->bytes < 32 || (skip_draft && q36_tensor_in_draft_layer(t))) continue;
+-        hash ^= hash_bytes(m->map + t->abs_offset, 32);
++        uint8_t sample[2][32];
++        nx_model_copy(sample[0], m->map + t->abs_offset, 32);
++        nx_model_copy(sample[1], m->map + t->abs_offset + t->bytes - 32, 32);
++        hash ^= hash_bytes(sample[0], 32);
+         hash *= UINT64_C(1099511628211);
+-        hash ^= hash_bytes(m->map + t->abs_offset + t->bytes - 32, 32);
++        hash ^= hash_bytes(sample[1], 32);
+     }
+     return hash;
+ }
+@@ -6382,7 +6400,8 @@ static bool q36_vulkan_set_model_spans(const q36_engine *e) {
+         offsets[count] = t->abs_offset;
+         sizes[count] = t->bytes;
+ #ifndef Q36_METAL
+-        if (t->type == Q36_TENSOR_F32 && q36_vulkan_pack_weight(e,t))
++        if (t->type == Q36_TENSOR_F32 && q36_vulkan_pack_weight(e,t) &&
++            nx_model_need(e->model.map + t->abs_offset, t->bytes))
+             sizes[count] = q36_gpu_inkling_f32_weight_bytes(e->model.map + t->abs_offset, t->bytes);
+ #endif
+         if (sizes[count] > max_bytes) max_bytes = sizes[count];
+@@ -6445,11 +6464,14 @@ static bool q36_vulkan_prewarm_weights(const q36_engine *e) {
+     if (e->distributed.role == Q36_DISTRIBUTED_WORKER && getenv("Q36_RESIDENT_WEIGHT_FD"))
+         input_fd = atoi(getenv("Q36_RESIDENT_WEIGHT_FD"));
+ #endif
+-    bool threaded = input_fd < 0 && e->model.fd >= 0 &&
++    bool threaded = input_fd < 0 && e->model.fd >= 0 && !nx_model_owns(e->model.map) &&
+                     pthread_create(&reader_thread, NULL, q36_prewarm_reader_main, &reader) == 0;
+     for (uint64_t i = 0; i < e->model.n_tensors; i++) {
+         const q36_tensor *t = &e->model.tensors[i];
+-        if (q36_vulkan_prewarm_skip_tensor(e, t)) continue;
++        if (q36_vulkan_prewarm_skip_tensor(e, t)) {
++            if (t == e->weights.token_embd && !nx_model_need(e->model.map + t->abs_offset, t->bytes)) complete = false;
++            continue;
++        }
+         bool cached;
+         uint64_t staged_bytes=t->bytes;
+ #ifndef Q36_METAL
+diff --git a/q36_distributed.c b/q36_distributed.c
+index 262c026..2de7cfb 100644
+--- a/q36_distributed.c
++++ b/q36_distributed.c
+@@ -11,6 +11,7 @@
+ #include <fcntl.h>
+ #include <limits.h>
+ #include <netdb.h>
++#include <netinet/in.h>
+ #include <netinet/tcp.h>
+ #include <poll.h>
+ #include <pthread.h>
+diff --git a/q36_vulkan.c b/q36_vulkan.c
+index 11d5529..aaf62c6 100644
+--- a/q36_vulkan.c
++++ b/q36_vulkan.c
+@@ -1253,6 +1253,12 @@ static bool q36_vk_use_mmq_fast(void) {
+     return env && env[0] && env[0] != '0';
+ }
+ 
++/* The PS5's GPU is the BC-250's chip (GFX1013); its driver reports no device ID. */
++static bool q36_vk_is_gfx1013(const VkPhysicalDeviceProperties *p) {
++    return p->vendorID == 0x1002u &&
++           (p->deviceID == 0x13feu || !strncmp(p->deviceName, "PlayStation 5", 13));
++}
++
+ static bool q36_vk_env_default_on(const char *name) {
+     const char *env = getenv(name);
+     return !env || !env[0] || env[0] != '0';
+@@ -2059,6 +2065,15 @@ static int q36_vk_slot_wait_unlocked(q36_vk_cb_slot *s) {
+         rc = vkGetFenceStatus(q36_vk.device, s->fence);
+         if (rc != VK_NOT_READY) break;
+     }
++    /* The PS5's fence wait sleeps in 1 ms steps, up to 1 ms late on every
++     * token. Keep polling, and leave a wait that outlasts any batch to it. */
++    if (rc == VK_NOT_READY && q36_vk_env_default_on("NX_FENCE_POLL")) {
++        const uint64_t limit = q36_vk_now_ns() + 2000000000ull;
++        do {
++            for (uint32_t i = 0; i < 64; i++) nx_cpu_relax();
++            rc = vkGetFenceStatus(q36_vk.device, s->fence);
++        } while (rc == VK_NOT_READY && q36_vk_now_ns() < limit);
++    }
+     if (rc == VK_NOT_READY) rc = vkWaitForFences(q36_vk.device, 1, &s->fence, VK_TRUE, UINT64_MAX);
+     vkResetFences(q36_vk.device, 1, &s->fence);
+     if (s->pool) vkResetDescriptorPool(q36_vk.device, s->pool, 0);
+@@ -2541,11 +2556,20 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
+     q36_vk_weight *found=q36_vk_weight_find_unlocked(source,bytes);
+     if (found) return found->tensor;
+ 
++    /* Repacking reads the whole tensor, a plain copy goes straight from the file. */
++    const void *key=source;
++    void *staged=NULL;
++    if (blocks && nx_model_owns(source)) {
++        staged=malloc(bytes);
++        if (!staged || !nx_model_copy(staged,source,bytes)) { free(staged); return NULL; }
++        source=staged;
++    }
++    bool copied=true;
+     bool compact=type==0 && blocks && q36_vk_inkling_f32_is_bf16(source,bytes);
+     bool panel=q36_vk.ink_tiled && blocks==32 && ((compact && bytes==256u*2048*4) ||
+                (type==30 && bytes%(8u*2048*2)==0));
+     q36_gpu_tensor *tensor=q36_vk_arena_alloc_unlocked(compact ? bytes/2 : bytes);
+-    if (!tensor) return NULL;
++    if (!tensor) { free(staged); return NULL; }
+     {
+         uint64_t offset=0;
+         q36_gpu_tensor *root=q36_gpu_tensor_root(tensor,&offset);
+@@ -2556,6 +2580,8 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
+             unsigned row_bytes=blocks*q36_vk_ink_block_bytes(type);
+             q36_vk_ink_pack p={(uint32_t *)(root->data+offset),source,blocks,type,compact};
+             q36_gpu_parallel_for_rows(bytes/((type==0 ? (blocks==1 ? 64 : 1) : 8)*row_bytes),8,q36_vk_ink_pack_rows,&p);
++        } else if (nx_model_owns(source)) {
++            copied = nx_model_copy(root->data + offset, source, bytes);
+         } else if (q36_vk_weight_copy_parallel) {
+             q36_vk_weight_copy_ctx c = { root->data + offset, source, bytes };
+             q36_gpu_parallel_for_rows((bytes + ((1u << 20) - 1)) >> 20, 8, q36_vk_weight_copy_rows, &c);
+@@ -2564,7 +2590,8 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
+         }
+     }
+ 
+-    q36_vk_weight *w = calloc(1, sizeof(*w));
++    free(staged);
++    q36_vk_weight *w = copied ? calloc(1, sizeof(*w)) : NULL;
+     if (!w) {
+         q36_vk_tensor_free_unlocked(tensor);
+         return NULL;
+@@ -2572,7 +2599,7 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
+     tensor->interleaved_rows=panel || (blocks && ((type>=12 && type<=14) || type==16 || type==17 || type==18 || type==22));
+     tensor->qwen4_q8_packed=blocks && type==8;
+     q36_vk_weight_upload_bytes += tensor->bytes;
+-    w->source = source;
++    w->source = key;
+     w->bytes = bytes;
+     w->tensor = tensor;
+     q36_vk_weight_insert_unlocked(w);
+@@ -3320,7 +3347,9 @@ int q36_gpu_init(void) {
+     }
+ 
+     memset(&q36_vk, 0, sizeof(q36_vk));
+-    if (!getcwd(q36_vk.shader_root, sizeof(q36_vk.shader_root)))
++    const char *shader_root = getenv("NX_SHADER_ROOT");
++    if (shader_root) snprintf(q36_vk.shader_root, sizeof(q36_vk.shader_root), "%s", shader_root);
++    else if (!getcwd(q36_vk.shader_root, sizeof(q36_vk.shader_root)))
+         q36_vk.shader_root[0] = '\0';
+     q36_vk.prof_ops = getenv("Q36_VK_PROF_OP") || getenv("Q36_VK_PROF") || getenv("Q36_VK_PROF_KERNEL");
+     /* write_mask marks the bindings each shader writes; the lazy-flush
+@@ -3715,7 +3744,7 @@ int q36_gpu_init(void) {
+         if (candidate_props.apiVersion < VK_API_VERSION_1_1 ||
+             !candidate_features.shaderFloat64 || !candidate_features.shaderInt64) continue;
+ #ifdef Q36_VULKAN_REQUIRE_BC250
+-        if (candidate_props.vendorID != 0x1002u || candidate_props.deviceID != 0x13feu) continue;
++        if (!q36_vk_is_gfx1013(&candidate_props)) continue;
+ #endif
+         uint32_t nq = 0;
+         vkGetPhysicalDeviceQueueFamilyProperties(devs[di], &nq, NULL);
+@@ -3732,8 +3761,7 @@ int q36_gpu_init(void) {
+         }
+         if (compute != UINT32_MAX) {
+             const char *ace_env = getenv("Q36_VK_ACE");
+-            bool bc250 = candidate_props.vendorID == 0x1002u &&
+-                         candidate_props.deviceID == 0x13feu;
++            bool bc250 = q36_vk_is_gfx1013(&candidate_props);
+             bool use_ace = bc250 && ace != UINT32_MAX &&
+                            (!ace_env || !ace_env[0] || ace_env[0] != '0');
+             uint32_t qi = use_ace ? ace : compute;
+@@ -3779,7 +3807,7 @@ int q36_gpu_init(void) {
+         (subgroup.supportedOperations & VK_SUBGROUP_FEATURE_CLUSTERED_BIT) != 0;
+     q36_vk.subgroup_shuffle =
+         (subgroup.supportedOperations & VK_SUBGROUP_FEATURE_SHUFFLE_BIT) != 0;
+-    q36_vk.bc250 = q36_vk.props.vendorID == 0x1002u && q36_vk.props.deviceID == 0x13feu;
++    q36_vk.bc250 = q36_vk_is_gfx1013(&q36_vk.props);
+     if (q36_vk_env_default_on("Q36_VK_PUSH_DESCRIPTORS") &&
+         q36_vk_has_extension(q36_vk.physical,VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) {
+         VkPhysicalDevicePushDescriptorPropertiesKHR push = {

@@ -1,0 +1,71 @@
+/* What the engine needs from the console, in place of a file mapping.
+ *
+ * The engine keeps a model as one address range and names every weight by its
+ * address in it. On the PS5 a mapped GGUF exhausts the system's memory and
+ * freezes the shell, so the range is only reserved: nx_model_need() gives the
+ * parts the CPU reads (header, norms, embeddings) memory and loads them, and
+ * nx_model_copy() reads the rest from the file straight to its place. The same
+ * code runs on Linux, where the engine is checked against the reference.
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef NX_PORT_H
+#define NX_PORT_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* Whether models are reserved instead of mapped: on the PS5, or with NX_RESERVE=1. */
+bool nx_model_reserved_mode(void);
+
+/* The size of a GGUF's metadata and tensor list, 0 if the file is not one. */
+uint64_t nx_gguf_header_bytes(int fd);
+
+/* Reserves size bytes of address space for the file; NULL if it cannot. */
+const uint8_t *nx_model_reserve(int fd, uint64_t size);
+void nx_model_release(const uint8_t *base);
+
+/* Loads [p, p + bytes) of a reserved model in place. Repeats cost nothing. */
+bool nx_model_need(const void *p, uint64_t bytes);
+
+/* Whether p is in a reserved model, so its bytes may be only in the file. */
+bool nx_model_owns(const void *p);
+
+/* Copies from a reserved model, or from ordinary memory. Large copies read
+ * with several threads through a staging buffer each: the kernel cannot read a
+ * file into memory the GPU has mapped (EFAULT). */
+bool nx_model_copy(void *dst, const void *src, uint64_t bytes);
+
+/* Bytes read and seconds spent in nx_model_copy and nx_model_need so far. */
+void nx_model_io_stats(uint64_t *bytes, double *seconds);
+
+/* A title must not call exit(): the engine's fatal errors come here. */
+_Noreturn void nx_exit(int code);
+
+static inline void nx_cpu_relax(void) { __builtin_ia32_pause(); }
+
+/* The engine's sources get these names; a reserved model is not theirs to drop. */
+int nx_madvise(void *p, size_t bytes, int advice);
+int nx_munmap(void *p, size_t bytes);
+int nx_mprotect(void *p, size_t bytes, int protection);
+#ifdef NX_ENGINE
+#include <stdlib.h>
+#include <sys/mman.h>
+#define madvise nx_madvise
+#define munmap nx_munmap
+#define mprotect nx_mprotect
+#ifdef __PROSPERO__
+#include <fcntl.h>
+/* The console has no posix_fadvise: these are hints, nothing depends on them. */
+#define posix_fadvise(fd, offset, bytes, advice) ((void)(fd), (void)(offset), (void)(bytes), 0)
+#ifndef POSIX_FADV_DONTNEED
+#define POSIX_FADV_NORMAL 0
+#define POSIX_FADV_RANDOM 1
+#define POSIX_FADV_SEQUENTIAL 2
+#define POSIX_FADV_WILLNEED 3
+#define POSIX_FADV_DONTNEED 4
+#endif
+#define exit nx_exit
+#endif
+#endif
+
+#endif

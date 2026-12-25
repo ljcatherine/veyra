@@ -21,10 +21,27 @@ ROOT = "/data/nexus-engine/"
 
 class Lab:
     def __init__(self, host, port=2121):
+        self.host, self.port = host, port
+        self.connect()
+
+    def connect(self):
         self.ftp = ftplib.FTP()
-        self.ftp.connect(host, port, 10)
+        self.ftp.connect(self.host, self.port, 15)
         self.ftp.login()
         self.ftp.voidcmd("TYPE I")
+
+    def poll(self, name):
+        """get() for the wait loop: a job can keep the console too busy to answer."""
+        try:
+            return self.get(name)
+        except (OSError, EOFError, ftplib.Error):
+            try:
+                self.ftp.close()
+                time.sleep(2)
+                self.connect()
+            except (OSError, EOFError, ftplib.Error):
+                pass
+            return None
 
     def get(self, name):
         data = bytearray()
@@ -54,11 +71,12 @@ class Lab:
         start = time.time()
         while time.time() - start < timeout:
             time.sleep(1)
-            log = self.get("job.log")
-            state = (self.get("status") or "").strip()
-            if log is not None and state.startswith("done"):
-                return state, self.get("job.log")
-        return f"timeout after {timeout} s ({state})", self.get("job.log") or ""
+            state = (self.poll("status") or "").strip()
+            if state.startswith("done"):
+                log = self.poll("job.log")
+                if log is not None and "== " in log:
+                    return state, log
+        return f"timeout after {timeout} s ({state})", self.poll("job.log") or ""
 
 
 def main():

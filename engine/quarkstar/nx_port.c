@@ -1,0 +1,281 @@
+/* The engine's model loader for the PS5 (and Linux): see nx_port.h.
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+#include "nx_port.h"
+
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifdef __PROSPERO__
+#include <ps5platform/kernel.h>
+#endif
+
+enum { PAGE = 0x4000, MODELS = 4, THREADS_MAX = 12 };
+
+static struct model {
+    uint8_t *base;
+    uint64_t size;
+    int fd;
+    uint8_t *loaded; /* a bit for each page that has memory and its bytes */
+} models[MODELS];
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t io_bytes;
+static double io_seconds;
+
+static double now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec * 1e-9;
+}
+
+static struct model *model_of(const void *p) {
+    for (int i = 0; i < MODELS; i++) {
+        const uint8_t *b = models[i].base;
+        if (b && (const uint8_t *)p >= b && (const uint8_t *)p < b + models[i].size) return &models[i];
+    }
+    return NULL;
+}
+
+static uint64_t env_u64(const char *name, uint64_t fallback) {
+    const char *s = getenv(name);
+    uint64_t v = s && *s ? strtoull(s, NULL, 10) : 0;
+    return v ? v : fallback;
+}
+
+static bool read_all(int fd, void *dst, uint64_t bytes, uint64_t offset) {
+    uint8_t *p = dst;
+    while (bytes) {
+        ssize_t n = pread(fd, p, bytes > (64u << 20) ? 64u << 20 : (size_t)bytes, (off_t)offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            fprintf(stderr, "nexus: reading the model at %llu failed: %s\n", (unsigned long long)offset, n ? strerror(errno) : "end of file");
+            return false;
+        }
+        p += n, offset += (uint64_t)n, bytes -= (uint64_t)n;
+    }
+    return true;
+}
+
+/* ---------------------------------------------------------- address space */
+
+static uint8_t *reserve(uint64_t bytes) {
+#ifdef __PROSPERO__
+    void *at = NULL;
+    int32_t rc = sceKernelReserveVirtualRange(&at, bytes, 0, 2u << 20);
+    if (rc) fprintf(stderr, "nexus: reserving %.2f GiB of addresses failed: 0x%08x\n", bytes / 1073741824.0, rc);
+    return rc ? NULL : at;
+#else
+    void *at = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    return at == MAP_FAILED ? NULL : at;
+#endif
+}
+
+#ifdef __PROSPERO__
+/* Small ranges share direct memory blocks, which come in 64 KiB units. */
+static struct { int64_t start; uint64_t bytes; } blocks[4096];
+static unsigned block_count;
+static int64_t slab_at;
+static uint64_t slab_left;
+#endif
+
+static bool commit(uint8_t *at, uint64_t bytes) {
+#ifdef __PROSPERO__
+    if (slab_left < bytes) {
+        uint64_t want = bytes > (2u << 20) ? (bytes + 0xffff) & ~(uint64_t)0xffff : 2u << 20;
+        int64_t start = -1;
+        if (block_count == sizeof blocks / sizeof *blocks ||
+            sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), want, PS5_KERNEL_DIRECT_ALIGNMENT,
+                                          PS5_KERNEL_DIRECT_TYPE_CPU, &start)) {
+            fprintf(stderr, "nexus: no direct memory for %llu bytes of the model\n", (unsigned long long)want);
+            return false;
+        }
+        blocks[block_count].start = start;
+        blocks[block_count++].bytes = want;
+        slab_at = start, slab_left = want;
+    }
+    void *mapped = at;
+    int32_t rc = sceKernelMapDirectMemory(&mapped, bytes, PS5_KERNEL_PROT_CPU_READ | PS5_KERNEL_PROT_CPU_WRITE,
+                                          PS5_KERNEL_MAP_FIXED, slab_at, PAGE);
+    if (rc || mapped != at) {
+        fprintf(stderr, "nexus: mapping %llu bytes of the model failed: 0x%08x\n", (unsigned long long)bytes, rc);
+        return false;
+    }
+    slab_at += (int64_t)bytes, slab_left -= bytes;
+    return true;
+#else
+    return mprotect(at, bytes, PROT_READ | PROT_WRITE) == 0;
+#endif
+}
+
+const uint8_t *nx_model_reserve(int fd, uint64_t size) {
+    pthread_mutex_lock(&mu);
+    struct model *m = NULL;
+    for (int i = 0; i < MODELS && !m; i++) if (!models[i].base) m = &models[i];
+    const uint64_t span = (size + PAGE - 1) & ~(uint64_t)(PAGE - 1);
+    uint8_t *loaded = m ? calloc(1, span / PAGE / 8 + 1) : NULL;
+    uint8_t *base = loaded ? reserve(span) : NULL;
+    if (base) *m = (struct model){base, size, fd, loaded};
+    else free(loaded);
+    pthread_mutex_unlock(&mu);
+    return base;
+}
+
+void nx_model_release(const uint8_t *base) {
+    pthread_mutex_lock(&mu);
+    struct model *m = base ? model_of(base) : NULL;
+    if (m) {
+        const uint64_t span = (m->size + PAGE - 1) & ~(uint64_t)(PAGE - 1);
+        free(m->loaded);
+#ifdef __PROSPERO__
+        sceKernelMunmap(m->base, span);
+#else
+        munmap(m->base, span);
+#endif
+        memset(m, 0, sizeof *m);
+    }
+#ifdef __PROSPERO__
+    bool any = false;
+    for (int i = 0; i < MODELS; i++) any |= models[i].base != NULL;
+    if (!any) { /* the blocks are shared by all models */
+        while (block_count) block_count--, sceKernelReleaseDirectMemory(blocks[block_count].start, blocks[block_count].bytes);
+        slab_left = 0;
+    }
+#endif
+    pthread_mutex_unlock(&mu);
+}
+
+bool nx_model_owns(const void *p) { return model_of(p) != NULL; }
+
+bool nx_model_reserved_mode(void) {
+#ifdef __PROSPERO__
+    return true;
+#else
+    return env_u64("NX_RESERVE", 0) != 0;
+#endif
+}
+
+int nx_madvise(void *p, size_t bytes, int advice) { return nx_model_owns(p) ? 0 : madvise(p, bytes, advice); }
+int nx_mprotect(void *p, size_t bytes, int protection) { return nx_model_owns(p) ? 0 : mprotect(p, bytes, protection); }
+int nx_munmap(void *p, size_t bytes) {
+    if (!nx_model_owns(p)) return munmap(p, bytes);
+    nx_model_release(p);
+    return 0;
+}
+
+bool nx_model_need(const void *p, uint64_t bytes) {
+    struct model *m = model_of(p);
+    if (!m || bytes == 0) return true;
+    uint64_t off = (uint64_t)((const uint8_t *)p - m->base);
+    uint64_t first = off / PAGE, last = (off + bytes - 1) / PAGE;
+    uint64_t have_all = first;
+    while (have_all <= last && __atomic_load_n(&m->loaded[have_all / 8], __ATOMIC_ACQUIRE) >> (have_all % 8) & 1) have_all++;
+    if (have_all > last) return true;
+    bool ok = true;
+    pthread_mutex_lock(&mu);
+    for (uint64_t i = first; ok && i <= last;) {
+        if (m->loaded[i / 8] >> (i % 8) & 1) { i++; continue; }
+        uint64_t end = i;
+        while (end <= last && !(m->loaded[end / 8] >> (end % 8) & 1)) end++;
+        uint64_t at = i * PAGE, span = (end - i) * PAGE, have = span < m->size - at ? span : m->size - at;
+        double t = now();
+        ok = commit(m->base + at, span) && read_all(m->fd, m->base + at, have, at);
+        io_bytes += have, io_seconds += now() - t;
+        for (; ok && i < end; i++) __atomic_fetch_or(&m->loaded[i / 8], (uint8_t)(1u << (i % 8)), __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&mu);
+    return ok;
+}
+
+/* ----------------------------------------------------------------- header */
+
+struct scan { int fd; uint64_t at, begin, end; bool bad; uint8_t buf[1 << 16]; };
+
+static void scan_get(struct scan *s, void *dst, uint64_t n) {
+    if (s->bad) return;
+    if (s->at < s->begin || s->at + n > s->end) {
+        ssize_t got = pread(s->fd, s->buf, sizeof s->buf, (off_t)s->at);
+        s->begin = s->at, s->end = s->at + (got > 0 ? (uint64_t)got : 0);
+        if (s->at + n > s->end) { s->bad = true; return; }
+    }
+    memcpy(dst, s->buf + (s->at - s->begin), n);
+    s->at += n;
+}
+static uint32_t scan_u32(struct scan *s) { uint32_t v = 0; scan_get(s, &v, 4); return v; }
+static uint64_t scan_u64(struct scan *s) { uint64_t v = 0; scan_get(s, &v, 8); return v; }
+
+static void scan_skip(struct scan *s, uint64_t n) { s->at += n; }
+
+static void scan_value(struct scan *s, uint32_t type, int depth) {
+    static const uint8_t size[13] = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
+    if (type == 8) scan_skip(s, scan_u64(s));
+    else if (type == 9 && depth < 4) {
+        uint32_t of = scan_u32(s);
+        uint64_t n = scan_u64(s);
+        if (of < 13 && size[of]) s->at += n * size[of];
+        else while (n-- && !s->bad) scan_value(s, of, depth + 1);
+    } else if (type < 13 && size[type]) s->at += size[type];
+    else s->bad = true;
+}
+
+uint64_t nx_gguf_header_bytes(int fd) {
+    struct scan *s = calloc(1, sizeof *s);
+    if (!s) return 0;
+    s->fd = fd;
+    if (scan_u32(s) != 0x46554747u || scan_u32(s) != 3) s->bad = true;
+    uint64_t tensors = scan_u64(s), pairs = scan_u64(s);
+    while (pairs-- && !s->bad) { scan_skip(s, scan_u64(s)); scan_value(s, scan_u32(s), 0); }
+    while (tensors-- && !s->bad) {
+        scan_skip(s, scan_u64(s));
+        uint32_t dims = scan_u32(s);
+        if (dims > 8) s->bad = true;
+        s->at += dims * 8ull + 12;
+    }
+    uint64_t end = s->bad ? 0 : s->at;
+    free(s);
+    return end;
+}
+
+/* ------------------------------------------------------------------- copy */
+
+struct copy { uint8_t *dst; int fd; uint64_t offset, bytes, chunk, next; bool failed; };
+
+static void *copy_main(void *arg) {
+    struct copy *c = arg;
+    uint8_t *stage = NULL;
+    if (posix_memalign((void **)&stage, 1u << 16, c->chunk)) stage = NULL;
+    for (;;) {
+        uint64_t at = __atomic_fetch_add(&c->next, c->chunk, __ATOMIC_RELAXED);
+        if (at >= c->bytes || __atomic_load_n(&c->failed, __ATOMIC_RELAXED)) break;
+        uint64_t n = c->bytes - at < c->chunk ? c->bytes - at : c->chunk;
+        if (!stage || !read_all(c->fd, stage, n, c->offset + at)) __atomic_store_n(&c->failed, true, __ATOMIC_RELAXED);
+        else memcpy(c->dst + at, stage, n);
+    }
+    free(stage);
+    return NULL;
+}
+
+bool nx_model_copy(void *dst, const void *src, uint64_t bytes) {
+    struct model *m = model_of(src);
+    if (!m) { memcpy(dst, src, bytes); return true; }
+    double t = now();
+    struct copy c = {.dst = dst, .fd = m->fd, .offset = (uint64_t)((const uint8_t *)src - m->base), .bytes = bytes,
+                     .chunk = env_u64("NX_LOAD_CHUNK_KB", 4096) << 10};
+    uint64_t threads = env_u64("NX_LOAD_THREADS", 4), parts = (bytes + c.chunk - 1) / c.chunk;
+    if (threads > THREADS_MAX) threads = THREADS_MAX;
+    if (threads > parts) threads = parts;
+    if (bytes < c.chunk) c.chunk = bytes ? bytes : 1;
+    pthread_t id[THREADS_MAX];
+    uint64_t started = 0;
+    while (started + 1 < threads && pthread_create(&id[started], NULL, copy_main, &c) == 0) started++;
+    copy_main(&c);
+    while (started) pthread_join(id[--started], NULL);
+    io_bytes += bytes, io_seconds += now() - t;
+    return !c.failed;
+}
+
+void nx_model_io_stats(uint64_t *bytes, double *seconds) { *bytes = io_bytes, *seconds = io_seconds; }
