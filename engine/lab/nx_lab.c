@@ -618,13 +618,19 @@ static int job_spin(void) {
 /* Reads from random places in a file, as experts missing from memory would be.
  * Each run is SIZE:ALIGN:DEPTH:HOW in KiB, for example 1408:64:4:own. HOW is
  * "one" (threads sharing a descriptor), "own" (a descriptor each), "aio" (the
- * system's asynchronous reads, DEPTH at a time) or "gpu" (the same, straight to
- * GPU memory). */
+ * system's asynchronous reads, DEPTH at a time), "gpu" (the same, straight to
+ * GPU memory) or "poll" (as gpu, asking until they are done instead of sleeping).
+ * "awake=N" keeps N threads busy from there on, so that cores do not sleep;
+ * "prio=N" sets this thread's priority (256 is the highest, 700 the default). */
 typedef struct { int64_t value; uint32_t state; } SceKernelAioResult;
 typedef struct { off_t offset; int64_t nbyte; void *buf; SceKernelAioResult *result; int32_t fd; } SceKernelAioRWRequest;
 int sceKernelAioSubmitReadCommandsMultiple(SceKernelAioRWRequest *, int, int, int32_t *);
 int sceKernelAioWaitRequests(int32_t *, int, int32_t *, uint32_t, uint32_t *);
 int sceKernelAioDeleteRequests(int32_t *, int, int32_t *);
+int scePthreadSetprio(pthread_t, int);
+
+static volatile bool stay_awake;
+static void *awake_main(void *arg) { while (stay_awake) _mm_pause(); return arg; }
 
 enum { READS = 4096, DEEPEST = 64 };
 struct random_reads { const char *path; int fd, own; off_t bytes; size_t chunk, align; int *next; double *ms, stop; uint64_t seed; int failed; };
@@ -653,7 +659,7 @@ static void *random_main(void *arg) {
 }
 
 /* One batch after the other: a layer needs all its experts before it can run. */
-static void random_aio(struct random_reads *r, int depth, char *to) {
+static void random_aio(struct random_reads *r, int depth, char *to, bool poll) {
     SceKernelAioRWRequest req[DEEPEST];
     SceKernelAioResult res[DEEPEST];
     int32_t id[DEEPEST], state[DEEPEST], gone[DEEPEST];
@@ -664,6 +670,8 @@ static void random_aio(struct random_reads *r, int depth, char *to) {
             req[k] = (SceKernelAioRWRequest){random_place(r, *r->next + k), (int64_t)r->chunk, to + (size_t)k * r->chunk, &res[k], r->fd};
         }
         int e = sceKernelAioSubmitReadCommandsMultiple(req, depth, 3, id);
+        for (int k = 0; !e && poll && k < depth; k++)
+            while (*(volatile uint32_t *)&res[k].state != 3 && now() - t < 1) _mm_pause(); /* 3: completed */
         if (!e) e = sceKernelAioWaitRequests(id, depth, state, 1, NULL); /* 1: all of them */
         if (!e) e = sceKernelAioDeleteRequests(id, depth, gone);
         if (e) { r->failed = e; return; }
@@ -686,8 +694,20 @@ static int job_reads(int argc, char **argv) {
     if (buf_make(&b, 128 << 20, SHARED) || posix_memalign(&heap, 2 << 20, 128 << 20)) return -1;
     static double ms[READS];
     uint64_t seed = (uint64_t)time(NULL);
+    pthread_t busy[16];
+    int awake = 0;
     for (int a = 2; a < argc; a++) {
         unsigned kib, align, depth;
+        if (!strncmp(argv[a], "awake=", 6) || !strncmp(argv[a], "prio=", 5)) {
+            int n = atoi(strchr(argv[a], '=') + 1);
+            if (argv[a][0] == 'p') { printf("%s: 0x%x\n", argv[a], (unsigned)scePthreadSetprio(pthread_self(), n)); continue; }
+            stay_awake = false;
+            while (awake) pthread_join(busy[--awake], NULL);
+            stay_awake = true;
+            while (awake < n && awake < 16) pthread_create(&busy[awake++], NULL, awake_main, NULL);
+            printf("%s\n", argv[a]);
+            continue;
+        }
         char how[8];
         if (sscanf(argv[a], "%u:%u:%u:%7s", &kib, &align, &depth, how) != 4 || !depth || depth > DEEPEST || !kib || !align || (uint64_t)kib * depth > 128 << 10) {
             printf("FAIL what is %s?\n", argv[a]);
@@ -697,8 +717,8 @@ static int job_reads(int argc, char **argv) {
         double t0 = now();
         struct random_reads r = {.path = path, .fd = fd, .own = !strcmp(how, "own"), .bytes = st.st_size, .chunk = (size_t)kib << 10, .align = (size_t)align << 10,
                                  .next = &next, .ms = ms, .stop = t0 + 0.7, .seed = seed += 7919};
-        const bool gpu = !strcmp(how, "gpu");
-        if (gpu || !strcmp(how, "aio")) random_aio(&r, (int)depth, gpu ? b.p : heap);
+        const bool poll = !strcmp(how, "poll"), gpu = poll || !strcmp(how, "gpu");
+        if (gpu || !strcmp(how, "aio")) random_aio(&r, (int)depth, gpu ? b.p : heap, poll);
         else {
             pthread_t id[DEEPEST];
             for (unsigned i = 0; i < depth; i++) pthread_create(&id[i], NULL, random_main, &r);
@@ -711,6 +731,8 @@ static int job_reads(int argc, char **argv) {
         else printf("%-18s %.2f GB/s, %s p50 %.2f p95 %.2f max %.2f ms\n", argv[a], (double)r.chunk * n / s / 1e9,
                     gpu || !strcmp(how, "aio") ? "a batch" : "a read", ms[n / 2], ms[n * 95 / 100], ms[n - 1]);
     }
+    stay_awake = false;
+    while (awake) pthread_join(busy[--awake], NULL);
     buf_free(&b);
     free(heap);
     close(fd);
