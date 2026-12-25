@@ -6,7 +6,7 @@
  * returns from main is a crash to the console, so it leaves through LoadExec.
  *
  * Jobs here measure the console: caps, gpu, sync, cpu, event, spin,
- * io <file>, random <file>, df <path>.
+ * io <file>, reads <file> <run>..., df <path>.
  * The engine adds its own through nx_engine_job(); the title starts afresh after
  * each of those, so none inherits memory or a lost device from the one before.
  * Jobs named llama-* belong to /app0/llama.bin, the same lab with llama.cpp in
@@ -615,53 +615,105 @@ static int job_spin(void) {
     return 0;
 }
 
-/* Reads the size of one expert, or of one of its three parts, from all over a
- * file, as many at a time as there are threads, and copies them to GPU memory. */
-struct random_reads { int fd; off_t bytes; size_t chunk; int count; char *heap, *gpu; int *next; double *ms; uint64_t seed; int failed; };
+/* Reads from random places in a file, as experts missing from memory would be.
+ * Each run is SIZE:ALIGN:DEPTH:HOW in KiB, for example 1408:64:4:own. HOW is
+ * "one" (threads sharing a descriptor), "own" (a descriptor each), "aio" (the
+ * system's asynchronous reads, DEPTH at a time) or "gpu" (the same, straight to
+ * GPU memory). */
+typedef struct { int64_t value; uint32_t state; } SceKernelAioResult;
+typedef struct { off_t offset; int64_t nbyte; void *buf; SceKernelAioResult *result; int32_t fd; } SceKernelAioRWRequest;
+int sceKernelAioSubmitReadCommandsMultiple(SceKernelAioRWRequest *, int, int, int32_t *);
+int sceKernelAioWaitRequests(int32_t *, int, int32_t *, uint32_t, uint32_t *);
+int sceKernelAioDeleteRequests(int32_t *, int, int32_t *);
+
+enum { READS = 4096, DEEPEST = 64 };
+struct random_reads { const char *path; int fd, own; off_t bytes; size_t chunk, align; int *next; double *ms, stop; uint64_t seed; int failed; };
+
+static off_t random_place(const struct random_reads *r, int i) {
+    uint64_t x = r->seed + (uint64_t)i * 0x9e3779b97f4a7c15ull;
+    x ^= x >> 31; x *= 0xbf58476d1ce4e5b9ull; x ^= x >> 29;
+    return (off_t)(x % (uint64_t)(r->bytes - (off_t)r->chunk) / r->align * r->align);
+}
 
 static void *random_main(void *arg) {
     struct random_reads *r = arg;
     void *mine = NULL;
-    if (posix_memalign(&mine, 1 << 16, r->chunk)) { r->failed = 1; return NULL; }
-    for (int i; (i = __atomic_fetch_add(r->next, 1, __ATOMIC_RELAXED)) < r->count;) {
-        uint64_t x = r->seed + (uint64_t)i * 0x9e3779b97f4a7c15ull;
-        x ^= x >> 31; x *= 0xbf58476d1ce4e5b9ull; x ^= x >> 29;
-        off_t at = (off_t)(x % (uint64_t)(r->bytes - (off_t)r->chunk)) & ~(off_t)4095;
+    int fd = r->own ? open(r->path, O_RDONLY) : r->fd;
+    if (fd < 0 || posix_memalign(&mine, 1 << 16, r->chunk)) { r->failed = errno; return NULL; }
+    while (now() < r->stop) {
+        int i = __atomic_fetch_add(r->next, 1, __ATOMIC_RELAXED);
+        if (i >= READS) break;
         double t = now();
-        if (pread(r->fd, mine, r->chunk, at) != (ssize_t)r->chunk) r->failed = 1;
-        if (r->gpu) memcpy(r->gpu + (size_t)(i % 64) * r->chunk, mine, r->chunk);
+        if (pread(fd, mine, r->chunk, random_place(r, i)) != (ssize_t)r->chunk) r->failed = errno ? errno : -1;
         r->ms[i] = (now() - t) * 1e3;
     }
+    if (r->own) close(fd);
     free(mine);
     return NULL;
 }
 
-static int job_random(const char *path) {
+/* One batch after the other: a layer needs all its experts before it can run. */
+static void random_aio(struct random_reads *r, int depth, char *to) {
+    SceKernelAioRWRequest req[DEEPEST];
+    SceKernelAioResult res[DEEPEST];
+    int32_t id[DEEPEST], state[DEEPEST], gone[DEEPEST];
+    while (now() < r->stop && *r->next + depth <= READS) {
+        double t = now();
+        for (int k = 0; k < depth; k++) {
+            res[k] = (SceKernelAioResult){0};
+            req[k] = (SceKernelAioRWRequest){random_place(r, *r->next + k), (int64_t)r->chunk, to + (size_t)k * r->chunk, &res[k], r->fd};
+        }
+        int e = sceKernelAioSubmitReadCommandsMultiple(req, depth, 3, id);
+        if (!e) e = sceKernelAioWaitRequests(id, depth, state, 1, NULL); /* 1: all of them */
+        if (!e) e = sceKernelAioDeleteRequests(id, depth, gone);
+        if (e) { r->failed = e; return; }
+        double took = (now() - t) * 1e3;
+        for (int k = 0; k < depth; k++) {
+            if (res[k].value != (int64_t)r->chunk) r->failed = (int)res[k].value;
+            r->ms[(*r->next)++] = took;
+        }
+    }
+}
+
+static int job_reads(int argc, char **argv) {
+    const char *path = argv[1];
     if (vk_open()) return -1;
     struct stat st;
-    int fds[2] = {open(path, O_RDONLY), open(path, O_RDONLY | O_DIRECT)};
-    if (fds[0] < 0 || fstat(fds[0], &st)) { printf("FAIL open %s: %s\n", path, strerror(errno)); return -1; }
+    int fd = open(path, O_RDONLY);
+    if (fd < 0 || fstat(fd, &st)) { printf("FAIL open %s: %s\n", path, strerror(errno)); return -1; }
     struct buf b;
-    if (buf_make(&b, 64ull * (1536 << 10), SHARED) || !b.p) return -1;
-    static const size_t chunks[] = {384 << 10, 1408 << 10};
-    static const int threads[] = {1, 2, 4, 6, 8, 12};
-    static double ms[1024];
-    uint64_t seed = 1;
-    for (int direct = 0; direct < 2; direct++) for (int c = 0; c < 2; c++) for (int t = 0; t < 6; t++) {
-        if (fds[direct] < 0) continue;
+    void *heap = NULL;
+    if (buf_make(&b, 128 << 20, SHARED) || posix_memalign(&heap, 2 << 20, 128 << 20)) return -1;
+    static double ms[READS];
+    uint64_t seed = (uint64_t)time(NULL);
+    for (int a = 2; a < argc; a++) {
+        unsigned kib, align, depth;
+        char how[8];
+        if (sscanf(argv[a], "%u:%u:%u:%7s", &kib, &align, &depth, how) != 4 || !depth || depth > DEEPEST || !kib || !align || (uint64_t)kib * depth > 128 << 10) {
+            printf("FAIL what is %s?\n", argv[a]);
+            return -1;
+        }
         int next = 0;
-        struct random_reads r = {.fd = fds[direct], .bytes = st.st_size, .chunk = chunks[c], .count = c ? 200 : 500, .gpu = b.p, .next = &next, .ms = ms, .seed = seed += 7919};
-        pthread_t id[12];
         double t0 = now();
-        for (int i = 0; i < threads[t]; i++) pthread_create(&id[i], NULL, random_main, &r);
-        for (int i = 0; i < threads[t]; i++) pthread_join(id[i], NULL);
+        struct random_reads r = {.path = path, .fd = fd, .own = !strcmp(how, "own"), .bytes = st.st_size, .chunk = (size_t)kib << 10, .align = (size_t)align << 10,
+                                 .next = &next, .ms = ms, .stop = t0 + 0.7, .seed = seed += 7919};
+        const bool gpu = !strcmp(how, "gpu");
+        if (gpu || !strcmp(how, "aio")) random_aio(&r, (int)depth, gpu ? b.p : heap);
+        else {
+            pthread_t id[DEEPEST];
+            for (unsigned i = 0; i < depth; i++) pthread_create(&id[i], NULL, random_main, &r);
+            for (unsigned i = 0; i < depth; i++) pthread_join(id[i], NULL);
+        }
         double s = now() - t0;
-        qsort(ms, (size_t)r.count, sizeof *ms, by_double);
-        printf("%s %4zu KiB x %2d threads: %.2f GB/s, one read p50 %.2f p95 %.2f max %.2f ms%s\n", direct ? "O_DIRECT" : "buffered", chunks[c] >> 10, threads[t],
-               (double)r.chunk * r.count / s / 1e9, ms[r.count / 2], ms[r.count * 95 / 100], ms[r.count - 1], r.failed ? " (ERROR)" : "");
+        int n = next < READS ? next : READS;
+        qsort(ms, (size_t)n, sizeof *ms, by_double);
+        if (r.failed || !n) printf("%-18s FAIL 0x%x after %d reads\n", argv[a], (unsigned)r.failed, n);
+        else printf("%-18s %.2f GB/s, %s p50 %.2f p95 %.2f max %.2f ms\n", argv[a], (double)r.chunk * n / s / 1e9,
+                    gpu || !strcmp(how, "aio") ? "a batch" : "a read", ms[n / 2], ms[n * 95 / 100], ms[n - 1]);
     }
     buf_free(&b);
-    for (int i = 0; i < 2; i++) if (fds[i] >= 0) close(fds[i]);
+    free(heap);
+    close(fd);
     return 0;
 }
 
@@ -749,7 +801,7 @@ static int job(int argc, char **argv) {
     if (!strcmp(argv[0], "sync")) return job_sync();
     if (!strcmp(argv[0], "cpu")) return job_cpu();
     if (!strcmp(argv[0], "io") && argc > 1) return job_io(argv[1]);
-    if (!strcmp(argv[0], "random") && argc > 1) return job_random(argv[1]);
+    if (!strcmp(argv[0], "reads") && argc > 2) return job_reads(argc, argv);
     if (!strcmp(argv[0], "df") && argc > 1) return job_df(argv[1]);
     if (!strcmp(argv[0], "event")) return job_event();
     if (!strcmp(argv[0], "spin")) return job_spin();
