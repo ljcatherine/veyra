@@ -1,0 +1,13 @@
+type2 read         : 1T 15.7 2T 27.3 4T 40.9 8T 46.2 12T 56.5 GB/s
+type2 stream write : 1T 15.0 2T 28.7 4T 49.4 8T 60.8 12T 62.9 GB/s
+type2 memcpy to it : 1T 14.1 2T 21.9 4T 30.2 8T 38.9 12T 41.0 GB/s
+type3 read         : 1T 15.6 2T 27.6 4T 41.3 8T 48.0 12T 52.5 GB/s
+type3 stream write : 1T 14.7 2T 28.6 4T 41.8 8T 54.1 12T 62.9 GB/s
+type3 memcpy to it : 1T 14.1 2T 21.9 4T 34.8 8T 34.0 12T 41.7 GB/s
+type5 read         : 1T 15.5 2T 27.3 4T 46.0 8T 49.0 12T 50.9 GB/s
+type5 stream write : 1T 14.7 2T 29.0 4T 50.3 8T 59.6 12T 65.1 GB/s
+type5 memcpy to it : 1T 14.2 2T 21.8 4T 30.0 8T 35.7 12T 41.5 GB/s
+heap  read         : 1T 15.3 2T 26.9 4T 44.5 8T 46.8 12T 52.5 GB/s
+heap  stream write : 1T 14.8 2T 29.3 4T 46.2 8T 49.8 12T 63.3 GB/s
+heap  memcpy to it : 1T 13.7 2T 23.5 4T 34.0 8T 40.0 12T 42.2 GB/s
+== cpu: rc 0 in 1.14 s

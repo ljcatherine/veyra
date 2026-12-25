@@ -44,15 +44,9 @@ if stage opengl-1.0.0; then
     done_ opengl-1.0.0
 fi
 
-# PS5_Vulkan reads the 0.3.0 layout for its shader compiler.
-if stage opengl-0.3.0; then
-    tag=$(git -C "$W/ps5-opengl" rev-parse 'v0.3.0^{commit}')
-    pin https://github.com/mihawk-99/ps5-opengl "$W/ps5-opengl-0.3.0" "$tag"
-    (cd "$W/ps5-opengl-0.3.0" && export PS5_NATIVE_APP_TEMPLATE="$W/ps5-native-app-boilerplate" LLVM_CONFIG="$llvm21" &&
-        make source-fetch)
-    done_ opengl-0.3.0
-fi
-
+# The driver. The app links RADV, so PS5_Vulkan's own shader compiler and the
+# title that uses it (make app) are not built: only RADV, the host tool that
+# converts and signs titles, and the libc.prx a title carries.
 VK="$W/src/PS5_Vulkan"
 if stage vulkan; then
     mkdir -p "$W/src"
@@ -60,10 +54,9 @@ if stage vulkan; then
     # Its scripts export these two from beside it, at the commits they pin.
     pin https://github.com/mihawk-99/PS5_PayloadSDK "$W/src/PS5_PayloadSDK" b83202be73e930050e00de0f1b4d9ec46c0391bf
     pin https://github.com/mihawk-99/PS5_Mesa "$W/src/PS5_Mesa" 1ba9874f478657ccf6da72ce55f0260164cc0bd0
-    # adapt-opengl-sdk.sh copies the shader compiler's work tree, which exists only after a build.
-    (cd "$VK" && make deps && PS5_OPENGL_SDK="$W/ps5-opengl-0.3.0" bash tools/build-psbc-ps5.sh &&
-        bash tools/adapt-opengl-sdk.sh "$W/ps5-opengl-0.3.0" &&
-        bash tools/setup-native-dependencies.sh && bash tools/build-radv.sh release && make app)
+    (cd "$VK" && bash tools/setup-native-dependencies.sh && bash tools/build-radv.sh release &&
+        CXX=${NEXUS_HOST_CXX:-clang++} bash tools/rebuild-libc.sh && mkdir -p build/host &&
+        cp build/runtime-shim/ps5-native-tool build/host/ps5-native-tool)
     done_ vulkan
 fi
 
@@ -87,6 +80,13 @@ else
 fi
 sdk=$(find "$W/ps5-opengl/build/sdk" -name libPS5OpenGL.a -path '*/lib/*' | head -1)
 [[ -n "$sdk" ]] || { echo "no libPS5OpenGL.a in the built SDK" >&2; exit 1; }
+if [[ -n "${NEXUS_HOST_INCLUDE:-}" ]]; then # headers build-app.sh would copy from /usr/include
+    h="$T/.deps/ps5-vk-headers"
+    mkdir -p "$h/include" "$h/cmake"
+    cp -r "$NEXUS_HOST_INCLUDE"/{vulkan,vk_video,spirv} "$h/include/"
+    printf 'add_library(SPIRV-Headers::SPIRV-Headers INTERFACE IMPORTED)\nset_target_properties(SPIRV-Headers::SPIRV-Headers PROPERTIES\n    INTERFACE_INCLUDE_DIRECTORIES "%s")\nset(SPIRV-Headers_FOUND TRUE)\n' \
+        "$h/include" > "$h/cmake/SPIRV-HeadersConfig.cmake"
+fi
 (cd "$T" && PS5_VULKAN_ROOT="$VK" PS5_OPENGL_SDK="$(dirname "$(dirname "$sdk")")" bash scripts/build-app.sh)
 rm -rf "$OUT/title" && cp -r "$T/build/app-ps5/title" "$OUT/title"
 ls -la "$OUT/title"

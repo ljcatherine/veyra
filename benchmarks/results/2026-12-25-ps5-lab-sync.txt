@@ -1,0 +1,17 @@
+   1 dispatches no barrier: gpu 1.070 us each, record 1.680 us each, submit 15.9 us, wait 10.5 us
+   1 dispatches + barrier : gpu 1.648 us each, record 1.760 us each, submit 16.0 us, wait 10.9 us
+  16 dispatches no barrier: gpu 0.067 us each, record 0.136 us each, submit 15.8 us, wait 10.5 us
+  16 dispatches + barrier : gpu 1.345 us each, record 0.235 us each, submit 16.1 us, wait 33.2 us
+ 256 dispatches no barrier: gpu 0.012 us each, record 0.044 us each, submit 16.5 us, wait 12.8 us
+ 256 dispatches + barrier : gpu 1.117 us each, record 0.146 us each, submit 18.8 us, wait 295.1 us
+2048 dispatches no barrier: gpu 0.019 us each, record 0.039 us each, submit 18.6 us, wait 48.6 us
+2048 dispatches + barrier : gpu 1.102 us each, record 0.139 us each, submit 23.8 us, wait 2269.5 us
+3.43 ms job, vkWaitForFences: overhead p50 338 us, p95 1281 us
+3.49 ms job, spin on status : overhead p50 34 us, p95 37 us
+7.10 ms job, vkWaitForFences: overhead p50 1051 us, p95 1132 us
+7.21 ms job, spin on status : overhead p50 44 us, p95 119 us
+14.60 ms job, vkWaitForFences: overhead p50 566 us, p95 1059 us
+14.46 ms job, spin on status : overhead p50 62 us, p95 65 us
+29.79 ms job, vkWaitForFences: overhead p50 724 us, p95 1132 us
+29.99 ms job, spin on status : overhead p50 98 us, p95 105 us
+== sync: rc 0 in 6.93 s

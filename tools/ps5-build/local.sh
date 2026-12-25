@@ -52,5 +52,6 @@ export PATH=$NEXUS_WORK/shim:$env/bin:/usr/bin:/bin
 export PKG_CONFIG_PATH=$env/lib/pkgconfig:$env/share/pkgconfig LD_LIBRARY_PATH=$env/lib
 # build.sh sets git options with --global; keep them out of the user's own file.
 export GIT_CONFIG_GLOBAL=$NEXUS_WORK/gitconfig
+export NEXUS_HOST_INCLUDE=$env/include NEXUS_HOST_CXX=/usr/bin/g++
 touch "$GIT_CONFIG_GLOBAL"
 bash "$root/tools/ps5-build/build.sh" 2>&1 | tee "$NEXUS_OUT/ps5-build.log"
