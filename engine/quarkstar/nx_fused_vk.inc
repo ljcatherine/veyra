@@ -10,9 +10,9 @@ static q36_vk_kernel nx_q6[2][8], nx_q6_quant;
 struct nx_input { const q36_gpu_tensor *x, *out; uint64_t offset, x_gen, out_gen; uint32_t width, tokens; };
 static struct nx_input nx_q6_in, nx_q8_in[2];
 
-static bool nx_setting(const char *name) {
+static bool nx_setting(const char *name, bool otherwise) {
     const char *on = getenv(name);
-    return !on || atoi(on) > 0;
+    return on ? atoi(on) > 0 : otherwise;
 }
 
 static struct nx_input nx_input_now(const q36_gpu_tensor *x, const q36_gpu_tensor *out, uint32_t width, uint32_t tokens) {
@@ -34,18 +34,29 @@ static void nx_inputs_forget(const q36_gpu_tensor *t) {
     for (unsigned i = 0; i < 3; i++) if (known[i]->x == t || known[i]->out == t) known[i]->x = NULL;
 }
 
+/* NX_ORDER=1 records independent work together, which needs what NX_ONCE does as well. */
+bool q36_gpu_nx_order(void) { return nx_setting("NX_ORDER", false); }
+bool q36_gpu_nx_once(void) { return nx_setting("NX_ONCE", true) || q36_gpu_nx_order(); }
+
 /* Queries, keys and values of a layer quantize the same input. The first one is
  * enough, unless NX_ONCE=0. True if out has the blocks of x already. */
 static bool nx_q8_have(const q36_gpu_tensor *x, const q36_gpu_tensor *out, uint32_t width, uint32_t tokens) {
     const struct nx_input now = nx_input_now(x, out, width, tokens);
-    return nx_setting("NX_ONCE") && nx_input_same(&nx_q8_in[tokens > 1], &now);
+    return q36_gpu_nx_once() && nx_input_same(&nx_q8_in[tokens > 1], &now);
 }
 static void nx_q8_note(const q36_gpu_tensor *x, const q36_gpu_tensor *out, uint32_t width, uint32_t tokens) {
     nx_q8_in[tokens > 1] = nx_input_now(x, out, width, tokens);
 }
-bool q36_gpu_nx_once(void) { return nx_setting("NX_ONCE"); }
+
+static q36_gpu_tensor *nx_side[NX_SIDES];
+static uint32_t nx_side_rows;
 
 static void nx_fused_free(void) {
+    for (unsigned i = 0; i < NX_SIDES; i++) {
+        if (nx_side[i]) q36_vk_tensor_free_unlocked(nx_side[i]);
+        nx_side[i] = NULL;
+    }
+    nx_side_rows = 0;
     memset(&nx_q6_in, 0, sizeof nx_q6_in);
     memset(nx_q8_in, 0, sizeof nx_q8_in);
     q36_vk_kernel_destroy(&nx_q6_quant);
@@ -154,6 +165,67 @@ static int nx_q6_matmul(q36_gpu_tensor *out, const q36_gpu_tensor *x, q36_gpu_te
     q36_vk_kernel *k = &nx_q6[step - 1][tokens - 1];
     if (!k->path) *k = Q36_VK_KERNEL(step == 1 ? "vulkan/nx_q6_1.spv" : "vulkan/nx_q6_2.spv", 3, 12, 4), k->tokens = tokens, k->wave = 64;
     const int ok = q36_vk_run_unlocked("nx_q6", k, b, push, sizeof push, rows / 64, 1, 1);
+    pthread_mutex_unlock(&q36_vk_mu);
+    return ok;
+}
+
+/* Buffers of their own for the shared expert and the packed inputs, rows of
+ * 65536 bytes. The graph keeps several of its buffers in one row, and what
+ * writes one of them would wait for what reads another. */
+bool q36_gpu_nx_sides(q36_gpu_tensor *side[NX_SIDES], uint32_t tokens) {
+    if (!tokens || tokens > 8) return false;
+    if (tokens > nx_side_rows) {
+        const uint32_t rows = tokens > 2 ? 8 : 2;
+        q36_gpu_tensor *fresh[NX_SIDES];
+        for (unsigned i = 0; i < NX_SIDES; i++) if (!(fresh[i] = q36_gpu_tensor_alloc_uninitialized((uint64_t)rows * 65536))) {
+            while (i--) q36_gpu_tensor_free(fresh[i]);
+            return false;
+        }
+        for (unsigned i = 0; i < NX_SIDES; i++) {
+            q36_gpu_tensor_free(nx_side[i]);
+            nx_side[i] = fresh[i];
+        }
+        nx_side_rows = rows;
+    }
+    memcpy(side, nx_side, sizeof nx_side);
+    return true;
+}
+
+/* Quantizes the input of a Q8_0 matrix ahead of it, exactly as the product of
+ * one row or of up to eight does, which then finds it done. */
+int q36_gpu_nx_q8_input(const q36_gpu_tensor *x, uint32_t width, uint32_t tokens) {
+    if (!q36_gpu_nx_once() || !tokens || tokens > 8 || q36_vk_qwen4_q8_shape(8, width) < 0) return 1; /* left to the product */
+    q36_gpu_tensor **out = tokens > 1 ? &q36_vk.flash_batch_input : &q36_vk.stream_input;
+    if (!*out && !(*out = q36_gpu_tensor_alloc_uninitialized(tokens > 1 ? 2304u << 10 : 131072))) return 0;
+    if (nx_q8_have(x, *out, 8u << 16 | width, tokens)) return 1;
+    const uint32_t p[8] = {20, width, 0, 0, tokens > 1 ? 3u : 0u, tokens > 1 ? width / 32 * 9 : 0, 8, 2};
+    q36_gpu_tensor *t[6] = {*out, (q36_gpu_tensor *)x};
+    if (!q36_gpu_qwen4_op_rows(t, p, (width + 255) / 256, tokens, true)) return 0;
+    nx_q8_note(x, *out, 8u << 16 | width, tokens);
+    return 1;
+}
+
+/* q36_gpu_qwen4_shared_q8 in two parts: its input, and gate and up. */
+enum { NX_SHARED_STRIDE = 64 * 34, NX_SHARED_BYTES = 512 * NX_SHARED_STRIDE };
+bool q36_gpu_nx_shared_ready(const void *map, uint64_t size, uint64_t gate, uint64_t up) {
+    return q36_vk.ink_tiled && q36_vk_qwen4_q8_shape(8, 2048) >= 0 && q36_vk_cached_range(map, size, gate, NX_SHARED_BYTES) &&
+           q36_vk_cached_range(map, size, up, NX_SHARED_BYTES);
+}
+int q36_gpu_nx_shared_input(q36_gpu_tensor *packed, const q36_gpu_tensor *x, uint32_t tokens) {
+    const uint32_t p[8] = {20, 2048, 0, 0, tokens > 1 ? 3u : 0u, 64 * 9, 8, 2};
+    q36_gpu_tensor *t[6] = {packed, (q36_gpu_tensor *)x};
+    return q36_gpu_qwen4_op_rows(t, p, 8, tokens, true);
+}
+int q36_gpu_nx_shared(q36_gpu_tensor *out, const q36_gpu_tensor *packed, const void *map, uint64_t size, uint64_t gate, uint64_t up, uint32_t tokens) {
+    const q36_gpu_tensor *b[4] = {q36_vk_cached_range(map, size, gate, NX_SHARED_BYTES), packed, out,
+                                  q36_vk_cached_range(map, size, up, NX_SHARED_BYTES)};
+    if (!b[0] || !b[3] || !tokens || !q36_gpu_tensor_range_ok(out, (uint64_t)(tokens - 1) * 65536, 2048) ||
+        !q36_gpu_tensor_range_ok(packed, 0, (uint64_t)tokens * 64 * 36)) return 0;
+    const uint32_t p[4] = {2048, 512, NX_SHARED_STRIDE, 16384};
+    pthread_mutex_lock(&q36_vk_mu);
+    const int ok = tokens == 2 ? q36_vk_run_unlocked("qwen4_shared_q8_pair", &q36_vk.qwen4_shared_q8_pair, b, p, 16, 128, 1, 1) :
+                   tokens == 8 ? q36_vk_run_unlocked("qwen4_shared_q8", &q36_vk.qwen4_shared_q8[1], b, p, 16, 128, 1, 1) :
+                                 q36_vk_run_unlocked("qwen4_shared_q8", &q36_vk.qwen4_shared_q8[0], b, p, 16, 512, tokens, 1);
     pthread_mutex_unlock(&q36_vk_mu);
     return ok;
 }

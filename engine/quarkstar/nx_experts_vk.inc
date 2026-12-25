@@ -256,7 +256,7 @@ static int nx_expert_run_unlocked(uint32_t il, unsigned part, const q36_gpu_tens
 
 /* The experts of one layer, like q36_gpu_qwen4_experts(): t holds the outputs,
  * gate, up, gate again, the quantized product, the router's choice, the input. */
-int q36_gpu_nx_experts(q36_gpu_tensor *const t[7], uint32_t il, uint32_t tokens) {
+static int nx_experts_run(q36_gpu_tensor *const t[7], uint32_t il, uint32_t tokens, int (*meanwhile)(void *), void *arg) {
     if (!nx_paged.pager || il >= nx_paged.layers || !tokens || tokens > Q36_GPU_QWEN4_BATCH_MAX) return 0;
     const bool list = tokens <= NX_LIST_TOKENS;
     const unsigned paths = q36_vk_qwen4_expert_paths(tokens);
@@ -276,8 +276,14 @@ int q36_gpu_nx_experts(q36_gpu_tensor *const t[7], uint32_t il, uint32_t tokens)
     uint32_t page[4] = {0, 0, tokens, NX_POLLS};
     ok = ok && nx_pager_ask(nx_paged.pager, il, tokens, &page[0], &page[1]);
     const q36_gpu_tensor *question[2] = {t[5], nx_paged.mail}, *answer[2] = {list ? t[5] : nx_paged.map, nx_paged.mail};
-    ok = ok && q36_vk_run_unlocked("nx_ask", &nx_paged.page[list ? 0 : 2], question, page, 16, 1, 1, 1) && nx_host_barrier_unlocked() &&
-         q36_vk_run_unlocked("nx_wait", &nx_paged.page[list ? 1 : 3], answer, page, 16, 1, 1, 1) && nx_host_barrier_unlocked();
+    ok = ok && q36_vk_run_unlocked("nx_ask", &nx_paged.page[list ? 0 : 2], question, page, 16, 1, 1, 1) && nx_host_barrier_unlocked();
+    if (ok && meanwhile) {
+        /* Runs beside the wait, which costs nothing then if the drive is slow. */
+        pthread_mutex_unlock(&q36_vk_mu);
+        ok = meanwhile(arg);
+        pthread_mutex_lock(&q36_vk_mu);
+    }
+    ok = ok && q36_vk_run_unlocked("nx_wait", &nx_paged.page[list ? 1 : 3], answer, page, 16, 1, 1, 1) && nx_host_barrier_unlocked();
 
     q36_gpu_tensor plan = {.owner = t[0], .offset = plan_at, .bytes = (uint64_t)tiles * (paths + 1) * 4};
     const q36_gpu_tensor *ids = list ? t[5] : &plan;
@@ -305,4 +311,12 @@ int q36_gpu_nx_experts(q36_gpu_tensor *const t[7], uint32_t il, uint32_t tokens)
         return 0;
     }
     return ok;
+}
+
+int q36_gpu_nx_experts(q36_gpu_tensor *const t[7], uint32_t il, uint32_t tokens) { return nx_experts_run(t, il, tokens, NULL, NULL); }
+
+/* The same, and meanwhile() records work that does not depend on the experts:
+ * the GPU does it while it waits for them. */
+int q36_gpu_nx_experts_beside(q36_gpu_tensor *const t[7], uint32_t il, uint32_t tokens, int (*meanwhile)(void *), void *arg) {
+    return nx_experts_run(t, il, tokens, meanwhile, arg);
 }
