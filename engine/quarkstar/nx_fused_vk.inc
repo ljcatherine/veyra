@@ -5,7 +5,51 @@
 
 static q36_vk_kernel nx_hc_in = Q36_VK_KERNEL("vulkan/nx_hc_in.spv", 4, 8, 12), nx_hc_out = Q36_VK_KERNEL("vulkan/nx_hc_out.spv", 5, 4, 20), nx_q8_down[8];
 
+static q36_vk_kernel nx_q6[2][8], nx_q6_quant;
+/* The last inputs quantized: for nx_q6, and for Q8_0 matrices of one row and of more. */
+struct nx_input { const q36_gpu_tensor *x, *out; uint64_t offset, x_gen, out_gen; uint32_t width, tokens; };
+static struct nx_input nx_q6_in, nx_q8_in[2];
+
+static bool nx_setting(const char *name) {
+    const char *on = getenv(name);
+    return on && atoi(on) > 0;
+}
+
+static struct nx_input nx_input_now(const q36_gpu_tensor *x, const q36_gpu_tensor *out, uint32_t width, uint32_t tokens) {
+    struct nx_input i = {.width = width, .tokens = tokens};
+    i.x = q36_gpu_tensor_root(x, &i.offset);
+    i.out = q36_gpu_tensor_root(out, NULL);
+    if (i.x && i.out) i.x_gen = i.x->write_gen, i.out_gen = i.out->write_gen;
+    return i;
+}
+
+static bool nx_input_same(const struct nx_input *a, const struct nx_input *b) {
+    return a->x && a->out && a->x == b->x && a->out == b->out && a->offset == b->offset && a->x_gen == b->x_gen &&
+           a->out_gen == b->out_gen && a->width == b->width && a->tokens == b->tokens;
+}
+
+/* A buffer goes. Another may get its address, and count its writes from 0 too. */
+static void nx_inputs_forget(const q36_gpu_tensor *t) {
+    struct nx_input *known[3] = {&nx_q6_in, &nx_q8_in[0], &nx_q8_in[1]};
+    for (unsigned i = 0; i < 3; i++) if (known[i]->x == t || known[i]->out == t) known[i]->x = NULL;
+}
+
+/* NX_ONCE=1: queries, keys and values of a layer quantize the same input. The
+ * first one is enough. True if out has the blocks of x already. */
+static bool nx_q8_have(const q36_gpu_tensor *x, const q36_gpu_tensor *out, uint32_t width, uint32_t tokens) {
+    const struct nx_input now = nx_input_now(x, out, width, tokens);
+    return nx_setting("NX_ONCE") && nx_input_same(&nx_q8_in[tokens > 1], &now);
+}
+static void nx_q8_note(const q36_gpu_tensor *x, const q36_gpu_tensor *out, uint32_t width, uint32_t tokens) {
+    nx_q8_in[tokens > 1] = nx_input_now(x, out, width, tokens);
+}
+bool q36_gpu_nx_once(void) { return nx_setting("NX_ONCE"); }
+
 static void nx_fused_free(void) {
+    memset(&nx_q6_in, 0, sizeof nx_q6_in);
+    memset(nx_q8_in, 0, sizeof nx_q8_in);
+    q36_vk_kernel_destroy(&nx_q6_quant);
+    for (unsigned i = 0; i < 16; i++) q36_vk_kernel_destroy(&nx_q6[i / 8][i % 8]);
     q36_vk_kernel_destroy(&nx_hc_in);
     q36_vk_kernel_destroy(&nx_hc_out);
     for (unsigned i = 0; i < 8; i++) q36_vk_kernel_destroy(&nx_q8_down[i]);
@@ -46,6 +90,70 @@ int q36_gpu_nx_hc(const struct nx_hc *h, const void *map, uint64_t size, uint32_
         ok = q36_vk_run_unlocked("nx_hc_down", k, b, p, sizeof p, 260, 1, 1);
     }
     ok = ok && q36_vk_run_unlocked("nx_hc_out", &nx_hc_out, mix, &inject, 4, 128, tokens, 1);
+    pthread_mutex_unlock(&q36_vk_mu);
+    return ok;
+}
+
+/* NX_Q6=1: Q6_K matrices of width 2048 for 1 to 8 rows of 65536 bytes with
+ * nx_q6.comp, whose waves have one block of 256 columns each; 2: two blocks.
+ * It adds whole numbers inside a block, where the kernels it replaces round, so
+ * sums differ in the last bits. A row has the same bits in any batch. */
+static uint32_t nx_q6_step(uint32_t type, uint32_t width, uint32_t tokens) {
+    const char *on = getenv("NX_Q6");
+    const int step = on ? atoi(on) : 0;
+    return (step == 1 || step == 2) && type == 14 && width == 2048 && tokens && tokens <= 8 && q36_vk.ink_tiled && q36_vk.subgroup_size == 64 ? (uint32_t)step : 0;
+}
+
+/* Quantizes rows for such a matrix. The blocks that every other kernel reads
+ * are there too. Gives 0 if no such matrix follows. */
+int q36_gpu_nx_q6_input(q36_gpu_tensor *out, const q36_gpu_tensor *x, uint32_t type, uint32_t width, uint32_t tokens) {
+    if (!nx_q6_step(type, width, tokens)) return 0;
+    const uint64_t last = (uint64_t)(tokens - 1) * 65536;
+    if (!q36_gpu_tensor_range_ok(x, last, 8192) || !q36_gpu_tensor_range_ok(out, last, (1024 + 8 * 144) * 4)) return 0;
+    const uint32_t push[3] = {2048, 8, tokens};
+    const q36_gpu_tensor *b[3] = {x, out, x};
+    pthread_mutex_lock(&q36_vk_mu);
+    if (!nx_q6_quant.path) nx_q6_quant = Q36_VK_KERNEL("vulkan/nx_quant.spv", 3, 12, 2), nx_q6_quant.tokens = 2 + 256 * 14, nx_q6_quant.wave = 64;
+    const int ok = q36_vk_run_unlocked("nx_quant", &nx_q6_quant, b, push, sizeof push, 8, tokens, 1);
+    if (ok) nx_q6_in = nx_input_now(x, out, width, tokens);
+    pthread_mutex_unlock(&q36_vk_mu);
+    return ok;
+}
+
+/* Gives 0 if the matrix is not one for this kernel. More than 8 rows of a
+ * checked block take it in pieces, so that they agree with generated ones. */
+static int nx_q6_matmul(q36_gpu_tensor *out, const q36_gpu_tensor *x, q36_gpu_tensor *weights, uint64_t offset, uint32_t type, uint32_t width,
+                        uint32_t rows, uint32_t tokens, uint32_t out_stride, const q36_gpu_tensor *prepared, bool verify) {
+    if (verify && tokens > 8 && nx_q6_step(type, width, 8)) {
+        for (uint32_t first = 0; first < tokens; first += 8) {
+            const uint32_t n = tokens - first < 8 ? tokens - first : 8;
+            const uint64_t from = (uint64_t)first * out_stride, at = (uint64_t)first * 65536;
+            if (!q36_gpu_tensor_range_ok(out, from, (uint64_t)(n - 1) * out_stride + (uint64_t)rows * 4) ||
+                !q36_gpu_tensor_range_ok(x, at, (uint64_t)(n - 1) * 65536 + 8192)) return 0;
+            q36_gpu_tensor y = {.owner = out, .offset = from, .bytes = (uint64_t)(n - 1) * out_stride + (uint64_t)rows * 4};
+            const q36_gpu_tensor in = {.owner = (q36_gpu_tensor *)x, .offset = at, .bytes = (uint64_t)(n - 1) * 65536 + 8192};
+            if (!nx_q6_matmul(&y, &in, weights, offset, type, width, rows, n, out_stride, NULL, true)) return 0;
+        }
+        return 1;
+    }
+    const uint32_t step = nx_q6_step(type, width, tokens);
+    if (!step || !weights || !weights->interleaved_rows || !rows || rows % 64 || rows / 64 > 65535 || out_stride % 4) return 0;
+    const uint64_t bytes = (uint64_t)rows * 1680;
+    if (bytes > q36_vk.props.limits.maxStorageBufferRange || !q36_gpu_tensor_range_ok(weights, offset, bytes) ||
+        !q36_gpu_tensor_range_ok(out, (uint64_t)(tokens - 1) * out_stride, (uint64_t)rows * 4)) return 0;
+    const struct nx_input now = prepared ? nx_input_now(x, prepared, width, tokens) : (struct nx_input){0};
+    if (!nx_input_same(&nx_q6_in, &now)) {
+        if (!q36_vk.flash_batch_input) q36_vk.flash_batch_input = q36_gpu_tensor_alloc_uninitialized(2304u << 10);
+        prepared = q36_vk.flash_batch_input;
+        if (!prepared || !q36_gpu_nx_q6_input(q36_vk.flash_batch_input, x, type, width, tokens)) return 0;
+    }
+    const q36_gpu_tensor w = {.owner = weights, .offset = offset, .bytes = bytes};
+    const q36_gpu_tensor *b[3] = {&w, prepared, out};
+    const uint32_t push[3] = {16384, 1024, out_stride / 4};
+    pthread_mutex_lock(&q36_vk_mu);
+    q36_vk_kernel *k = &nx_q6[step - 1][tokens - 1];
+    if (!k->path) *k = Q36_VK_KERNEL(step == 1 ? "vulkan/nx_q6_1.spv" : "vulkan/nx_q6_2.spv", 3, 12, 4), k->tokens = tokens, k->wave = 64;
+    const int ok = q36_vk_run_unlocked("nx_q6", k, b, push, sizeof push, rows / 64, 1, 1);
     pthread_mutex_unlock(&q36_vk_mu);
     return ok;
 }

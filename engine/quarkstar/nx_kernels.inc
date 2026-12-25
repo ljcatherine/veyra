@@ -96,9 +96,11 @@ static q36_gpu_tensor nxk_view(q36_gpu_tensor *t, uint64_t offset, uint64_t byte
 
 /* ----------------------------------------------------------------- experts */
 
+static uint32_t nxk_block(uint32_t type) { return type == 14 ? 210 : nx_expert_block(type); }
+
 /* The weights of row r of eight in a packed block, times their group's factor. */
 static void nxk_row(uint32_t type, const uint32_t *q, unsigned r, int w[256], float *d, int least[8], float *dmin) {
-    const uint32_t bytes = nx_expert_block(type);
+    const uint32_t bytes = nxk_block(type);
     const uint16_t *half = (const uint16_t *)(q + 2 * bytes - 4);
     memset(least, 0, 8 * sizeof *least);
     *dmin = 0;
@@ -123,6 +125,16 @@ static void nxk_row(uint32_t type, const uint32_t *q, unsigned r, int w[256], fl
                 const int v = (int)(entry >> (8 * k) & 255) * (int)factor;
                 w[32 * g + 4 * c + k] = sign >> k & 1 ? -v : v;
             }
+        }
+        return;
+    }
+    if (type == 14) {
+        uint8_t b[208];
+        for (unsigned j = 0; j < 52; j++) memcpy(b + 4 * j, q + 8 * j + r, 4);
+        *d = q36_quant_f16_to_f32(half[r]);
+        for (unsigned g = 0; g < 8; g++) for (unsigned j = 0; j < 32; j++) {
+            const int low = b[64 * (g / 4) + 32 * (g % 2) + j] >> (4 * (g % 4 / 2)) & 15, high = b[128 + 32 * (g / 4) + j] >> (2 * (g % 4)) & 3;
+            w[32 * g + j] = (int8_t)b[192 + 2 * g + j / 16] * ((low | high << 4) - 32);
         }
         return;
     }
@@ -161,9 +173,10 @@ static void nx_wide(uint32_t type, const int8_t *x, uint32_t *out) {
         int half[2][2] = {{0}};
         for (unsigned c = 0; c < 8; c++) for (unsigned k = 0; k < 4; k++) half[c / 4][k / 2] += x[32 * g + 4 * c + k];
         if (type == 18) for (unsigned q = 0; q < 2; q++) out[128 + 2 * g + q] = (uint32_t)(-32 * half[q][0] & 0xffff) | (uint32_t)(-32 * half[q][1]) << 16;
+        else if (type == 14) for (unsigned q = 0; q < 2; q++) out[128 + 2 * g + q] = (uint32_t)(-32 * half[q][0] - 1 & 0xffff) | (uint32_t)(-32 * half[q][1] - 1) << 16;
         else if (type == 21) out[128 + g] = (uint32_t)(-15 * (half[0][0] + half[1][0]) & 0xffff) | (uint32_t)(-15 * (half[0][1] + half[1][1])) << 16;
         else out[128 + g] = (uint32_t)(half[0][0] + half[0][1] + half[1][0] + half[1][1]);
-        if (type != 18) out[136 + g] = 0;
+        if (type != 18 && type != 14) out[136 + g] = 0;
     }
 }
 
@@ -173,7 +186,7 @@ static float nxk_product(uint32_t type, const uint32_t *base, uint32_t row, uint
 #ifdef __clang__
 #pragma clang fp contract(off) reassociate(off)
 #endif
-    const uint32_t block = nx_expert_block(type);
+    const uint32_t block = nxk_block(type);
     float sum = 0, less = 0;
     for (unsigned b = 0; b < blocks; b++) {
         int w[256], least[8], acc = 0, mins = 0;
@@ -309,6 +322,93 @@ static bool nxk_experts(void) {
     return true;
 }
 
+/* ------------------------------------------------------------------ matrix */
+
+/* Q6_K, 2048 to 12288: the queries, keys, values and gates of the recurrent
+ * layers, the largest matrix of a layer. Today's kernels, then the new one. */
+static bool nxk_matrix(void) {
+    enum { ROWS = 12288, TOKENS = 8, BLOCKS = 8, KEY = 64 * 2048 + 14 };
+    if (nxk.only && !strstr("matrix/Q6_K", nxk.only)) return true;
+    const uint64_t record = (uint64_t)ROWS * BLOCKS * 210;
+    const uint32_t copies = (uint32_t)(nxk.pool / record);
+    if (!copies) { printf("FAIL matrix needs a larger pool\n"); return false; }
+    q36_gpu_tensor *weights = q36_vk_tensor_alloc_kind_unlocked(copies * record, true, false);
+    q36_gpu_tensor *in = q36_vk_tensor_alloc_kind_unlocked(TOKENS * 65536, true, true), *close = q36_vk_tensor_alloc_kind_unlocked(TOKENS * BLOCKS * 296, true, true);
+    q36_gpu_tensor *out = q36_vk_tensor_alloc_kind_unlocked(8ull * TOKENS * 65536, false, true);
+    float *want = malloc(TOKENS * ROWS * sizeof *want);
+    if (!weights || !in || !close || !out || !want) return false;
+    weights->weight_only = true;
+    uint32_t *fill = (uint32_t *)weights->data;
+    for (uint64_t i = 0; i < copies * record / 4; i++) fill[i] = nxk_random();
+    for (uint64_t b = 0; b < (uint64_t)copies * (ROWS / 8) * BLOCKS; b++) for (unsigned r = 0; r < 8; r++) {
+        uint32_t *q = fill + b * 420;
+        ((uint16_t *)(q + 416))[r] = (uint16_t)(0x0c00 + nxk_random() % 0x0c00);
+        /* Rows with the least and the greatest weights and scales there are. */
+        if (b / BLOCKS % 97 == 0 && r < 4) for (unsigned j = 0; j < 52; j++) q[8 * j + r] = j < 48 ? (r & 1 ? ~0u : 0) : r & 2 ? 0x7f7f7f7fu : 0x80808080u;
+    }
+    for (unsigned k = 0; k < TOKENS; k++) for (unsigned b = 0; b < BLOCKS; b++) {
+        uint32_t *q = (uint32_t *)in->data + 16384 * k + 74 * b;
+        const float scale = (float)(1 + nxk_random() % 1000) * 1e-4f;
+        int8_t v[256];
+        int16_t sum[16] = {0};
+        for (unsigned i = 0; i < 256; i++) {
+            v[i] = k == 1 ? (b % 2 ? 127 : -128) : (int8_t)(nxk_random() % 256 - 128);
+            sum[i / 16] = (int16_t)(sum[i / 16] + v[i]);
+        }
+        memcpy(q, &scale, 4);
+        q[1] = 0;
+        memcpy(q + 2, v, 256);
+        memcpy(q + 66, sum, 32);
+        nx_wide(14, v, (uint32_t *)in->data + 16384 * k + 1024 + 144 * b);
+        memcpy((uint32_t *)close->data + (k * BLOCKS + b) * 74, q, 296);
+    }
+    static const struct { const char *path; uint32_t key, wave, group, only; bool fresh; } kernels[] = {
+        {"vulkan/qwen4_k_pair.spv", Q36_VK_INK_ALT_WEIGHT + KEY, 0, 16, 1, false}, {"vulkan/qwen4_k_pair.spv", 5 * Q36_VK_INK_ALT_WEIGHT + KEY, 0, 16, 2, false},
+        {"vulkan/nx_k_rows.spv", KEY, 32, 16, 0, false}, {"vulkan/nx_k_rows.spv", KEY, 64, 16, 0, false},
+        {"vulkan/nx_q6_1.spv", 0, 64, 64, 0, true}, {"vulkan/nx_q6_1.spv", 0, 32, 64, 0, true},
+        {"vulkan/nx_q6_2.spv", 0, 64, 64, 0, true}, {"vulkan/nx_q6_2.spv", 0, 32, 64, 0, true},
+    };
+    static const uint32_t counts[] = {1, 2, 3, 4, 8};
+    const uint32_t check = (nxk.runs - 1) % 8, last = (nxk.runs - 1) % copies;
+    for (unsigned k = 0; k < TOKENS; k++) for (unsigned row = 0; row < ROWS; row++)
+        want[k * ROWS + row] = nxk_product(14, fill + last * record / 4, row, BLOCKS, (uint32_t *)in->data + 16384 * k);
+    for (unsigned n = 0; n < sizeof counts / sizeof *counts; n++) for (unsigned k = 0; k < sizeof kernels / sizeof *kernels; k++) {
+        const uint32_t tokens = counts[n];
+        if (kernels[k].only && kernels[k].only != tokens) continue;
+        q36_vk_kernel kernel = Q36_VK_KERNEL(kernels[k].path, kernels[k].only ? 5 : 3, kernels[k].fresh ? 12 : 16, 4);
+        kernel.tokens = kernels[k].fresh ? tokens : kernels[k].only ? kernels[k].key : (tokens << 22) + kernels[k].key;
+        kernel.wave = kernels[k].wave;
+        const uint32_t old[4] = {2048, ROWS, BLOCKS * 210, kernels[k].only == 1 ? 0 : 16384}, new[3] = {16384, 1024, 16384};
+        static struct nxk_run runs[NXK_RUNS];
+        static q36_gpu_tensor from[NXK_RUNS], to[NXK_RUNS];
+        const q36_gpu_tensor *x = kernels[k].fresh ? in : close;
+        for (uint32_t i = 0; i < nxk.runs; i++) {
+            from[i] = nxk_view(weights, i % copies * record, record);
+            to[i] = nxk_view(out, (uint64_t)(i % 8) * TOKENS * 65536, TOKENS * 65536);
+            runs[i] = (struct nxk_run){&kernel, {&from[i], x, &to[i], x, x}, kernels[k].fresh ? (const void *)new : old, kernels[k].fresh ? sizeof new : sizeof old, {ROWS / kernels[k].group, 1, 1}};
+        }
+        memset(out->data + (uint64_t)check * TOKENS * 65536, 0, TOKENS * 65536);
+        const struct nxk_time t = nxk_time(runs, nxk.runs);
+        struct nxk_match m = {0};
+        for (unsigned i = 0; i < tokens; i++) {
+            const struct nxk_match one = nxk_compare((float *)(out->data + (uint64_t)check * TOKENS * 65536) + 16384 * i, want + i * ROWS, ROWS);
+            m.same += one.same, m.of += one.of;
+            if (!(one.worst <= m.worst)) m.worst = one.worst;
+        }
+        const bool right = t.ok && m.worst < 1e-4 && (!kernels[k].fresh || m.same == m.of);
+        printf("nxk matrix/Q6_K rows=%u %s wave=%u us=%.2f least=%.2f flow=%.2f MB=%.2f GB/s=%.0f same=%u/%u off=%.1e%s\n", tokens, strrchr(kernels[k].path, 47) + 1,
+               kernels[k].wave, t.middle, t.least, t.flow, record * 1e-6, record / t.middle * 1e-3, m.same, m.of, m.worst, right ? "" : " FAIL");
+        if (!right) nxk.failed = true;
+        q36_vk_kernel_destroy(&kernel);
+    }
+    free(want);
+    q36_vk_tensor_free_unlocked(weights);
+    q36_vk_tensor_free_unlocked(in);
+    q36_vk_tensor_free_unlocked(close);
+    q36_vk_tensor_free_unlocked(out);
+    return true;
+}
+
 /* -------------------------------------------------------------- activations */
 
 /* The quantizers in front of the experts: the present ones, and the one that
@@ -321,6 +421,7 @@ static bool nxk_quant(void) {
         {"quant/gate/IQ3_S", "vulkan/nx_quant.spv", 2 + 256 * 21, 64, 3, 8, 1024, 21},
         {"quant/gate/IQ4_XS", "vulkan/nx_quant.spv", 2 + 256 * 23, 64, 3, 8, 1024, 23},
         {"quant/gate/Q4_K", "vulkan/nx_quant.spv", 2 + 256 * 12, 64, 3, 8, 1024, 12},
+        {"quant/gate/Q6_K", "vulkan/nx_quant.spv", 2 + 256 * 14, 64, 3, 8, 1024, 14},
         {"quant/down", "vulkan/qwen4_hc_quant.spv", 1, 0, 3, 16, 0, 0},
         {"quant/down/IQ3_XXS", "vulkan/nx_quant.spv", 1 + 256 * 18, 64, 3, 16, 2048, 18},
         {"quant/down/IQ3_S", "vulkan/nx_quant.spv", 1 + 256 * 21, 64, 3, 16, 2048, 21},
@@ -364,7 +465,7 @@ static bool nxk_quant(void) {
             if (!k[i].wide) continue;
             uint32_t wide[144];
             nx_wide(k[i].type, (const int8_t *)(g + 2), wide);
-            const unsigned words = k[i].type == 18 ? 144 : 136;
+            const unsigned words = k[i].type == 18 || k[i].type == 14 ? 144 : 136;
             for (unsigned j = 0; j < words; j++) pairs += got[row * ROW + k[i].wide + b * 144 + j] == wide[j], pairs_of++;
         }
         const bool right = t.ok && same == of && pairs == pairs_of;
@@ -613,7 +714,7 @@ int q36_gpu_nx_kernels(int argc, char **argv) {
     setenv("Q36_VK_PROF_KERNEL", "1", 1);
     if (!q36_gpu_init()) { printf("FAIL no GPU\n"); return 1; }
     pthread_mutex_lock(&q36_vk_mu);
-    const bool ok = nxk_reads() && nxk_quant() && nxk_hc() && nxk_experts();
+    const bool ok = nxk_reads() && nxk_quant() && nxk_hc() && nxk_matrix() && nxk_experts();
     pthread_mutex_unlock(&q36_vk_mu);
     printf("kernels: %s\n", ok && !nxk.failed ? "all right" : "FAIL");
     return ok && !nxk.failed ? 0 : 1;
