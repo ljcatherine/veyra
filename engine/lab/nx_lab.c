@@ -7,7 +7,7 @@
  *
  * Jobs here measure the console: caps, gpu, sync, cpu, event, spin,
  * io <file>, reads <file> <run>..., index <folder> <KiB>,
- * batch <folder> <threads>, stream <folder> <KiB:threads[:b]>..., copy <from> <to> <MiB> <KiB> <how>, df <path>.
+ * batch <folder> <threads>, stream <folder> <KiB:threads[:b]|mib=|skew=|beside=|times=>..., copy <from> <to> <MiB> <KiB> <how>, df <path>.
  * The engine adds its own through nx_engine_job(); the title starts afresh after
  * each of those, so none inherits memory or a lost device from the one before.
  * Jobs named llama-* belong to /app0/llama.bin, the same lab with llama.cpp in
@@ -19,6 +19,7 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -996,8 +997,23 @@ static void print_times(const char *what, double *ms, int n) {
 
 /* Long stretches of a pack, read by several threads side by side as fast as
  * they can: each run takes the next GiB in reads of KIB, or MIB megabytes of
- * it. "b" goes through the file cache instead of past it. */
-struct stream { int *fd; off_t at, end; size_t chunk; double worst; uint64_t slow; bool failed; };
+ * it. "b" goes through the file cache instead of past it. From there on,
+ * "skew=KIB" starts every read so much later, "beside=N" lets N threads read
+ * 4 KiB from random places at the same time, and "times=N" repeats each run. */
+struct stream { int *fd; off_t at, end; size_t chunk; double worst; uint64_t slow; bool failed; off_t skew; int files; atomic_int busy; };
+
+static void *beside_main(void *arg) {
+    struct stream *r = arg;
+    void *to = NULL;
+    uint64_t seed = (uint64_t)(uintptr_t)&to | 1;
+    if (posix_memalign(&to, 1 << 14, 4096)) { r->failed = true; return NULL; }
+    while (atomic_load(&r->busy)) {
+        seed ^= seed << 13, seed ^= seed >> 7, seed ^= seed << 17;
+        if (pread(r->fd[seed / 131072 % (uint64_t)r->files], to, 4096, (off_t)(seed % 131072) << 12) != 4096) r->failed = true;
+    }
+    free(to);
+    return NULL;
+}
 
 static void *stream_main(void *arg) {
     struct stream *r = arg;
@@ -1005,7 +1021,8 @@ static void *stream_main(void *arg) {
     if (posix_memalign(&to, 1 << 16, r->chunk)) { r->failed = true; return NULL; }
     for (off_t at; (at = __atomic_fetch_add(&r->at, (off_t)r->chunk, __ATOMIC_RELAXED)) < r->end;) {
         const double t = now();
-        if (pread(r->fd[at >> 29], to, r->chunk, at & ((1 << 29) - 1)) != (ssize_t)r->chunk) r->failed = true;
+        const off_t in = (at & ((1 << 29) - 1)) + r->skew; /* the last read of a piece keeps inside it */
+        if (pread(r->fd[at >> 29], to, r->chunk, in + (off_t)r->chunk > (off_t)1 << 29 ? in - r->skew : in) != (ssize_t)r->chunk) r->failed = true;
         double took = now() - t;
         double worst = r->worst;
         while (took > worst && !__atomic_compare_exchange(&r->worst, &worst, &took, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
@@ -1025,22 +1042,32 @@ static int job_stream(int argc, char **argv) {
         if ((through[files] = open(name, O_RDONLY)) < 0 || fstat(past[files], &st) || st.st_size < (off_t)1 << 29) { close(past[files]); break; }
     }
     if (files < 4) { printf("FAIL %s has no pieces\n", argv[1]); return -1; }
-    off_t at = (off_t)(time(NULL) % files) << 29, step = (off_t)1 << 30;
+    off_t at = (off_t)(time(NULL) % files) << 29, step = (off_t)1 << 30, skew = 0;
+    int beside = 0, times = 1, left = 0;
     for (int a = 2; a < argc; a++) {
         unsigned kib = 0, threads = 0;
         char cached = 0;
         if (!strncmp(argv[a], "mib=", 4)) { step = (off_t)atoi(argv[a] + 4) << 20; continue; }
+        if (!strncmp(argv[a], "skew=", 5)) { skew = (off_t)(atoi(argv[a] + 5) & ~3) << 10; continue; }
+        if (!strncmp(argv[a], "beside=", 7)) { beside = atoi(argv[a] + 7); beside = beside < 0 ? 0 : beside > 32 ? 32 : beside; continue; }
+        if (!strncmp(argv[a], "times=", 6)) { times = atoi(argv[a] + 6); continue; }
         if (sscanf(argv[a], "%u:%u:%c", &kib, &threads, &cached) < 2 || !kib || !threads || threads > 64) { printf("FAIL what is %s?\n", argv[a]); return -1; }
         if (at + step > (off_t)files << 29) at = 0;
-        struct stream r = {.fd = cached ? through : past, .at = at, .end = at + step, .chunk = (size_t)kib << 10};
-        pthread_t id[64];
+        struct stream r = {.fd = cached ? through : past, .at = at, .end = at + step, .chunk = (size_t)kib << 10, .skew = skew, .files = files, .busy = 1};
+        pthread_t id[64], other[32];
+        int others = 0;
+        while (others < beside && !pthread_create(&other[others], NULL, beside_main, &r)) others++;
         const double t = now();
         for (unsigned i = 0; i < threads; i++) pthread_create(&id[i], NULL, stream_main, &r);
         for (unsigned i = 0; i < threads; i++) pthread_join(id[i], NULL);
         const double s = now() - t;
-        printf("%5u KiB x %2u threads%s: %.2f GB/s, worst read %.1f ms, %llu of %llu over 20 ms%s\n", kib, threads, cached ? ", cached" : "", (double)step / s / 1e9,
+        atomic_store(&r.busy, 0);
+        for (int i = 0; i < others; i++) pthread_join(other[i], NULL);
+        printf("%5u KiB x %2u threads%s, skew %d KiB, %d beside: %.2f GB/s, worst read %.1f ms, %llu of %llu over 20 ms%s\n", kib, threads, cached ? ", cached" : "", (int)(skew >> 10), others, (double)step / s / 1e9,
                r.worst * 1e3, (unsigned long long)r.slow, (unsigned long long)(step / (off_t)r.chunk), r.failed ? " (ERROR)" : "");
         at += step;
+        if (++left < times) a--;
+        else left = 0;
     }
     for (int i = 0; i < files; i++) close(past[i]), close(through[i]);
     return 0;
