@@ -86,17 +86,25 @@ uint32_t nx_expert_block(uint32_t type) {
 
 /* Reading. */
 
+static bool trouble(uint64_t at, uint64_t bytes, long got, int error) {
+    static atomic_flag said = ATOMIC_FLAG_INIT;
+    if (!atomic_flag_test_and_set(&said))
+        fprintf(stderr, "nexus: reading %llu bytes of the experts at %llu gave %ld: %s\n", (unsigned long long)bytes,
+                (unsigned long long)at, got, got < 0 ? strerror(error) : "too little");
+    return false;
+}
+
 static bool read_file(const struct nx_experts *x, uint8_t *buffer, const struct part *p) {
     const uint64_t first = p->at / BLOCK * BLOCK, need = p->at + p->bytes, end = (need + BLOCK - 1) / BLOCK * BLOCK;
     for (uint64_t at = first; at < need;) {
         const int i = (int)(at / NX_EXPERT_PIECE);
         const uint64_t in = at % NX_EXPERT_PIECE, n = NX_EXPERT_PIECE - in < end - at ? NX_EXPERT_PIECE - in : end - at;
-        if (i >= x->pieces) return false;
+        if (i >= x->pieces) return trouble(at, n, 0, 0);
         const ssize_t got = pread(x->fd[i], buffer + (at - first), (size_t)n, (off_t)in);
         if (got < 0 && errno == EINTR) continue;
-        if (got <= 0) return false;
+        if (got <= 0) return trouble(at, n, (long)got, errno);
         at += (uint64_t)got;
-        if (at < need && at % BLOCK) return false; /* the file ends too early */
+        if (at < need && at % BLOCK) return trouble(at, n, (long)got, 0); /* the file ends too early */
     }
     memcpy(p->to, buffer + (p->at - first), p->bytes);
     return true;
@@ -105,7 +113,10 @@ static bool read_file(const struct nx_experts *x, uint8_t *buffer, const struct 
 static void *thread_main(void *arg) {
     struct nx_experts *x = arg;
     void *buffer = NULL;
-    if (posix_memalign(&buffer, 1 << 14, PART + 2 * BLOCK)) buffer = NULL;
+    if (posix_memalign(&buffer, 1 << 14, PART + 2 * BLOCK)) {
+        fprintf(stderr, "nexus: no memory to read experts through\n");
+        buffer = NULL;
+    }
     pthread_mutex_lock(&x->mu);
     for (;;) {
         while (!x->stop && x->head_at == x->tail) pthread_cond_wait(&x->wake, &x->mu);

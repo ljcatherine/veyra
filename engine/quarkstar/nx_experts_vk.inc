@@ -52,6 +52,7 @@ int q36_gpu_nx_experts_start(struct nx_experts *x, uint32_t layers, uint64_t bud
         fprintf(stderr, "nexus: this GPU cannot run experts from the drive\n");
         return 0;
     }
+    const uint64_t start = q36_vk_now_ns();
     pthread_mutex_lock(&q36_vk_mu);
     nx_paged.x = x;
     nx_paged.layers = layers;
@@ -63,11 +64,13 @@ int q36_gpu_nx_experts_start(struct nx_experts *x, uint32_t layers, uint64_t bud
         q36_gpu_tensor *t = nx_paged.pool[l] = q36_vk_tensor_alloc_kind_unlocked(bytes, true, false);
         ok = t && t->data;
         if (ok) t->weight_only = true, nx_experts_place(x, l, t->data);
+        else fprintf(stderr, "nexus: no memory for the experts of layer %u, after %.2f GiB\n", l, (slots - bytes) / 1073741824.0);
     }
     for (uint32_t i = 0; ok && i < 2; i++) {
         q36_gpu_tensor *t = nx_paged.spare[i] = q36_vk_tensor_alloc_kind_unlocked(spare, true, false);
         ok = t && t->data;
         if (ok) t->weight_only = true;
+        else fprintf(stderr, "nexus: no memory for experts on the way\n");
     }
     if (ok) {
         nx_experts_spare(x, nx_paged.spare[0]->data, nx_paged.spare[1]->data, spare);
@@ -92,6 +95,7 @@ int q36_gpu_nx_experts_start(struct nx_experts *x, uint32_t layers, uint64_t bud
         }
     }
     const uint64_t begin = q36_vk_now_ns();
+    fprintf(stderr, "nexus: memory for the experts %s after %.1f s\n", ok ? "found" : "not found", (begin - start) * 1e-9);
     ok = ok && nx_experts_load(x) && (nx_paged.pager = nx_pager_start(x, (volatile uint32_t *)nx_paged.mail->data, layers));
     if (ok) {
         const double seconds = (q36_vk_now_ns() - begin) * 1e-9;
