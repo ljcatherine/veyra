@@ -2,7 +2,7 @@
 # Builds the engine from Quarkstar's pinned source and this folder's changes:
 #   build.sh shaders   SPIR-V kernels
 #   build.sh host      build/quarkstar/nx-engine-host, the CPU reference for Linux,
-#                      and test-port, which checks the loader against a file
+#                      and test-port and test-table, which check reading a file
 #   build.sh ps5       PS5 objects, and the assets the title ships
 #   build.sh title     all of it, linked into the lab title
 # Needs the toolchain tools/ps5-build/local.sh makes. Q36_GIT takes a local
@@ -39,23 +39,28 @@ shaders() {
     echo "kernels: $(find "$src/vulkan" -name '*.spv' | wc -l)"
 }
 
-common=(-O3 -fno-finite-math-only -D_GNU_SOURCE -DNX_ENGINE -include "$here/nx_port.h" -I"$src")
+common=(-O3 -fno-finite-math-only -D_GNU_SOURCE -DNX_ENGINE -include "$here/nx_port.h" -I"$src" -I"$here")
 engine_sources=(q36 q36_ssd q36_image q36_distributed q36_prompt_prefix)
 
 host() {
     mkdir -p "$out/host"
     # Quarkstar's own flags: with gnu99 GCC fuses multiply-adds, which changes the logits.
     common+=(-std=c99)
-    local f o=()
+    local f o=() n=()
     for f in "${engine_sources[@]}" q36_bench; do
         /usr/bin/gcc "${common[@]}" -march=native -DQ36_NO_GPU -Dmain=nx_q36_bench_main -c "$src/$f.c" -o "$out/host/$f.o" &
         o+=("$out/host/$f.o")
     done
     /usr/bin/gcc "${common[@]}" -march=native -DQ36_NO_GPU -DNX_HOST_MAIN -Wall -Wextra -c "$here/nx_engine.c" -o "$out/host/nx_engine.o"
-    /usr/bin/gcc -O2 -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -c "$here/nx_port.c" -o "$out/host/nx_port.o"
+    for f in nx_port nx_table; do
+        /usr/bin/gcc -O2 -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -c "$here/$f.c" -o "$out/host/$f.o"
+        n+=("$out/host/$f.o")
+    done
     for f in $(jobs -p); do wait "$f"; done
-    /usr/bin/gcc "${o[@]}" "$out/host/nx_engine.o" "$out/host/nx_port.o" -lm -pthread -o "$out/nx-engine-host"
-    /usr/bin/gcc -O2 -std=gnu11 -D_GNU_SOURCE -Wall -Wextra "$here/test_port.c" "$out/host/nx_port.o" -pthread -o "$out/test-port"
+    /usr/bin/gcc "${o[@]}" "$out/host/nx_engine.o" "${n[@]}" -lm -pthread -o "$out/nx-engine-host"
+    for f in port table; do
+        /usr/bin/gcc -O2 -std=gnu11 -D_GNU_SOURCE -Wall -Wextra "$here/test_$f.c" "${n[@]}" -pthread -o "$out/test-$f"
+    done
     echo "host: $out/nx-engine-host"
 }
 
@@ -69,7 +74,7 @@ ps5() {
         cc "${common[@]}" "${vulkan[@]}" -Dmain=nx_q36_bench_main -w -c "$src/$f.c" -o "$out/ps5/$f.o" &
     done
     cc "${common[@]}" "${vulkan[@]}" -Wall -Wextra -Wno-unreachable-code-generic-assoc -c "$here/nx_engine.c" -o "$out/ps5/nx_engine.o"
-    cc -O2 -std=gnu11 -Wall -Wextra -c "$here/nx_port.c" -o "$out/ps5/nx_port.o"
+    for f in nx_port nx_table; do cc -O2 -std=gnu11 -Wall -Wextra -c "$here/$f.c" -o "$out/ps5/$f.o"; done
     for f in $(jobs -p); do wait "$f"; done
     find "$out/assets/vulkan" -name '*.spv' -delete
     cp "$src"/vulkan/*.spv "$out/assets/vulkan/"
