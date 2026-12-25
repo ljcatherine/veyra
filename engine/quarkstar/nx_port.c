@@ -347,12 +347,17 @@ uint64_t nx_free_memory(uint64_t *largest) {
 
 static struct { uint32_t known, seen, before, made, quiet; bool asked; } kernels;
 
+/* In the driver's folder, which has one of two names. */
 static FILE *kernels_note(const char *mode) {
-    char path[512];
+    static const char *const kind[] = {"mesa_shader_cache_db", "mesa_shader_cache"};
     const char *folder = getenv("MESA_SHADER_CACHE_DIR");
-    if (!folder || !*folder || snprintf(path, sizeof path, "%s/mesa_shader_cache/nexus-kernels", folder) >= (int)sizeof path) return NULL;
-    if (mode) return fopen(path, mode);
-    remove(path);
+    for (unsigned i = 0; folder && *folder && i < 2; i++) {
+        char path[512];
+        if (snprintf(path, sizeof path, "%s/%s/nexus-kernels", folder, kind[i]) >= (int)sizeof path) break;
+        FILE *f = mode ? fopen(path, mode) : NULL;
+        if (f) return f;
+        if (!mode) remove(path);
+    }
     return NULL;
 }
 
