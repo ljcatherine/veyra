@@ -20,9 +20,10 @@
 #define O_DIRECT 0
 #endif
 
-/* With more than about 8 MiB of reads on their way at once, the console lets
- * some of them sleep for half a second. 6 MiB already reach its full speed. */
-enum { FLYING = 6 << 20 };
+/* With too much on its way at once, the console lets some reads sleep for half
+ * a second: 8 MiB alone, but 6 MiB while the n-gram table is read as well. */
+enum { FLYING = 5 << 20 };
+enum { SHARE = 64 << 10 }; /* reads that meet within such a piece of a file both fetch it */
 enum { STACK = 128 << 10 }; /* of a reader */
 enum { BLOCK = 4096, PIECES = 128, THREADS_MAX = 96, QUEUE = 1 << 15, PART = 512 << 10, ROWS = 8192, NONE = 0xffff };
 
@@ -131,7 +132,7 @@ static void *thread_main(void *arg) {
     struct nx_experts *x = arg;
     struct reader *me = &x->reader[atomic_fetch_add(&x->readers, 1)];
     void *buffer = NULL;
-    if (posix_memalign(&buffer, 1 << 14, PART + 2 * BLOCK)) {
+    if (posix_memalign(&buffer, 1 << 14, PART + SHARE + 2 * BLOCK)) {
         fprintf(stderr, "nexus: no memory to read experts through\n");
         buffer = NULL;
     }
@@ -164,8 +165,11 @@ static void *thread_main(void *arg) {
 static void submit(struct nx_experts *x, struct ticket *t, uint64_t at, const uint8_t *from, uint8_t *to, uint64_t bytes) {
     const uint64_t parts = (bytes + PART - 1) / PART, each = (bytes + parts * BLOCK - 1) / (parts * BLOCK) * BLOCK;
     pthread_mutex_lock(&x->mu);
-    for (uint64_t done = 0; done < bytes; done += each) {
-        const uint32_t n = (uint32_t)(bytes - done < each ? bytes - done : each);
+    for (uint64_t done = 0, end, k = 1; done < bytes; done = end, k++) {
+        end = k * each;
+        if (!from && end < bytes) end = (at + end + SHARE / 2) / SHARE * SHARE - at;
+        if (end > bytes) end = bytes;
+        const uint32_t n = (uint32_t)(end - done);
         while (x->tail - x->head_at == QUEUE) {
             pthread_mutex_unlock(&x->mu);
             usleep(200);
