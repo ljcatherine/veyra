@@ -308,3 +308,20 @@ bool nx_model_copy(void *dst, const void *src, uint64_t bytes) {
 }
 
 void nx_model_io_stats(uint64_t *bytes, double *seconds) { *bytes = io_bytes, *seconds = io_seconds; }
+
+static FILE *trace_file;
+static pthread_once_t trace_once = PTHREAD_ONCE_INIT;
+static void trace_open(void) {
+    const char *path = getenv("NX_ROUTE_TRACE");
+    if (path && *path && !(trace_file = fopen(path, "ab"))) fprintf(stderr, "nx: cannot write %s\n", path);
+}
+bool nx_route_tracing(void) {
+    pthread_once(&trace_once, trace_open);
+    return trace_file != NULL;
+}
+void nx_route_trace(unsigned layer, const uint32_t *ids, unsigned n) {
+    if (!nx_route_tracing()) return;
+    fputc((int)layer, trace_file);
+    for (unsigned i = 0; i < n; i++) fputc((int)ids[i], trace_file);
+    if (layer == 0) fflush(trace_file);
+}

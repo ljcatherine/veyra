@@ -213,6 +213,45 @@ index 83772cb..4da1119 100644
      if (t->dim[0]!=x || (y ? t->ndim!=2 || t->dim[1]!=y || !matrix :
                                t->ndim!=1 || t->type!=Q36_TENSOR_F32)) {
          fprintf(stderr,"q36: invalid Muse tensor %s\n",key);
+diff --git a/q36_qwen4_batch.inc b/q36_qwen4_batch.inc
+index 3eb2f72..f23c5ff 100644
+--- a/q36_qwen4_batch.inc
++++ b/q36_qwen4_batch.inc
+@@ -163,12 +163,13 @@ static bool q36_q4_gpu_moe_batch(q36_q4_gpu *g, const q36_model *m,
+     }
+     if (!Q4_MM(l->ffn_gate_inp,Q4_TMP,Q4_X)) return false;
+     const char *router=getenv("Q36_VK_FLASH_ROUTER");
+-    bool gpu_router=!q36_route_enabled(s) && (!router || strcmp(router,"0"));
++    bool gpu_router=!q36_route_enabled(s) && !nx_route_tracing() && (!router || strcmp(router,"0"));
+     if (gpu_router && !q36_q4_gpu_op(g,23,Q36_N_EXPERT,1,g->v[Q4_SEL],g->v[Q4_TMP],NULL,NULL,NULL,NULL,0,0,0,Q36_N_EXPERT_USED)) return false;
+     for (uint32_t t=0; !gpu_router && t<g->tokens; t++) {
+         float logits[512], weights[10]; uint32_t ids[10], meta[74]={0};
+         if (!q36_gpu_tensor_read(g->row[t][Q4_TMP],0,logits,Q36_N_EXPERT*4)) return false;
+         q36_q4_gpu_route(logits,ids,weights);
++        nx_route_trace(il,ids,Q36_N_EXPERT_USED);
+         if (q36_route_enabled(s)) {
+             q36_route_observe(s,il,ids,Q36_N_EXPERT_USED);
+             q36_route_prefetch(s,il,g->row[t][Q4_X],NULL);
+diff --git a/q36_qwen4_gpu.inc b/q36_qwen4_gpu.inc
+index a1de424..824f1ed 100644
+--- a/q36_qwen4_gpu.inc
++++ b/q36_qwen4_gpu.inc
+@@ -695,13 +695,14 @@ static bool q36_q4_gpu_moe(q36_q4_gpu *g, const q36_model *m, const q36_layer_we
+         l->ffn_up_exps->type==Q36_TENSOR_Q4_K && l->ffn_down_exps->type==Q36_TENSOR_Q4_K;
+     bool fused=(fast_draft || q36_q4_gpu_experts_supported(l)) && g->resident && !s->engine->ssd_streaming &&
+         q36_gpu_qwen4_native() && (!routed || strcmp(routed,"0"));
+-    bool gpu_router=fused && (draft || !q36_route_enabled(s)) && (!router || strcmp(router,"0"));
++    bool gpu_router=fused && (draft || (!q36_route_enabled(s) && !nx_route_tracing())) && (!router || strcmp(router,"0"));
+     if (!Q4_MM(l->ffn_gate_inp,Q4_TMP,Q4_X)) return false;
+     if (gpu_router) {
+         if (!q36_q4_gpu_op(g,23,Q36_N_EXPERT,1,g->v[Q4_SEL],g->v[Q4_TMP],NULL,NULL,NULL,NULL,0,0,0,K)) return false;
+     } else {
+         if (!q36_gpu_tensor_read(g->v[Q4_TMP],0,logits,Q36_N_EXPERT * sizeof(float))) return false;
+         q36_q4_gpu_route(logits,ids,value);
++        if (!draft) nx_route_trace(il,ids,K);
+         if (!draft && q36_route_enabled(s)) {
+             q36_route_observe(s,il,ids,K);
+             q36_route_prefetch(s,il,g->v[Q4_X],NULL);
 diff --git a/q36_vulkan.c b/q36_vulkan.c
 index 11d5529..aaf62c6 100644
 --- a/q36_vulkan.c
