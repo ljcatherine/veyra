@@ -1,0 +1,43 @@
+// What the GPU does at best: read bandwidth, FP32 and FP16 multiply-add rate,
+// and a dispatch small enough to time synchronisation with. One source, one
+// mode per build (-DREAD, -DFMA32, -DFMA16, -DTINY).
+// SPDX-License-Identifier: GPL-3.0-or-later
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Src { uvec4 src[]; };
+layout(std430, binding = 1) buffer Dst { uint dst[]; };
+layout(push_constant) uniform P { uint loops; uint span; } p;
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+#if defined(READ)
+    // Each workgroup reads 64 KiB in order: 64 lanes of 16 bytes, 64 rows.
+    uint base = gl_WorkGroupID.x * 4096u + gl_LocalInvocationID.x;
+    uvec4 s = uvec4(0);
+    [[unroll]] for (uint k = 0; k < 64u; k++) s ^= src[base + k * 64u];
+    if ((s.x ^ s.y ^ s.z ^ s.w) == 0x9e3779b9u) dst[id & 1023u] = s.x;
+#elif defined(FMA32) || defined(FMA16)
+#ifdef FMA16
+#define V f16vec4
+#define F float16_t
+#else
+#define V vec4
+#define F float
+#endif
+    // Eight chains of four lanes: 32 multiply-adds an iteration.
+    V a = V(F(id & 7u)), b = a + V(F(1)), c = a + V(F(2)), d = a + V(F(3));
+    V e = a + V(F(4)), f = a + V(F(5)), g = a + V(F(6)), h = a + V(F(7));
+    V m = V(F(p.span) * F(0.001)), n = V(F(0.5));
+    for (uint i = 0; i < p.loops; i++) {
+        a = fma(a, m, n); b = fma(b, m, n); c = fma(c, m, n); d = fma(d, m, n);
+        e = fma(e, m, n); f = fma(f, m, n); g = fma(g, m, n); h = fma(h, m, n);
+    }
+    V s = a + b + c + d + e + f + g + h;
+    if (float(s.x + s.y + s.z + s.w) == 12345.0) dst[id & 1023u] = 1u;
+#else
+    dst[id & 1023u] += 1u;
+#endif
+}

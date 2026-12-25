@@ -33,6 +33,9 @@ if [[ ! -e $stamp ]]; then
     touch "$stamp"
 fi
 env=$MAMBA_ROOT_PREFIX/envs/ps5
+# ps5-opengl names clang-18 for its own checks, as the Arch image has beside 22.
+old=$MAMBA_ROOT_PREFIX/envs/clang18
+[[ -x $old/bin/clang-18 ]] || "$mamba" create -y -q -n clang18 -c conda-forge clang=18 clangxx=18 lld=18 compiler-rt=18
 # conda's pkg-config is a script that adds its own environment to every search,
 # so cross builds found the host's SPIRV-Tools. The PS5 SDK's wrapper sets a
 # sysroot and means only that: such calls go to the program itself.
@@ -43,6 +46,8 @@ cat > "$NEXUS_WORK/shim/pkg-config" <<EOF
 exec "$env/bin/pkg-config" "\$@"
 EOF
 chmod +x "$NEXUS_WORK/shim/pkg-config"
+printf '#!/bin/sh\nLD_LIBRARY_PATH=%s/lib exec %s/bin/clang-18 "$@"\n' "$old" "$old" > "$NEXUS_WORK/shim/clang-18"
+chmod +x "$NEXUS_WORK/shim/clang-18"
 export PATH=$NEXUS_WORK/shim:$env/bin:/usr/bin:/bin
 export PKG_CONFIG_PATH=$env/lib/pkgconfig:$env/share/pkgconfig LD_LIBRARY_PATH=$env/lib
 # build.sh sets git options with --global; keep them out of the user's own file.
