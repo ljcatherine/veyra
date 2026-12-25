@@ -1,5 +1,7 @@
 /* See nx_table.h. SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "nx_table.h"
 
 #include <errno.h>
@@ -76,8 +78,9 @@ int nx_pieces_open(const char *path, uint64_t *size) {
 static bool read_blocks(const struct nx_table *t, uint8_t *to, uint64_t at, uint64_t bytes) {
     while (bytes) {
         int i = (int)(at / t->piece);
-        uint64_t in = at % t->piece, n = t->piece - in < bytes ? t->piece - in : bytes;
         if (i >= t->pieces) return at >= t->size; /* the rest of the last block */
+        /* A read past the cache must be of whole blocks, also at the end of the file. */
+        uint64_t in = at % t->piece, n = i + 1 < t->pieces && t->piece - in < bytes ? t->piece - in : bytes;
         ssize_t got = pread(t->fd[i], to, (size_t)n, (off_t)in);
         if (got < 0 && errno == EINTR) continue;
         if (got < 0) return false;
@@ -133,7 +136,7 @@ struct nx_table *nx_table_open(const char *path) {
         if (fd < 0 && errno != ENOENT) fd = open(name, O_RDONLY);
         if (fd < 0) break;
         t->fd[t->pieces] = fd;
-        if (fstat(fd, &st) || (t->pieces && t->size != t->piece * (uint64_t)t->pieces)) { /* a short piece before the last */
+        if (fstat(fd, &st) || (t->pieces && (t->size != t->piece * (uint64_t)t->pieces || t->piece % BLOCK))) { /* a short piece before the last */
             fprintf(stderr, "nexus: %s does not follow the piece before it\n", name);
             t->pieces++;
             nx_table_close(t);
