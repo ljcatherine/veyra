@@ -59,6 +59,10 @@ for lib in libSceAgc libSceAgcDriver; do
     cc -O2 -fPIC -c "$out/stubs/$lib.c" -o "$out/obj/${lib}_stub.o"
     "$sdk/bin/prospero-lld" --shared -soname "$lib.prx" -o "$out/stubs/$lib.so" "$out/obj/${lib}_stub.o"
 done
+for name in CommandBufferConstructor CommandBufferReset CommandBufferSetBuffer CommandBufferGetCurrentOffset \
+    AprCommandBufferConstructor AprCommandBufferReadFile; do echo "void sceAmpr$name(void) {}"; done > "$out/stubs/libSceAmpr.c"
+cc -O2 -fPIC -c "$out/stubs/libSceAmpr.c" -o "$out/obj/libSceAmpr_stub.o"
+"$sdk/bin/prospero-lld" --shared -soname libSceAmpr.prx -o "$out/stubs/libSceAmpr.so" "$out/obj/libSceAmpr_stub.o"
 
 # radv-link.sh looks for Clang's builtins where Debian and Arch keep them.
 builtins=$(find "$(clang --print-resource-dir)" -name 'libclang_rt.builtins*.a' | grep -E 'x86_64' | head -1)
@@ -78,9 +82,9 @@ fi
 "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" \
     --version-script "$native/app-symbols.map" --exclude-libs=ALL -e _start -o "$out/pie.elf" \
     "$out/obj/app_crt.o" "$out/obj/app_cpp_runtime.o" "$out/obj/nx_lab.o" "$out/obj/nx_vk.o" --start-group "${engine[@]}" --end-group \
-    "$out/stubs/libSceAgc.so" "$out/stubs/libSceAgcDriver.so" "${radv_link_inputs[@]}" --as-needed "$sdk"/target/lib/*.so
+    "$out/stubs/libSceAgc.so" "$out/stubs/libSceAgcDriver.so" "$out/stubs/libSceAmpr.so" "${radv_link_inputs[@]}" --as-needed "$sdk"/target/lib/*.so
 "$tool" link --in "$out/pie.elf" --out "$out/eboot.elf" --stub-dir "$sdk/target/lib" --stub "$out/stubs/libSceAgc.so" \
-    --stub "$out/stubs/libSceAgcDriver.so" --module-sdk 0x02000009 --companion-sdk 0x08050001 --file-name eboot.elf
+    --stub "$out/stubs/libSceAgcDriver.so" --stub "$out/stubs/libSceAmpr.so" --module-sdk 0x02000009 --companion-sdk 0x08050001 --file-name eboot.elf
 
 if [[ -n $extra ]]; then
     "$tool" self --sign --in "$out/eboot.elf" --out "$out/$extra.bin" --magic 0x1D3D154F

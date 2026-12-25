@@ -796,6 +796,96 @@ static int job_reads(int argc, char **argv) {
     return 0;
 }
 
+/* The same through the console's own streaming hardware (AMPR), which games read
+ * with: a buffer of read commands goes to the drive as one. FILE must be one the
+ * system resolves to an ID. Runs are SIZE:ALIGN:DEPTH in KiB; "window=" as above.
+ * How the calls go together was learned from PS5LM (GPL-3.0, Baris Cem Cobanov). */
+struct ampr_cb { uint16_t type, flags; uint32_t offset, num, size; void *buffer; uint64_t map, sg; };
+int sceKernelAllocateDirectMemory(int64_t, int64_t, size_t, size_t, int, int64_t *);
+int sceKernelMapDirectMemory(void **, size_t, int, int, int64_t, size_t);
+int sceKernelAprResolveFilepathsToIds(const char **, uint32_t, uint32_t *, uint32_t *);
+int sceKernelAprGetFileSize(uint32_t, uint64_t *);
+int sceKernelAprSubmitCommandBufferAndGetId(struct ampr_cb *, uint32_t, uint32_t *);
+int sceKernelAprWaitCommandBuffer(uint32_t);
+int sceAmprCommandBufferConstructor(struct ampr_cb *);
+int sceAmprCommandBufferReset(struct ampr_cb *);
+int sceAmprCommandBufferSetBuffer(struct ampr_cb *, void *, uint32_t);
+uint32_t sceAmprCommandBufferGetCurrentOffset(struct ampr_cb *);
+int sceAmprAprCommandBufferConstructor(struct ampr_cb *, uint64_t *, uint64_t *);
+int sceAmprAprCommandBufferReadFile(struct ampr_cb *, uint64_t *, uint64_t *, uint32_t, void *, uint64_t, uint64_t);
+
+static void *direct(size_t bytes, int type) {
+    int64_t at = -1;
+    void *p = NULL;
+    int e = sceKernelAllocateDirectMemory(0, (int64_t)sceKernelGetDirectMemorySize(), bytes, 2 << 20, type, &at);
+    if (!e) e = sceKernelMapDirectMemory(&p, bytes, 0xf3, 0, at, 2 << 20); /* CPU, GPU and AMPR may read and write */
+    if (e) printf("FAIL %zu bytes of direct memory of type %d: 0x%08x\n", bytes, type, (unsigned)e);
+    return e ? NULL : p;
+}
+
+static int job_apr(int argc, char **argv) {
+    const char *path = argv[1];
+    uint32_t file = ~0u, bad = 0;
+    uint64_t size = 0;
+    int e = sceKernelAprResolveFilepathsToIds(&path, 1, &file, &bad);
+    printf("resolve %s: 0x%08x, id 0x%x\n", path, (unsigned)e, (unsigned)file);
+    if (e || file == ~0u) return -1;
+    e = sceKernelAprGetFileSize(file, &size);
+    printf("size: 0x%08x, %llu bytes\n", (unsigned)e, (unsigned long long)size);
+    if (e) return -1;
+    static uint8_t *cmd, *data;
+    if (!cmd) cmd = direct(2 << 20, 3);
+    if (!data) data = direct(128 << 20, 0);
+    if (!cmd || !data) return -1;
+    static double ms[READS];
+    uint64_t window = 0, seed = (uint64_t)time(NULL);
+    int plain = open(path, O_RDONLY);
+    for (int a = 2; a < argc; a++) {
+        unsigned kib, align, depth;
+        if (!strncmp(argv[a], "window=", 7)) { window = (uint64_t)atoi(argv[a] + 7) << 20; printf("%s\n", argv[a]); continue; }
+        if (sscanf(argv[a], "%u:%u:%u", &kib, &align, &depth) != 3 || !depth || depth > 2048 || !kib || !align || (uint64_t)kib * depth > 128 << 10) {
+            printf("FAIL what is %s?\n", argv[a]);
+            return -1;
+        }
+        struct random_reads r = {.bytes = (off_t)(window && window < size ? window : size), .chunk = (size_t)kib << 10, .align = (size_t)align << 10, .seed = seed += 7919};
+        struct ampr_cb cb = {0};
+        sceAmprCommandBufferConstructor(&cb);
+        sceAmprAprCommandBufferConstructor(&cb, &cb.map, &cb.sg);
+        sceAmprCommandBufferSetBuffer(&cb, cmd, 2 << 20);
+        double t0 = now(), record = 0;
+        int batches = 0, k = 0, wrong = 0;
+        uint32_t used = 0;
+        for (; now() - t0 < 0.7 && batches < READS; batches++) {
+            double t = now();
+            sceAmprCommandBufferReset(&cb);
+            for (unsigned i = 0; !e && i < depth; i++)
+                e = sceAmprAprCommandBufferReadFile(&cb, &cb.map, &cb.sg, file, data + (size_t)i * r.chunk, r.chunk, (uint64_t)random_place(&r, k + (int)i));
+            used = sceAmprCommandBufferGetCurrentOffset(&cb);
+            uint32_t id = 0;
+            double t1 = now();
+            record += t1 - t;
+            if (!e) e = sceKernelAprSubmitCommandBufferAndGetId(&cb, 1, &id);
+            if (!e) e = sceKernelAprWaitCommandBuffer(id);
+            ms[batches] = (now() - t) * 1e3;
+            if (e) { printf("FAIL %s: 0x%08x in batch %d\n", argv[a], (unsigned)e, batches); return -1; }
+            if (batches == 0 && plain >= 0) { /* the same bytes as an ordinary read gives */
+                char *same = malloc(r.chunk);
+                for (unsigned i = 0; same && i < depth && i < 8; i++)
+                    wrong += pread(plain, same, r.chunk, random_place(&r, k + (int)i)) != (ssize_t)r.chunk || memcmp(same, data + (size_t)i * r.chunk, r.chunk);
+                free(same);
+                t0 += now() - t;
+            }
+            k += (int)depth;
+        }
+        double s = now() - t0;
+        qsort(ms, (size_t)batches, sizeof *ms, by_double);
+        printf("%-14s %.2f GB/s, %.0f reads/s, a batch p50 %.3f p95 %.3f max %.3f ms (commands %.3f ms, %u bytes), %d wrong\n", argv[a], (double)r.chunk * k / s / 1e9, k / s,
+               ms[batches / 2], ms[batches * 95 / 100], ms[batches - 1], record / batches * 1e3, used, wrong);
+    }
+    if (plain >= 0) close(plain);
+    return 0;
+}
+
 /* Copies the start of a file in pieces of a chosen size, reserving its space
  * first or not: how a file is written decides how its blocks lie. */
 static int job_copy(int argc, char **argv) {
@@ -908,6 +998,7 @@ static int job(int argc, char **argv) {
     if (!strcmp(argv[0], "cpu")) return job_cpu();
     if (!strcmp(argv[0], "io") && argc > 1) return job_io(argv[1]);
     if (!strcmp(argv[0], "reads") && argc > 2) return job_reads(argc, argv);
+    if (!strcmp(argv[0], "apr") && argc > 1) return job_apr(argc, argv);
     if (!strcmp(argv[0], "copy")) return job_copy(argc, argv);
     if (!strcmp(argv[0], "df") && argc > 1) return job_df(argv[1]);
     if (!strcmp(argv[0], "event")) return job_event();
