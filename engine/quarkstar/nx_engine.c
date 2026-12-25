@@ -3,13 +3,17 @@
  *
  *   bench -m MODEL [-p PROMPT.txt] [-s 32,512,2048] [-n TOKENS] [-r RUNS]
  *         [-c CTX] [-ctk TYPE] [-ctv TYPE] [-mtp DRAFT] [-b CHUNK] [-t THREADS]
- *         [-logits DIR] [-warm] [-cpu] [-draft DRAFT.gguf] [-margin M]
+ *         [-logits DIR] [-warm] [-cpu] [-draft DRAFT.gguf] [-margin M] [-nll]
  *   q36-bench ...      Quarkstar's own benchmark, with its options
+ *   pack -m MODEL -o FOLDER [-counts FILE]   on Linux: a folder of the model's
+ *         experts, which the engine reads when they do not all fit in memory
  *
  * bench prints one JSON object per line. Each size is a fresh prompt of
  * exactly that many tokens, then exactly TOKENS greedy tokens without EOS.
  * -mtp uses the model's own draft head, or the one -draft names.
  * -logits saves the prompt's last logits and the generated ids for comparison.
+ * -nll feeds the text's own next TOKENS tokens instead, and gives how well the
+ * model predicts them, which compares builds and backends token by token.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include <math.h>
 #include <stdio.h>
@@ -17,6 +21,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "nx_experts.h"
 #include "q36.h"
 #ifndef Q36_NO_GPU
 #include "q36_gpu.h"
@@ -75,7 +80,7 @@ struct options {
     const char *model, *prompt, *logits, *draft;
     float margin;
     int sizes[16], size_count, tokens, runs, ctx;
-    bool warm;
+    bool warm, nll;
     q36_engine_options engine;
 };
 
@@ -93,6 +98,7 @@ static bool parse(struct options *o, int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (!strcmp(a, "-warm")) { o->warm = true; continue; }
+        if (!strcmp(a, "-nll")) { o->nll = true; continue; }
         if (!strcmp(a, "-cpu")) { o->engine.backend = Q36_BACKEND_CPU; continue; }
         const char *v = i + 1 < argc ? argv[++i] : NULL;
         if (!v) { printf("FAIL %s needs a value\n", a); return false; }
@@ -139,6 +145,45 @@ static bool parse(struct options *o, int argc, char **argv) {
     return true;
 }
 
+/* What the model expected at one place of a text. */
+struct guess { float nll; int id[32]; float lp[32]; };
+
+static struct guess guess(const float *logits, int vocab, int target) {
+    struct guess g;
+    int n = 0;
+    double max = logits[0], sum = 0;
+    for (int i = 1; i < vocab; i++) if (logits[i] > max) max = logits[i];
+    for (int i = 0; i < vocab; i++) sum += exp(logits[i] - max);
+    const double zero = max + log(sum);
+    for (int i = 0; i < vocab; i++) {
+        if (n == 32 && logits[i] <= logits[g.id[31]]) continue;
+        int at = n < 32 ? n++ : 31;
+        for (; at && logits[g.id[at - 1]] < logits[i]; at--) g.id[at] = g.id[at - 1];
+        g.id[at] = i;
+    }
+    for (int i = 0; i < 32; i++) g.lp[i] = (float)(logits[g.id[i]] - zero);
+    g.nll = (float)(zero - logits[target]);
+    return g;
+}
+
+static int predict(q36_session *s, const struct options *o, const q36_tokens *text, int size) {
+    char err[256] = "";
+    struct guess *g = malloc((size_t)o->tokens * sizeof *g);
+    double sum = 0, begin = now();
+    int vocab = 0;
+    if (!g) return 1;
+    for (int i = 0; i < o->tokens; i++) {
+        const float *logits = q36_session_logits(s, &vocab);
+        g[i] = guess(logits, vocab, text->v[size + i]);
+        sum += g[i].nll;
+        if (i + 1 < o->tokens && q36_session_eval(s, text->v[size + i], err, sizeof err)) { printf("FAIL decode at %d: %s\n", size + i, err); return 1; }
+    }
+    printf("{\"prompt\":%d,\"predicted\":%d,\"nll\":%.5f,\"seconds\":%.1f}\n", size, o->tokens, sum / o->tokens, now() - begin);
+    const bool ok = !o->logits || save(o->logits, "nll", size, g, (size_t)o->tokens * sizeof *g);
+    free(g);
+    return !ok;
+}
+
 static int run(q36_engine *e, q36_session *s, const struct options *o, const q36_tokens *prompt, int size, int number, double *itl, int *ids) {
     char err[256] = "";
     int eos = q36_token_eos(e), vocab = 0;
@@ -160,6 +205,7 @@ static int run(q36_engine *e, q36_session *s, const struct options *o, const q36
     q36_gpu_prof_reset();
 #endif
 
+    if (o->nll && number >= 0) return predict(s, o, prompt, size);
     bool spec = q36_engine_mtp_draft_tokens(e) > 1;
     int made = 0, steps = 0;
     double begin = now(), last = begin;
@@ -218,7 +264,7 @@ static int bench(int argc, char **argv) {
     int *ids = malloc((size_t)o.tokens * sizeof *ids), rc = 0;
     if (!itl || !ids) return 1;
     for (int i = 0; i < o.size_count && !rc; i++) {
-        if (prompt.len < o.sizes[i]) { printf("FAIL the prompt has only %d tokens\n", prompt.len); rc = 1; break; }
+        if (prompt.len < o.sizes[i] + (o.nll ? o.tokens : 0)) { printf("FAIL the prompt has only %d tokens\n", prompt.len); rc = 1; break; }
         /* The first run compiles pipelines and touches memory for the first time. */
         if (o.warm) rc = run(e, s, &o, &prompt, o.sizes[i], -1, itl, ids);
         for (int k = 0; k < o.runs && !rc; k++) rc = run(e, s, &o, &prompt, o.sizes[i], k, itl, ids);
@@ -234,12 +280,29 @@ static int bench(int argc, char **argv) {
     return rc;
 }
 
+#ifndef __PROSPERO__
+static int pack(int argc, char **argv) {
+    const char *model = NULL, *folder = NULL, *counts = NULL;
+    for (int i = 1; i + 1 < argc; i += 2) {
+        if (!strcmp(argv[i], "-m")) model = argv[i + 1];
+        else if (!strcmp(argv[i], "-o")) folder = argv[i + 1];
+        else if (!strcmp(argv[i], "-counts")) counts = argv[i + 1];
+        else { printf("FAIL unknown option %s\n", argv[i]); return 2; }
+    }
+    if (!model || !folder) { printf("FAIL pack needs -m MODEL and -o FOLDER\n"); return 2; }
+    return nx_experts_pack(model, counts, folder);
+}
+#endif
+
 int nx_engine_job(int argc, char **argv) {
 #ifdef __PROSPERO__
     setenv("NX_SHADER_ROOT", "/app0", 0); /* the engine would ask getcwd(), which crashes a title */
 #endif
     if (!strcmp(argv[0], "bench")) return bench(argc, argv);
     if (!strcmp(argv[0], "q36-bench")) return nx_q36_bench_main(argc, argv);
+#ifndef __PROSPERO__
+    if (!strcmp(argv[0], "pack")) return pack(argc, argv);
+#endif
     printf("unknown job %s\n", argv[0]);
     return 2;
 }

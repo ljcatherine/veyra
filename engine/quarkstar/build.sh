@@ -2,7 +2,9 @@
 # Builds the engine from Quarkstar's pinned source and this folder's changes:
 #   build.sh shaders   SPIR-V kernels
 #   build.sh host      build/quarkstar/nx-engine-host, the CPU reference for Linux,
-#                      and test-port and test-table, which check reading a file
+#                      test-port, test-table and test-experts, which check
+#                      reading a file, and nx-engine-host pack, which makes the
+#                      experts a console reads from its drive
 #   build.sh ps5       PS5 objects, and the assets the title ships
 #   build.sh title     all of it, linked into the lab title
 # Needs the toolchain tools/ps5-build/local.sh makes. Q36_GIT takes a local
@@ -52,14 +54,14 @@ host() {
         o+=("$out/host/$f.o")
     done
     /usr/bin/gcc "${common[@]}" -march=native -DQ36_NO_GPU -DNX_HOST_MAIN -Wall -Wextra -c "$here/nx_engine.c" -o "$out/host/nx_engine.o"
-    for f in nx_port nx_table; do
+    for f in nx_port nx_table nx_experts nx_experts_pack; do
         /usr/bin/gcc -O2 -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -c "$here/$f.c" -o "$out/host/$f.o"
         n+=("$out/host/$f.o")
     done
     for f in $(jobs -p); do wait "$f"; done
     /usr/bin/gcc "${o[@]}" "$out/host/nx_engine.o" "${n[@]}" -lm -pthread -o "$out/nx-engine-host"
-    for f in port table; do
-        /usr/bin/gcc -O2 -std=gnu11 -D_GNU_SOURCE -Wall -Wextra "$here/test_$f.c" "${n[@]}" -pthread -o "$out/test-$f"
+    for f in port table experts; do
+        /usr/bin/gcc -O2 -std=gnu11 -D_GNU_SOURCE -Wall -Wextra "$here/test_$f.c" "${n[@]}" -lm -pthread -o "$out/test-$f"
     done
     echo "host: $out/nx-engine-host"
 }
@@ -74,7 +76,7 @@ ps5() {
         cc "${common[@]}" "${vulkan[@]}" -Dmain=nx_q36_bench_main -w -c "$src/$f.c" -o "$out/ps5/$f.o" &
     done
     cc "${common[@]}" "${vulkan[@]}" -Wall -Wextra -Wno-unreachable-code-generic-assoc -c "$here/nx_engine.c" -o "$out/ps5/nx_engine.o"
-    for f in nx_port nx_table; do cc -O2 -std=gnu11 -Wall -Wextra -c "$here/$f.c" -o "$out/ps5/$f.o"; done
+    for f in nx_port nx_table nx_experts; do cc -O2 -std=gnu11 -Wall -Wextra -c "$here/$f.c" -o "$out/ps5/$f.o"; done
     for f in $(jobs -p); do wait "$f"; done
     find "$out/assets/vulkan" -name '*.spv' -delete
     cp "$src"/vulkan/*.spv "$out/assets/vulkan/"
@@ -93,5 +95,5 @@ case ${1:-title} in
     host) host ;;
     ps5) shaders; ps5 ;;
     title) shaders; ps5; title ;;
-    *) sed -n '2,9p' "$0"; exit 2 ;;
+    *) sed -n '2,11p' "$0"; exit 2 ;;
 esac
