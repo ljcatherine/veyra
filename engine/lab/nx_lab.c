@@ -6,7 +6,7 @@
  * returns from main is a crash to the console, so it leaves through LoadExec.
  *
  * Jobs here measure the console: caps, gpu, sync, cpu, event, spin,
- * io <file>, reads <file> <run>..., df <path>.
+ * io <file>, reads <file> <run>..., copy <from> <to> <MiB> <KiB> <how>, df <path>.
  * The engine adds its own through nx_engine_job(); the title starts afresh after
  * each of those, so none inherits memory or a lost device from the one before.
  * Jobs named llama-* belong to /app0/llama.bin, the same lab with llama.cpp in
@@ -764,6 +764,33 @@ static int job_reads(int argc, char **argv) {
     return 0;
 }
 
+/* Copies the start of a file in pieces of a chosen size, reserving its space
+ * first or not: how a file is written decides how its blocks lie. */
+static int job_copy(int argc, char **argv) {
+    if (argc < 6) { printf("FAIL copy FROM TO MIB CHUNK_KIB plain|size|reserve|sync\n"); return -1; }
+    const off_t bytes = (off_t)atoi(argv[3]) << 20;
+    const size_t chunk = (size_t)atoi(argv[4]) << 10;
+    int in = open(argv[1], O_RDONLY), out = open(argv[2], O_WRONLY | O_CREAT | O_EXCL, 0666), e = 0;
+    void *b = NULL;
+    if (in < 0 || out < 0 || posix_memalign(&b, 2 << 20, chunk)) { printf("FAIL open: %s\n", strerror(errno)); return -1; }
+    if (!strcmp(argv[5], "size")) e = ftruncate(out, bytes) ? errno : 0;
+    if (!strcmp(argv[5], "reserve")) e = posix_fallocate(out, 0, bytes);
+    printf("%s: %s\n", argv[5], e ? strerror(e) : "ok");
+    double t = now();
+    for (off_t at = 0; at < bytes; at += (off_t)chunk) {
+        ssize_t n = pread(in, b, chunk, at);
+        if (n <= 0) break;
+        if (pwrite(out, b, (size_t)n, at) != n) { printf("FAIL write: %s\n", strerror(errno)); return -1; }
+        if (!strcmp(argv[5], "sync")) fsync(out);
+    }
+    fsync(out);
+    printf("%.2f GB/s\n", bytes / (now() - t) / 1e9);
+    close(in);
+    close(out);
+    free(b);
+    return 0;
+}
+
 static int job_df(const char *path) {
     struct statvfs v;
     if (statvfs(path, &v)) { printf("FAIL %s: %s\n", path, strerror(errno)); return -1; }
@@ -849,6 +876,7 @@ static int job(int argc, char **argv) {
     if (!strcmp(argv[0], "cpu")) return job_cpu();
     if (!strcmp(argv[0], "io") && argc > 1) return job_io(argv[1]);
     if (!strcmp(argv[0], "reads") && argc > 2) return job_reads(argc, argv);
+    if (!strcmp(argv[0], "copy")) return job_copy(argc, argv);
     if (!strcmp(argv[0], "df") && argc > 1) return job_df(argv[1]);
     if (!strcmp(argv[0], "event")) return job_event();
     if (!strcmp(argv[0], "spin")) return job_spin();
