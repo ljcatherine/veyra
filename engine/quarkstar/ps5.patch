@@ -947,7 +947,7 @@ index 8159928..4960388 100644
      }
      char resolved[PATH_MAX];
 diff --git a/q36_vulkan.c b/q36_vulkan.c
-index 11d5529..fa0d456 100644
+index 11d5529..9509340 100644
 --- a/q36_vulkan.c
 +++ b/q36_vulkan.c
 @@ -18,6 +18,7 @@
@@ -1289,6 +1289,15 @@ index 11d5529..fa0d456 100644
      q36_vk_kernel_destroy(&q36_vk.qwen4_norm64);
      q36_vk_kernel_destroy(&q36_vk.qwen4_hc_up);
      q36_vk_kernel_destroy(&q36_vk.qwen4_hc_precise_up);
+@@ -4779,7 +4858,7 @@ uint64_t q36_gpu_tensor_bytes(const q36_gpu_tensor *tensor) {
+ void *q36_gpu_tensor_contents(q36_gpu_tensor *tensor) {
+     uint64_t offset = 0;
+     q36_gpu_tensor *root = q36_gpu_tensor_root(tensor, &offset);
+-    if (!root || !root->data || offset > root->bytes) return NULL;
++    if (!root || !root->data || offset > root->offset + root->bytes) return NULL;
+     /* A returned pointer permits host writes too. Wait for pending GPU
+      * readers even when the last GPU write finished in an earlier batch. */
+     pthread_mutex_lock(&q36_vk_mu);
 @@ -8147,6 +8226,12 @@ int q36_gpu_qwen4_hc_down(q36_gpu_tensor *out, q36_gpu_tensor *inject,
      return ok;
  }
