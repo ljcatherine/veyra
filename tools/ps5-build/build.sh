@@ -4,8 +4,9 @@
 # persistent volume (toolchain stages leave a marker and are skipped on reruns),
 # /repo the NexusAI checkout, /out where the title is copied, and /pin.h the
 # optional private provisioning header. TEST_TITLE_ID installs under a test ID.
+# local.sh runs the same steps without Docker, with those four paths elsewhere.
 set -euo pipefail
-W=/work
+W=${NEXUS_WORK:-/work} REPO=${NEXUS_REPO:-/repo} OUT=${NEXUS_OUT:-/out} PIN=${NEXUS_PIN:-/pin.h}
 stage() { [[ -e "$W/.done-$1" ]] && { echo "== $1: done earlier"; return 1; }; echo "== $1"; }
 done_() { touch "$W/.done-$1"; }
 pin() { # repo-url dir commit: clone and check out an exact commit, refusing any other
@@ -60,23 +61,26 @@ if stage vulkan; then
     done_ vulkan
 fi
 
+[[ -z "${STAGES_ONLY:-}" ]] || { echo "== toolchain ready in $W"; exit 0; }
+
 # The app: always from the current checkout.
 T="$W/nexusai"
 rm -rf "$T"
-bash /repo/prepare-build.sh "$T"
+bash "$REPO/prepare-build.sh" "$T"
 git -C "$T" submodule update --init --depth 1 third_party/llama.cpp
 git -C "$T" submodule update --init third_party/ps5-homebrew-ui
 [[ "$(git -C "$T/third_party/ps5-homebrew-ui" rev-parse HEAD)" == bf44d80384d5b8f8f4f213cf98d748887211328d ]]
-[[ -z "${TEST_TITLE_ID:-}" ]] || python3 /repo/prepare-test-identity.py "$T" --test-title-id "$TEST_TITLE_ID"
-if [[ -f /pin.h ]]; then  # build-app.sh requires an owner-only header owned by the builder
-    install -m 600 /pin.h /tmp/nexus-pin.h
-    export NEXUS_PS5_CONTROL_PIN_HEADER=/tmp/nexus-pin.h
+[[ -z "${TEST_TITLE_ID:-}" ]] || python3 "$REPO/prepare-test-identity.py" "$T" --test-title-id "$TEST_TITLE_ID"
+pin_copy=$(mktemp -d)/nexus-pin.h
+trap 'rm -rf "$(dirname "$pin_copy")"' EXIT
+if [[ -f "$PIN" ]]; then  # build-app.sh requires an owner-only header owned by the builder
+    install -m 600 "$PIN" "$pin_copy"
+    export NEXUS_PS5_CONTROL_PIN_HEADER=$pin_copy
 else
     echo "warning: no pin header; the control API on :8082 will not start on the console" >&2
 fi
 sdk=$(find "$W/ps5-opengl/build/sdk" -name libPS5OpenGL.a -path '*/lib/*' | head -1)
 [[ -n "$sdk" ]] || { echo "no libPS5OpenGL.a in the built SDK" >&2; exit 1; }
 (cd "$T" && PS5_VULKAN_ROOT="$VK" PS5_OPENGL_SDK="$(dirname "$(dirname "$sdk")")" bash scripts/build-app.sh)
-rm -f /tmp/nexus-pin.h
-rm -rf /out/title && cp -r "$T/build/app-ps5/title" /out/title
-ls -la /out/title
+rm -rf "$OUT/title" && cp -r "$T/build/app-ps5/title" "$OUT/title"
+ls -la "$OUT/title"
