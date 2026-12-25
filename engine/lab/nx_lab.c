@@ -6,7 +6,7 @@
  * returns from main is a crash to the console, so it leaves through LoadExec.
  *
  * Jobs here measure the console: caps, gpu, sync, cpu, event, spin,
- * io <file>, reads <file> <run>..., copy <from> <to> <MiB> <KiB> <how>, df <path>.
+ * io <file>, reads <file> <run>..., index <folder> <KiB>, copy <from> <to> <MiB> <KiB> <how>, df <path>.
  * The engine adds its own through nx_engine_job(); the title starts afresh after
  * each of those, so none inherits memory or a lost device from the one before.
  * Jobs named llama-* belong to /app0/llama.bin, the same lab with llama.cpp in
@@ -976,6 +976,79 @@ static int job_apr(int argc, char **argv) {
 
 /* Copies the start of a file in pieces of a chosen size, reserving its space
  * first or not: how a file is written decides how its blocks lie. */
+/* What a read costs beyond the data itself: does the time go into finding the
+ * blocks, how much of a file does one look-up cover, and how many look-ups
+ * does the system remember? Reads KIB at a time, one after the other, from the
+ * pieces part-000, part-001... of a folder, never the same place twice. */
+static double one_read(int fd, void *to, size_t bytes, off_t at) {
+    const double t = now();
+    return pread(fd, to, bytes, at) == (ssize_t)bytes ? (now() - t) * 1e3 : -1e9;
+}
+
+static void print_times(const char *what, double *ms, int n) {
+    int fast = 0, once = 0, twice = 0;
+    qsort(ms, (size_t)n, sizeof *ms, by_double);
+    for (int i = 0; i < n; i++) fast += ms[i] < 0.5, once += ms[i] >= 0.5 && ms[i] < 1.1, twice += ms[i] >= 1.1;
+    printf("%-34s p10 %.2f p50 %.2f p90 %.2f max %.2f ms   under 0.5: %d, about 0.7: %d, more: %d%s\n",
+           what, ms[n / 10], ms[n / 2], ms[n * 9 / 10], ms[n - 1], fast, once, twice, ms[0] < 0 ? " (ERROR)" : "");
+}
+
+static int job_index(int argc, char **argv) {
+    enum { TRIALS = 24, FILES = 64 };
+    int fd[FILES], files = 0;
+    const size_t bytes = (size_t)(argc > 2 ? atoi(argv[2]) : 16) << 10;
+    char name[1024], what[64];
+    void *to = NULL;
+    double ms[512];
+    if (posix_memalign(&to, 1 << 16, bytes)) return -1;
+    for (; files < FILES; files++) {
+        snprintf(name, sizeof name, "%s/part-%03d", argv[1], files);
+        struct stat st;
+        if ((fd[files] = open(name, O_RDONLY | O_DIRECT)) < 0) break;
+        if (fstat(fd[files], &st) || st.st_size < (off_t)512 << 20) { close(fd[files]); break; }
+    }
+    printf("%d pieces of 512 MiB, %zu KiB a read\n", files, bytes >> 10);
+    if (!files) return -1;
+    uint64_t seed = 88172645463325252ull ^ (uint64_t)(now() * 1e6);
+#define RANDOM (seed ^= seed << 13, seed ^= seed >> 7, seed ^= seed << 17)
+    /* After a read, how fast is a second one some way further? */
+    static const int kib[] = {64, 256, 1024, 4096, 16384, 32768, 65536, 131072};
+    for (unsigned d = 0; d < sizeof kib / sizeof *kib; d++) {
+        double first[TRIALS];
+        for (int i = 0; i < TRIALS; i++) {
+            const int f = fd[RANDOM % (unsigned)files];
+            const off_t at = (off_t)(RANDOM % (380u << 4)) << 16; /* 64 KiB steps in the first 380 MiB */
+            first[i] = one_read(f, to, bytes, at);
+            ms[i] = one_read(f, to, bytes, at + ((off_t)kib[d] << 10));
+        }
+        if (!d) print_times("a first read", first, TRIALS);
+        snprintf(what, sizeof what, "then one %d KiB further", kib[d]);
+        print_times(what, ms, TRIALS);
+    }
+    /* The first bytes of a file need no look-up in most file systems. */
+    for (int i = 0; i < files; i++) ms[i] = one_read(fd[i], to, bytes, (off_t)(RANDOM % 4) << 16);
+    print_times("in the first 256 KiB of a piece", ms, files);
+    /* One read in every STRIDE MiB of N pieces, then again elsewhere in the same stretches. */
+    static const int stride[] = {128, 64, 32, 16, 8};
+    for (unsigned s = 0; s < sizeof stride / sizeof *stride; s++)
+        for (int n = 1; n <= files; n = n < 4 ? 4 : n < 12 ? 12 : n < files ? files : files + 1) {
+            const int each = 512 / stride[s];
+            if (n * each > 512) continue;
+            for (int pass = 0; pass < 3; pass++) {
+                int k = 0;
+                for (int i = 0; i < n; i++)
+                    for (int j = 0; j < each; j++)
+                        ms[k++] = one_read(fd[i], to, bytes, ((off_t)j * stride[s] << 20) + ((off_t)(RANDOM % ((unsigned)stride[s] << 4)) << 16));
+                snprintf(what, sizeof what, "%d stretches of %d MiB, pass %d", k, stride[s], pass);
+                if (pass != 1) print_times(what, ms, k);
+            }
+        }
+#undef RANDOM
+    for (int i = 0; i < files; i++) close(fd[i]);
+    free(to);
+    return 0;
+}
+
 static int job_copy(int argc, char **argv) {
     if (argc < 6) { printf("FAIL copy FROM TO MIB CHUNK_KIB plain|size|reserve|sync\n"); return -1; }
     const off_t bytes = (off_t)atoi(argv[3]) << 20;
@@ -1092,6 +1165,7 @@ static int job(int argc, char **argv) {
     if (!strcmp(argv[0], "event")) return job_event();
     if (!strcmp(argv[0], "spin")) return job_spin();
     if (!strcmp(argv[0], "stale")) return job_stale();
+    if (!strcmp(argv[0], "index") && argc > 1) return job_index(argc, argv);
     return engine_job(argc, argv);
 }
 
