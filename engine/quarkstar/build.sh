@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the engine from Quarkstar's pinned source and this folder's changes:
 #   build.sh shaders   SPIR-V kernels
-#   build.sh host      build/quarkstar/nx-engine-host, the CPU reference for Linux
+#   build.sh host      build/quarkstar/nx-engine-host, the CPU reference for Linux,
+#                      and test-port, which checks the loader against a file
 #   build.sh ps5       PS5 objects, and the assets the title ships
 #   build.sh title     all of it, linked into the lab title
 # Needs the toolchain tools/ps5-build/local.sh makes. Q36_GIT takes a local
@@ -38,11 +39,13 @@ shaders() {
     echo "kernels: $(find "$src/vulkan" -name '*.spv' | wc -l)"
 }
 
-common=(-O3 -fno-finite-math-only -std=gnu99 -D_GNU_SOURCE -DNX_ENGINE -include "$here/nx_port.h" -I"$src")
+common=(-O3 -fno-finite-math-only -D_GNU_SOURCE -DNX_ENGINE -include "$here/nx_port.h" -I"$src")
 engine_sources=(q36 q36_ssd q36_image q36_distributed q36_prompt_prefix)
 
 host() {
     mkdir -p "$out/host"
+    # Quarkstar's own flags: with gnu99 GCC fuses multiply-adds, which changes the logits.
+    common+=(-std=c99)
     local f o=()
     for f in "${engine_sources[@]}" q36_bench; do
         /usr/bin/gcc "${common[@]}" -march=native -DQ36_NO_GPU -Dmain=nx_q36_bench_main -c "$src/$f.c" -o "$out/host/$f.o" &
@@ -52,6 +55,7 @@ host() {
     /usr/bin/gcc -O2 -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -c "$here/nx_port.c" -o "$out/host/nx_port.o"
     for f in $(jobs -p); do wait "$f"; done
     /usr/bin/gcc "${o[@]}" "$out/host/nx_engine.o" "$out/host/nx_port.o" -lm -pthread -o "$out/nx-engine-host"
+    /usr/bin/gcc -O2 -std=gnu11 -D_GNU_SOURCE -Wall -Wextra "$here/test_port.c" "$out/host/nx_port.o" -pthread -o "$out/test-port"
     echo "host: $out/nx-engine-host"
 }
 
@@ -60,7 +64,7 @@ ps5() {
     mkdir -p "$out/ps5" "$out/assets/vulkan" "$out/assets/licenses"
     local f
     cc() { sh "$vk/tooling/prospero-clang18" -march=znver2 -ffunction-sections -fdata-sections -I"$vk/.deps/native/radv-release/include" "$@"; }
-    local vulkan=(-ffast-math -fno-finite-math-only -include "$root/engine/lab/nx_vk.h")
+    local vulkan=(-std=gnu99 -ffast-math -fno-finite-math-only -include "$root/engine/lab/nx_vk.h")
     for f in "${engine_sources[@]}" q36_vulkan q36_bench; do
         cc "${common[@]}" "${vulkan[@]}" -Dmain=nx_q36_bench_main -w -c "$src/$f.c" -o "$out/ps5/$f.o" &
     done
@@ -84,5 +88,5 @@ case ${1:-title} in
     host) host ;;
     ps5) shaders; ps5 ;;
     title) shaders; ps5; title ;;
-    *) sed -n '2,8p' "$0"; exit 2 ;;
+    *) sed -n '2,9p' "$0"; exit 2 ;;
 esac
