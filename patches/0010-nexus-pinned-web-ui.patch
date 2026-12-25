@@ -1,0 +1,10 @@
+--- a/scripts/build-app.sh
++++ b/scripts/build-app.sh
+@@ -74,6 +74,7 @@ cmake -S "$llama" -B "$out/llama" -G Ninja \
+     -DVulkan_GLSLC_EXECUTABLE="$(command -v glslc)" -DSPIRV-Headers_DIR="$headers/cmake" \
+     -DMATH_LIBRARY=SceLibcInternal \
+     -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
++    -DLLAMA_BUILD_UI=ON -DLLAMA_USE_PREBUILT_UI=OFF \
+     -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON > "$out.configure.log" 2>&1 ||
+     { tail -30 "$out.configure.log" >&2; exit 1; }
+ cmake --build "$out/llama" --target llama-server-impl

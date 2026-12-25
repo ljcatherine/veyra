@@ -32,6 +32,9 @@ git -C "$destination" apply --check "$root/patches/0008-nexus-control-logs.patch
 git -C "$destination" apply "$root/patches/0008-nexus-control-logs.patch"
 git -C "$destination" apply --check "$root/patches/0009-nexus-launch-animation.patch"
 git -C "$destination" apply "$root/patches/0009-nexus-launch-animation.patch"
+# llama.cpp otherwise downloads the newest web UI, which does not fit the pinned source.
+git -C "$destination" apply --check "$root/patches/0010-nexus-pinned-web-ui.patch"
+git -C "$destination" apply "$root/patches/0010-nexus-pinned-web-ui.patch"
 cp -- "$root/native/nexus_control.cpp" "$root/native/nexus_control.hpp" "$root/native/nexus_control_test.cpp" "$destination/ps5/app/"
 # The upstream build scripts apply patches in the native clone's patches/
 # directory to the pinned llama.cpp submodule before compiling. Keep the
