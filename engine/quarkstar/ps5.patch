@@ -447,7 +447,7 @@ index b0646c9..ef5e0f0 100644
          for (uint32_t c = 0; c < hc_dim; c++) q36_q4_row(m, l->ple_conv, c, cw_f16 + (uint64_t)c * 4u);
          cw = cw_f16;
 diff --git a/q36_qwen4_batch.inc b/q36_qwen4_batch.inc
-index 3eb2f72..05bde8a 100644
+index 3eb2f72..ef1a854 100644
 --- a/q36_qwen4_batch.inc
 +++ b/q36_qwen4_batch.inc
 @@ -14,7 +14,7 @@ static bool q36_q4_gpu_ple_batch(q36_q4_gpu *g, const q36_model *m,
@@ -483,6 +483,23 @@ index 3eb2f72..05bde8a 100644
  }
  
  static bool q36_q4_gpu_mtp_prefill(q36_session *s, const int *tokens, uint32_t n, uint32_t pos) {
+@@ -326,7 +327,7 @@ static bool q36_q4_gpu_mtp_project(q36_session *s, q36_q4_gpu *g, uint32_t n, in
+     }
+     /* Only the pair kernel can project the entire vocabulary at once. */
+     uint32_t bytes=Q36_N_VOCAB*sizeof(float), stride=out->bytes/Q36_N_VOCAB;
+-    uint32_t tile=n==2 ? Q36_N_VOCAB : 16384;
++    uint32_t tile=n==2 || getenv("NX_WHOLE_HEAD") ? Q36_N_VOCAB : 16384;
+     for (uint32_t i=0;i<Q36_N_VOCAB;i+=tile) {
+         uint32_t rows=Q36_N_VOCAB-i;
+         if (rows>tile) rows=tile;
+@@ -377,6 +378,7 @@ static void q36_q4_gpu_verify_commit(q36_q4_state *st,uint32_t keep) {
+ static bool q36_q4_gpu_lookup_state(q36_q4_state *st, uint32_t pos, bool restore) {
+     q36_q4_gpu *g=st->gpu;
+     q36_q4_verify_gpu *d=&g->verify;
++    if (!restore && getenv("NX_NO_SAVE")) return true; /* a test: right drafts need nothing back */
+     uint32_t tail=g->cache_index ? (pos%4)*128*sizeof(float) : 0;
+     if (tail && !d->index) {
+         d->index=q36_gpu_tensor_alloc_uninitialized(Q36_N_LAYER/4*3*128*sizeof(float));
 diff --git a/q36_qwen4_gpu.inc b/q36_qwen4_gpu.inc
 index a1de424..1c61f94 100644
 --- a/q36_qwen4_gpu.inc
