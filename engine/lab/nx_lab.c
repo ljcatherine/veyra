@@ -5,7 +5,7 @@
  * it. A file named quit ends the title. It never exits by itself: a title that
  * returns from main is a crash to the console, so it leaves through LoadExec.
  *
- * Jobs here measure the console: caps, gpu, sync, cpu, io <file>. The engine
+ * Jobs here measure the console: caps, gpu, sync, cpu, io <file>, apr <file>. The engine
  * adds its own through nx_engine_job(); the title starts afresh after each of
  * those, so none inherits memory or a lost device from the one before.
  * SPDX-License-Identifier: GPL-3.0-or-later */
@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include <immintrin.h>
 
+#include "../ps5/nx_apr.h"
 #include "nx_vk.h"
 #include "probe_shaders.h"
 
@@ -436,6 +437,59 @@ static int job_io(const char *path) {
     return 0;
 }
 
+/* The storage DMA into the driver's GPU memory: that it works, which addresses
+ * it takes, and how fast it is. */
+static int job_apr(const char *path) {
+    if (vk_open()) return -1;
+    struct stat st;
+    uint32_t file;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0 || fstat(fd, &st)) { printf("FAIL open %s: %s\n", path, strerror(errno)); return -1; }
+    if (!nx_apr_open(path, (uint64_t)st.st_size, &file)) { printf("FAIL nx_apr_open: %s\n", nx_apr_error()); return -1; }
+    const size_t bytes = 512u << 20, check = 8u << 20;
+    struct buf b;
+    if (buf_make(&b, bytes, UINT32_MAX)) return -1;
+    uint8_t *w = nx_apr_window(b.p, bytes), *want = malloc(check);
+    printf("GPU buffer at %p, DMA window at %p (%s)\n", b.p, (void *)w, w ? "ok" : nx_apr_error());
+    if (!w || !want) return -1;
+
+    static const uint32_t shift[] = {0, 16384, 4096, 512, 256, 64, 32, 4};
+    for (unsigned i = 0; i < sizeof shift / sizeof *shift; i++) {
+        const off_t at = (off_t)(100 + i * 16) << 20;
+        memset(b.p, 0xa5, check + 65536);
+        bool ok = nx_apr_read(file, w + shift[i], check, (uint64_t)at);
+        bool same = ok && pread(fd, want, check, at) == (ssize_t)check && !memcmp((uint8_t *)b.p + shift[i], want, check);
+        bool tight = ok && ((uint8_t *)b.p)[shift[i] + check] == 0xa5 && (!shift[i] || ((uint8_t *)b.p)[shift[i] - 1] == 0xa5);
+        printf("8 MiB to an address %% 64 KiB = %5u: %s, data %s, neighbours %s%s%s\n", shift[i], ok ? "read" : "refused",
+               same ? "right" : "WRONG", tight ? "untouched" : "CHANGED", ok ? "" : ": ", ok ? "" : nx_apr_error());
+    }
+
+    static const struct { uint32_t chunk_kb, batch, depth; } runs[] = {
+        {64, 16, 4}, {256, 8, 4}, {1024, 4, 4}, {4096, 1, 1}, {4096, 1, 4}, {4096, 4, 1}, {4096, 4, 2}, {4096, 4, 4}, {4096, 8, 8}, {4096, 4, 4}};
+    /* Every run reads a part of the file no earlier run touched. */
+    off_t off = (off_t)1 << 30;
+    for (unsigned i = 0; i < sizeof runs / sizeof *runs; i++) {
+        if (off + (off_t)bytes > st.st_size) off = (off_t)512 << 20;
+        nx_apr_tune(runs[i].chunk_kb << 10, runs[i].batch, runs[i].depth);
+        double t = now();
+        bool ok = nx_apr_read(file, w, bytes, (uint64_t)off);
+        t = now() - t;
+        printf("DMA %4u KiB x %2u reads x %u submissions: %.3f GB/s%s%s\n", runs[i].chunk_kb, runs[i].batch, runs[i].depth,
+               bytes / t / 1e9, ok ? "" : " FAILED ", ok ? "" : nx_apr_error());
+        if (!ok) break;
+        off += (off_t)bytes;
+    }
+    /* The same memory through read() at the window's address. */
+    errno = 0;
+    ssize_t n = pread(fd, w, 1 << 20, 0);
+    printf("pread to the window: %zd%s%s\n", n, n < 0 ? " " : "", n < 0 ? strerror(errno) : "");
+    nx_apr_close();
+    buf_free(&b);
+    free(want);
+    close(fd);
+    return 0;
+}
+
 /* ------------------------------------------------------------------ driver */
 
 _Noreturn static void leave(const char *path) {
@@ -513,6 +567,7 @@ static int job(int argc, char **argv) {
     if (!strcmp(argv[0], "sync")) return job_sync();
     if (!strcmp(argv[0], "cpu")) return job_cpu();
     if (!strcmp(argv[0], "io") && argc > 1) return job_io(argv[1]);
+    if (!strcmp(argv[0], "apr") && argc > 1) return job_apr(argv[1]);
     return engine_job(argc, argv);
 }
 
@@ -532,6 +587,7 @@ int main(void) {
     sceSystemServiceHideSplashScreen();
     setenv("radv_enable_unified_heap_on_apu", "true", 1);
     setenv("HOME", DIR_LAB, 0);
+    setenv("MESA_SHADER_CACHE_DIR", DIR_LAB "/shader-cache", 0);
     pthread_t quit;
     pthread_create(&quit, NULL, quit_main, NULL);
     if (!finished()) status("idle");
