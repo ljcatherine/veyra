@@ -60,7 +60,9 @@ if stage vulkan; then
     # Its scripts export these two from beside it, at the commits they pin.
     pin https://github.com/mihawk-99/PS5_PayloadSDK "$W/src/PS5_PayloadSDK" b83202be73e930050e00de0f1b4d9ec46c0391bf
     pin https://github.com/mihawk-99/PS5_Mesa "$W/src/PS5_Mesa" 1ba9874f478657ccf6da72ce55f0260164cc0bd0
-    (cd "$VK" && make deps && bash tools/adapt-opengl-sdk.sh "$W/ps5-opengl-0.3.0" &&
+    # adapt-opengl-sdk.sh copies the shader compiler's work tree, which exists only after a build.
+    (cd "$VK" && make deps && PS5_OPENGL_SDK="$W/ps5-opengl-0.3.0" bash tools/build-psbc-ps5.sh &&
+        bash tools/adapt-opengl-sdk.sh "$W/ps5-opengl-0.3.0" &&
         bash tools/setup-native-dependencies.sh && bash tools/build-radv.sh release && make app)
     done_ vulkan
 fi
