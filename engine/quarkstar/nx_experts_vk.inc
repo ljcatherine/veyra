@@ -34,7 +34,9 @@ static void nx_paged_free_unlocked(void) {
 
 void q36_gpu_nx_experts_stop(void) {
     if (!nx_paged.x) return;
+    if (!q36_gpu_nx_experts_ok()) nx_pager_report(nx_paged.pager, stderr);
     q36_gpu_synchronize();
+    if (!q36_gpu_nx_experts_ok()) fprintf(stderr, "nexus: the GPU is done\n");
     pthread_mutex_lock(&q36_vk_mu);
     nx_paged_free_unlocked();
     pthread_mutex_unlock(&q36_vk_mu);
@@ -197,6 +199,7 @@ int q36_gpu_nx_experts(q36_gpu_tensor *const t[7], uint32_t il, uint32_t tokens)
     pthread_mutex_unlock(&q36_vk_mu);
     if (!q36_gpu_nx_experts_ok()) {
         fprintf(stderr, "nexus: an expert of layer %u could not be read in time\n", il);
+        nx_pager_report(nx_paged.pager, stderr);
         return 0;
     }
     return ok;

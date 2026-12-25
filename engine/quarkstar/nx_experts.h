@@ -18,6 +18,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 enum { NX_EXPERTS = 256, NX_EXPERT_LAYERS = 64, NX_EXPERT_PIECE = 512 << 20, NX_EXPERT_ALIGN = 4096 };
 
@@ -100,5 +101,9 @@ void nx_pager_stop(struct nx_pager *);
 bool nx_pager_ask(struct nx_pager *, uint32_t layer, uint32_t tokens, uint32_t *at, uint32_t *number);
 uint32_t nx_pager_behind(const struct nx_pager *); /* questions not yet answered */
 bool nx_pager_ok(const struct nx_pager *);         /* every answer was good and in time */
+
+/* What everyone is doing, for when something has stopped. */
+void nx_experts_report(struct nx_experts *, FILE *to);
+void nx_pager_report(const struct nx_pager *, FILE *to);
 
 #endif

@@ -47,6 +47,9 @@ struct spare { /* experts of one layer on their way through a batch */
     struct ticket ticket;
 };
 
+/* What a reader is doing, for the report: since when, 0 if nothing, and where. */
+struct reader { _Atomic uint64_t since, at; };
+
 struct nx_experts {
     struct nx_expert_header *head;
     int fd[PIECES], pieces, threads, want;
@@ -55,6 +58,8 @@ struct nx_experts {
     struct spare spare[2];
     int settle; /* a layer whose spare experts may take slots once the GPU is done with it */
     pthread_t thread[THREADS_MAX];
+    struct reader reader[THREADS_MAX];
+    atomic_int readers;
     pthread_mutex_t mu;
     pthread_cond_t wake;
     bool stop;
@@ -115,6 +120,7 @@ static bool read_file(const struct nx_experts *x, uint8_t *buffer, const struct 
 
 static void *thread_main(void *arg) {
     struct nx_experts *x = arg;
+    struct reader *me = &x->reader[atomic_fetch_add(&x->readers, 1)];
     void *buffer = NULL;
     if (posix_memalign(&buffer, 1 << 14, PART + 2 * BLOCK)) {
         fprintf(stderr, "nexus: no memory to read experts through\n");
@@ -127,8 +133,11 @@ static void *thread_main(void *arg) {
         const struct part p = x->queue[x->head_at++ % QUEUE];
         pthread_mutex_unlock(&x->mu);
         bool ok = true;
+        atomic_store_explicit(&me->at, p.at, memory_order_relaxed);
+        atomic_store_explicit(&me->since, (uint64_t)(now() * 1e6), memory_order_relaxed);
         if (p.from) memcpy(p.to, p.from, p.bytes);
         else ok = buffer && read_file(x, buffer, &p);
+        atomic_store_explicit(&me->since, 0, memory_order_relaxed);
         if (!ok) atomic_store(&p.ticket->failed, true);
         atomic_fetch_sub_explicit(&p.ticket->left, 1, memory_order_release);
         pthread_mutex_lock(&x->mu);
@@ -373,8 +382,8 @@ static bool settle(struct nx_experts *x) {
 }
 
 static void account(struct nx_experts *x, uint32_t missed, uint64_t bytes, double begin) {
-    if (!missed) return;
     const double took = now() - begin;
+    if (!missed && took < 2e-4) return; /* it may still have waited for what was read ahead */
     x->stats.missed += missed, x->stats.bytes += bytes, x->stats.stalls++;
     x->stats.seconds += took;
     if (took > x->stats.worst) x->stats.worst = took;
@@ -500,6 +509,21 @@ struct nx_expert_stats nx_experts_stats(struct nx_experts *x, bool reset) {
     return s;
 }
 
+void nx_experts_report(struct nx_experts *x, FILE *to) {
+    const uint64_t t = (uint64_t)(now() * 1e6);
+    uint64_t longest = 0, at = 0;
+    int busy = 0;
+    for (int i = 0; i < x->threads; i++) {
+        const uint64_t since = atomic_load(&x->reader[i].since);
+        if (!since) continue;
+        busy++;
+        if (t > since && t - since > longest) longest = t - since, at = atomic_load(&x->reader[i].at);
+    }
+    fprintf(to, "nexus: %d of %d readers at work, the longest for %.1f ms at %llu; %u parts queued; spare buffers wait for %d and %d\n",
+            busy, x->threads, longest * 1e-3, (unsigned long long)at, x->tail - x->head_at, atomic_load(&x->spare[0].ticket.left),
+            atomic_load(&x->spare[1].ticket.left));
+}
+
 /* The post. */
 
 struct question { uint16_t layer, tokens; uint32_t number; };
@@ -513,14 +537,22 @@ struct nx_pager {
     bool asleep;
     atomic_bool stop, failed;
     atomic_uint asked, answered;
+    _Atomic(const char *) doing; /* for the report */
+    _Atomic uint64_t since;
     struct question question[NX_LETTERS];
 };
+
+static void doing(struct nx_pager *p, const char *what) {
+    atomic_store_explicit(&p->since, (uint64_t)(now() * 1e6), memory_order_relaxed);
+    atomic_store_explicit(&p->doing, what, memory_order_relaxed);
+}
 
 static bool serve(struct nx_pager *p, const struct question *q, volatile uint32_t *letter) {
     const bool list = q->tokens <= NX_LIST_TOKENS;
     const uint32_t n = list ? 8 * q->tokens : NX_EXPERTS, tag = q->number << 16;
     uint16_t ids[8 * NX_LIST_TOKENS], slots[NX_EXPERTS] = {0};
     uint32_t uses[NX_EXPERTS], v;
+    doing(p, "waiting for the question");
     for (uint32_t i = 0; i < n; i++) {
         while (((v = letter[i]) & 0xffff0000u) != tag) {
             if (atomic_load_explicit(&p->stop, memory_order_relaxed)) return false;
@@ -531,10 +563,12 @@ static bool serve(struct nx_pager *p, const struct question *q, volatile uint32_
     }
     /* The GPU gets an answer whatever happens: it is waiting. */
     bool ok = !atomic_load(&p->failed);
+    doing(p, "getting experts");
     ok = ok && (list ? nx_experts_need(p->x, q->layer, ids, n, slots) : nx_experts_batch(p->x, q->layer, q->tokens, uses, slots));
     __builtin_ia32_sfence(); /* the experts first */
     for (uint32_t i = 0; i < n; i++) letter[NX_LETTER_ANSWER + i] = tag | (ok ? slots[i] : 0);
     __builtin_ia32_sfence();
+    doing(p, "reading ahead");
     /* A prompt's last layer runs for its last token alone, so nothing is read ahead for it. */
     return ok && nx_experts_after(p->x, q->layer, list ? p->layers : p->layers - 1, q->tokens);
 }
@@ -544,6 +578,7 @@ static void *pager_main(void *arg) {
     while (!atomic_load(&p->stop)) {
         const uint32_t i = atomic_load_explicit(&p->answered, memory_order_relaxed);
         if (i == atomic_load(&p->asked)) {
+            doing(p, "idle");
             pthread_mutex_lock(&p->mu);
             p->asleep = true;
             while (!atomic_load(&p->stop) && i == atomic_load(&p->asked)) pthread_cond_wait(&p->wake, &p->mu);
@@ -562,6 +597,7 @@ struct nx_pager *nx_pager_start(struct nx_experts *x, volatile uint32_t *mail, u
     struct nx_pager *p = calloc(1, sizeof *p);
     if (!p) return NULL;
     p->x = x, p->mail = mail, p->layers = layers;
+    doing(p, "idle");
     for (uint32_t i = 0; i < NX_MAIL_WORDS; i++) mail[i] = 0;
     pthread_mutex_init(&p->mu, NULL);
     pthread_cond_init(&p->wake, NULL);
@@ -595,6 +631,15 @@ bool nx_pager_ask(struct nx_pager *p, uint32_t layer, uint32_t tokens, uint32_t 
     if (p->asleep) pthread_cond_signal(&p->wake);
     pthread_mutex_unlock(&p->mu);
     return true;
+}
+
+void nx_pager_report(const struct nx_pager *p, FILE *to) {
+    const uint32_t i = atomic_load(&p->answered), n = atomic_load(&p->asked);
+    const struct question *q = &p->question[i % NX_LETTERS];
+    fprintf(to, "nexus: the pager is %s for %.1f ms, %u questions behind, the next of layer %u with %u tokens; failed %d, late %u\n",
+            atomic_load(&p->doing), now() * 1e3 - atomic_load(&p->since) * 1e-3, n - i, q->layer, q->tokens, atomic_load(&p->failed),
+            p->mail[NX_MAIL_DEAD]);
+    nx_experts_report(p->x, to);
 }
 
 uint32_t nx_pager_behind(const struct nx_pager *p) { return atomic_load(&p->asked) - atomic_load(&p->answered); }
