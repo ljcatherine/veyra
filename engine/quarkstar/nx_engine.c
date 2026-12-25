@@ -231,6 +231,9 @@ static int bench(int argc, char **argv) {
 }
 
 int nx_engine_job(int argc, char **argv) {
+#ifdef __PROSPERO__
+    setenv("NX_SHADER_ROOT", "/app0", 0); /* the engine would ask getcwd(), which crashes a title */
+#endif
     if (!strcmp(argv[0], "bench")) return bench(argc, argv);
     if (!strcmp(argv[0], "q36-bench")) return nx_q36_bench_main(argc, argv);
     printf("unknown job %s\n", argv[0]);
