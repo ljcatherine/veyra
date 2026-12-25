@@ -232,7 +232,7 @@ int nx_experts_pack(const char *model, const char *counts, const char *folder) {
     head.model_bytes = g.size;
     uint64_t at = (sizeof head + NX_EXPERT_ALIGN - 1) / NX_EXPERT_ALIGN * NX_EXPERT_ALIGN;
     const struct tensor *e = &g.embedding;
-    static const struct { uint32_t type, block, bytes; } plain[] = {{0, 1, 4}, {1, 1, 2}, {30, 1, 2}, {8, 32, 34}, {12, 256, 144}, {13, 256, 176}, {14, 256, 210}};
+    static const struct { uint32_t type, block, bytes; } plain[] = {{0, 1, 4}, {1, 1, 2}, {30, 1, 2}, {8, 32, 34}, {12, 256, 144}, {13, 256, 176}, {14, 256, 210}, {20, 32, 18}};
     for (unsigned i = 0; i < sizeof plain / sizeof *plain; i++)
         if (e->dims == 2 && e->type == plain[i].type) head.embedding_row = (uint32_t)(e->dim[0] / plain[i].block * plain[i].bytes);
     if (!head.embedding_row) { printf("FAIL no token embeddings of a type this can read\n"); return 1; }
