@@ -102,6 +102,8 @@ static int vk_open(void) {
     return 0;
 }
 
+#define FAST UINT32_MAX         /* the first device-local type */
+#define SHARED (UINT32_MAX - 1) /* the first one the CPU can also map */
 static int buf_make(struct buf *b, uint64_t bytes, uint32_t type) {
     memset(b, 0, sizeof *b);
     b->bytes = bytes;
@@ -110,9 +112,12 @@ static int buf_make(struct buf *b, uint64_t bytes, uint32_t type) {
     VK(vkCreateBuffer(g.device, &ci, NULL, &b->b));
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(g.device, b->b, &req);
-    if (type == UINT32_MAX)
-        for (type = 0; !(req.memoryTypeBits >> type & 1) ||
-                       !(g.mem.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT); type++) ;
+    if (type == FAST || type == SHARED) {
+        VkMemoryPropertyFlags need = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | (type == SHARED ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT : 0);
+        for (type = 0; type < g.mem.memoryTypeCount; type++)
+            if (req.memoryTypeBits >> type & 1 && (g.mem.memoryTypes[type].propertyFlags & need) == need) break;
+        if (type == g.mem.memoryTypeCount) { printf("FAIL no memory type for the buffer\n"); return -1; }
+    }
     VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req.size, .memoryTypeIndex = type};
     VK(vkAllocateMemory(g.device, &ai, NULL, &b->m));
     VK(vkBindBufferMemory(g.device, b->b, b->m, 0));
@@ -259,7 +264,7 @@ static int job_caps(void) {
 static int job_gpu(void) {
     if (vk_open()) return -1;
     struct buf src, dst;
-    if (buf_make(&src, 2ull << 30, UINT32_MAX) || buf_make(&dst, 1 << 20, UINT32_MAX)) return -1;
+    if (buf_make(&src, 2ull << 30, FAST) || buf_make(&dst, 1 << 20, FAST)) return -1;
     if (src.p) memset(src.p, 1, src.bytes);
     static const struct { const char *name; const uint32_t *code; size_t bytes; uint32_t groups, loops; double work; const char *unit; } T[] = {
         {"read 2 GiB", nx_probe_read, sizeof nx_probe_read, 32768, 0, 2147483648.0, "GB/s"},
@@ -293,7 +298,7 @@ static int job_sync(void) {
     if (vk_open()) return -1;
     struct buf dst;
     struct pipe tiny, fma;
-    if (buf_make(&dst, 1 << 20, UINT32_MAX) || pipe_make(&tiny, nx_probe_tiny, sizeof nx_probe_tiny, 32, &dst, &dst) ||
+    if (buf_make(&dst, 1 << 20, FAST) || pipe_make(&tiny, nx_probe_tiny, sizeof nx_probe_tiny, 32, &dst, &dst) ||
         pipe_make(&fma, nx_probe_fma32, sizeof nx_probe_fma32, 32, &dst, &dst)) return -1;
     static const uint32_t counts[] = {1, 16, 256, 2048};
     for (unsigned c = 0; c < 4; c++) for (int barrier = 0; barrier < 2; barrier++) {
@@ -413,7 +418,7 @@ static int job_io(const char *path) {
     printf("file %.2f GB, O_DIRECT open: %s\n", st.st_size / 1e9, direct < 0 ? strerror(errno) : "yes");
     const size_t bytes = 384u << 20;
     struct buf b;
-    if (buf_make(&b, bytes, UINT32_MAX)) return -1;
+    if (buf_make(&b, bytes, FAST)) return -1;
     void *heap = NULL;
     if (posix_memalign(&heap, 2 << 20, bytes)) return -1;
     /* Every run reads a part of the file no earlier run touched. */
@@ -449,7 +454,7 @@ static int job_event(void) {
     if (vk_open()) return -1;
     struct buf src, dst;
     struct pipe echo;
-    if (buf_make(&src, 1 << 16, UINT32_MAX) || buf_make(&dst, 1 << 16, UINT32_MAX) ||
+    if (buf_make(&src, 1 << 16, SHARED) || buf_make(&dst, 1 << 16, SHARED) ||
         pipe_make(&echo, nx_probe_echo, sizeof nx_probe_echo, 32, &src, &dst)) return -1;
     if (!src.p || !dst.p) { printf("FAIL the buffers are not visible to the CPU\n"); return -1; }
     static VkEvent asked[N], answered[N];
@@ -559,7 +564,7 @@ static int job_random(const char *path) {
     int fds[2] = {open(path, O_RDONLY), open(path, O_RDONLY | O_DIRECT)};
     if (fds[0] < 0 || fstat(fds[0], &st)) { printf("FAIL open %s: %s\n", path, strerror(errno)); return -1; }
     struct buf b;
-    if (buf_make(&b, 64ull * (1536 << 10), UINT32_MAX) || !b.p) return -1;
+    if (buf_make(&b, 64ull * (1536 << 10), SHARED) || !b.p) return -1;
     static const size_t chunks[] = {384 << 10, 1408 << 10};
     static const int threads[] = {1, 2, 4, 6, 8, 12};
     static double ms[1024];
