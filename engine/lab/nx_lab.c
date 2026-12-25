@@ -615,6 +615,76 @@ static int job_spin(void) {
     return 0;
 }
 
+/* Does the GPU see what the CPU writes over memory the GPU has read, while
+ * the GPU waits inside one command buffer? By memory type and barrier. */
+static int job_stale(void) {
+    enum { N = 30, ANSWER = 4096, BYTES = 1 << 20 };
+    if (vk_open()) return -1;
+    struct buf mail, src;
+    struct pipe echo, spin, check;
+    if (buf_make(&mail, 1 << 16, SHARED) || buf_make(&src, 1 << 16, SHARED)) return -1;
+    volatile uint32_t *out = mail.p;
+    static const struct { const char *name; VkAccessFlags from, to; VkPipelineStageFlags stage; } how[] = {
+        {"shader barrier", VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT},
+        {"host barrier", VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_HOST_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_HOST_BIT},
+        {"full barrier", VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT},
+    };
+    if (pipe_make(&echo, nx_probe_echo, sizeof nx_probe_echo, 32, &src, &mail) || pipe_make(&spin, nx_probe_spin, sizeof nx_probe_spin, 32, &src, &mail)) return -1;
+    for (uint32_t type = 0; type < g.mem.memoryTypeCount; type++) {
+        const VkMemoryPropertyFlags flags = g.mem.memoryTypes[type].propertyFlags;
+        struct buf data;
+        if (!(flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) || buf_make(&data, BYTES, type)) continue;
+        if (pipe_make(&check, nx_probe_check, sizeof nx_probe_check, 32, &data, &mail)) return -1;
+        for (unsigned h = 0; h < sizeof how / sizeof *how; h++) {
+            memset(mail.p, 0, mail.bytes);
+            memset(data.p, 0, data.bytes);
+            VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = g.pool, .commandBufferCount = 1};
+            VkCommandBuffer cb;
+            VK(vkAllocateCommandBuffers(g.device, &ai, &cb));
+            VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            VK(vkBeginCommandBuffer(cb, &bi));
+            VkMemoryBarrier mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = how[h].from, .dstAccessMask = how[h].to};
+            for (uint32_t i = 0; i < N; i++) for (int part = 0; part < 3; part++) {
+                struct pipe *p = part == 2 ? &check : part ? &spin : &echo;
+                uint32_t push[2] = {i, 0};
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->p);
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pl, 0, 1, &p->set, 0, NULL);
+                vkCmdPushConstants(cb, p->pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, push);
+                vkCmdDispatch(cb, part == 2 ? BYTES / 1024 : 1, 1, 1);
+                vkCmdPipelineBarrier(cb, how[h].stage, how[h].stage, 0, 1, &mb, 0, NULL, 0, NULL);
+            }
+            VK(vkEndCommandBuffer(cb));
+            VkFence fence;
+            VkFenceCreateInfo fc = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+            VK(vkCreateFence(g.device, &fc, NULL, &fence));
+            VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
+            VK(vkQueueSubmit(g.queue, 1, &si, fence));
+            for (uint32_t i = 0; i < N; i++) {
+                const double t = now();
+                while (!out[i] && now() - t < 1) _mm_pause();
+                uint32_t *d = data.p;
+                for (uint32_t k = 0; k < BYTES / 4; k++) d[k] = 1000 + i;
+                _mm_sfence();
+                out[ANSWER + i * 32] = 7 + i;
+                _mm_sfence();
+            }
+            VK(vkWaitForFences(g.device, 1, &fence, VK_TRUE, 5000000000ull));
+            uint32_t gave_up = 0, steps = 0;
+            uint64_t words = 0;
+            for (uint32_t i = 0; i < N; i++) gave_up += out[2048 + i] != 7 + i, steps += out[3072 + i] != 0, words += out[3072 + i];
+            printf("type %u (flags %#x), %s: %u of %d steps read old words, %.2f%% of all, %u gave up\n", type, flags, how[h].name, steps, N,
+                   100.0 * (double)words / ((double)N * BYTES / 4), gave_up);
+            vkDestroyFence(g.device, fence, NULL);
+            vkFreeCommandBuffers(g.device, g.pool, 1, &cb);
+        }
+        buf_free(&data);
+    }
+    buf_free(&mail);
+    buf_free(&src);
+    return 0;
+}
+
 /* Reads from random places in a file, as experts missing from memory would be.
  * Each run is SIZE:ALIGN:DEPTH:HOW in KiB, for example 1408:64:4:own. HOW is
  * "one" (threads sharing a descriptor), "own" (a descriptor each), "aio" (the
@@ -1021,6 +1091,7 @@ static int job(int argc, char **argv) {
     if (!strcmp(argv[0], "df") && argc > 1) return job_df(argv[1]);
     if (!strcmp(argv[0], "event")) return job_event();
     if (!strcmp(argv[0], "spin")) return job_spin();
+    if (!strcmp(argv[0], "stale")) return job_stale();
     return engine_job(argc, argv);
 }
 

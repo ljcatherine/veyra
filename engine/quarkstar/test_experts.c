@@ -169,7 +169,7 @@ static int random_test(void) {
 }
 
 static int replay(const char *trace, double gib) {
-    enum { LAYERS = 40, BATCH = 128 };
+    enum { LAYERS = 40 };
     FILE *f = fopen(trace, "rb");
     struct stat st;
     CHECK(f && !fstat(fileno(f), &st) && st.st_size % 9 == 0);
@@ -183,17 +183,13 @@ static int replay(const char *trace, double gib) {
     const struct nx_expert_header *h = nx_experts_header(x);
     long at = 0;
     const long prompt = rows - generated * LAYERS;
-    while (at < prompt) { /* a batch is its layers in turn, each with a row a token */
-        long n = 0;
-        while (at + n < prompt && row[at + n][0] == 0) n++;
-        CHECK(n > 0 && at + n * LAYERS <= prompt);
-        for (uint32_t l = 0; l < LAYERS; l++, at += n) {
-            uint32_t uses[NX_EXPERTS] = {0};
-            uint16_t slots[NX_EXPERTS];
-            for (long t = 0; t < n; t++) { CHECK(row[at + t][0] == l); for (int k = 1; k < 9; k++) uses[row[at + t][k]]++; }
-            CHECK(nx_experts_batch(x, l, (uint32_t)n, uses, slots));
-            CHECK(nx_experts_after(x, l, LAYERS, (uint32_t)n));
-        }
+    while (at < prompt) { /* a row a token, layer by layer; the last layer has only the last token */
+        const uint32_t l = row[at][0];
+        uint32_t uses[NX_EXPERTS] = {0}, n = 0;
+        uint16_t ids[8], slots[NX_EXPERTS];
+        for (; at < prompt && row[at][0] == l; at++, n++) for (int k = 0; k < 8; k++) uses[ids[k] = row[at][1 + k]]++;
+        CHECK(l < LAYERS && (n == 1 ? nx_experts_need(x, l, ids, 8, slots) : nx_experts_batch(x, l, n, uses, slots)));
+        CHECK(nx_experts_after(x, l, LAYERS, n));
     }
     struct nx_expert_stats s = nx_experts_stats(x, true);
     printf("prompt: %llu asked, %llu missed (%.2f GiB, %.0f ms), %llu ahead, %llu moved\n", (unsigned long long)s.asked, (unsigned long long)s.missed,

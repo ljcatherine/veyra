@@ -1,7 +1,7 @@
 // What the GPU does at best: read bandwidth, FP32 and FP16 multiply-add rate,
 // a dispatch small enough to time synchronisation with, one that answers the
 // CPU and one that waits for it. One source, one mode per build (-DREAD, -DFMA32,
-// -DFMA16, -DTINY, -DECHO, -DSPIN).
+// -DFMA16, -DTINY, -DECHO, -DSPIN, -DCHECK).
 // SPDX-License-Identifier: GPL-3.0-or-later
 #version 450
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -59,6 +59,11 @@ void main() {
         dst[1024u + p.loops] = n;
         dst[2048u + p.loops] = v;
     }
+#elif defined(CHECK)
+    // Counts the words of a buffer that are not the ones step p.loops wants.
+    uvec4 wrong = uvec4(notEqual(src[id], uvec4(1000u + p.loops)));
+    uint n = wrong.x + wrong.y + wrong.z + wrong.w;
+    if (n != 0u) atomicAdd(dst[3072u + p.loops], n);
 #else
     dst[id & 1023u] += 1u;
 #endif

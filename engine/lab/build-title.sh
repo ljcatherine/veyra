@@ -37,7 +37,7 @@ fi
 
 cc() { sh "$vk/tooling/prospero-clang18" -march=znver2 "$@"; }
 : > "$out/obj/probe_shaders.h"
-for mode in READ FMA32 FMA16 TINY ECHO SPIN; do
+for mode in READ FMA32 FMA16 TINY ECHO SPIN CHECK; do
     glslangValidator -V --target-env vulkan1.2 -D$mode --vn "nx_probe_${mode,,}" "$here/probe.comp" -o "$out/obj/$mode.h" > /dev/null
     cat "$out/obj/$mode.h" >> "$out/obj/probe_shaders.h"
 done
