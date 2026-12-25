@@ -39,7 +39,6 @@ for mode in READ FMA32 FMA16 TINY; do
 done
 cc -std=gnu11 -O2 -Wall -Wextra -ffunction-sections -fdata-sections -I "$radv/include" -I "$out/obj" -c "$here/nx_lab.c" -o "$out/obj/nx_lab.o"
 cc -std=gnu11 -O2 -Wall -Wextra -I "$radv/include" -c "$here/nx_vk.c" -o "$out/obj/nx_vk.o"
-cc -std=gnu11 -O2 -Wall -Wextra -c "$root/engine/ps5/nx_apr.c" -o "$out/obj/nx_apr.o"
 for f in app_crt app_cpp_runtime; do
     cc -std=c++20 -O2 -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections -c "$native/$f.cpp" -o "$out/obj/$f.o"
 done
@@ -55,12 +54,6 @@ for lib in libSceAgc libSceAgcDriver; do
     "$sdk/bin/prospero-lld" --shared -soname "$lib.prx" -o "$out/stubs/$lib.so" "$out/obj/${lib}_stub.o"
 done
 
-# The storage DMA's module, named the same way (as PS5LM's scripts/build-app.sh).
-for name in sceAmprCommandBufferConstructor sceAmprCommandBufferReset sceAmprCommandBufferSetBuffer \
-    sceAmprAprCommandBufferConstructor sceAmprAprCommandBufferReadFile; do echo "int $name(void) { return -1; }"; done > "$out/stubs/libSceAmpr.c"
-cc -O2 -fPIC -c "$out/stubs/libSceAmpr.c" -o "$out/obj/libSceAmpr_stub.o"
-"$sdk/bin/prospero-lld" --shared -soname libSceAmpr.prx -o "$out/stubs/libSceAmpr.so" "$out/obj/libSceAmpr_stub.o"
-
 # radv-link.sh looks for Clang's builtins where Debian and Arch keep them.
 builtins=$(find "$(clang --print-resource-dir)" -name 'libclang_rt.builtins*.a' | grep -E 'x86_64' | head -1)
 mkdir -p "$out/clang/lib/linux"
@@ -73,10 +66,10 @@ PS5_CLANG=$out/clang/clang radv_link_recipe "$vk" "$sdk" "$archive"
 read -r -a engine <<< "${ENGINE_OBJECTS:-}"
 "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" \
     --version-script "$native/app-symbols.map" --exclude-libs=ALL -e _start -o "$out/pie.elf" \
-    "$out/obj/app_crt.o" "$out/obj/app_cpp_runtime.o" "$out/obj/nx_lab.o" "$out/obj/nx_vk.o" "$out/obj/nx_apr.o" "${engine[@]}" \
-    "$out/stubs/libSceAgc.so" "$out/stubs/libSceAgcDriver.so" "$out/stubs/libSceAmpr.so" "${radv_link_inputs[@]}" --as-needed "$sdk"/target/lib/*.so
+    "$out/obj/app_crt.o" "$out/obj/app_cpp_runtime.o" "$out/obj/nx_lab.o" "$out/obj/nx_vk.o" "${engine[@]}" \
+    "$out/stubs/libSceAgc.so" "$out/stubs/libSceAgcDriver.so" "${radv_link_inputs[@]}" --as-needed "$sdk"/target/lib/*.so
 "$tool" link --in "$out/pie.elf" --out "$out/eboot.elf" --stub-dir "$sdk/target/lib" --stub "$out/stubs/libSceAgc.so" \
-    --stub "$out/stubs/libSceAgcDriver.so" --stub "$out/stubs/libSceAmpr.so" --module-sdk 0x02000009 --companion-sdk 0x08050001 --file-name eboot.elf
+    --stub "$out/stubs/libSceAgcDriver.so" --module-sdk 0x02000009 --companion-sdk 0x08050001 --file-name eboot.elf
 
 app=$out/$title
 rm -rf -- "$app"
@@ -93,8 +86,7 @@ assert len(param["contentId"]) == 36
 param["localizedParameters"]["en-US"]["titleName"] = "Nexus Engine Lab"
 json.dump(param, open(target, "w", encoding="utf-8", newline="\n"), indent=2)
 PY
-cp "$root/assets/icon0.png" "$app/sce_sys/icon0.png" 2>/dev/null || cp "$vk/sce_sys/icon0.png" "$app/sce_sys/icon0.png"
-cp "$vk"/sce_sys/pic[01].dds "$app/sce_sys/"
+cp "$root/assets/nexus-icon0.png" "$app/sce_sys/icon0.png" # NexusAI's own, and no background
 cp "$vk/runtime/libc.prx" "$app/sce_module/libc.prx"
 [[ -z ${ENGINE_ASSETS:-} ]] || cp -r "$ENGINE_ASSETS"/. "$app/"
 chmod 755 "$app/eboot.bin" "$app/sce_module/libc.prx"

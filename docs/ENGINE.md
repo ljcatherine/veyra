@@ -14,7 +14,7 @@ else's measurement on close hardware, **EXPERIMENTAL** an idea.
 | Toolchain without Docker (`tools/ps5-build/local.sh`) | works |
 | Headless lab title that runs jobs sent over FTP (`engine/lab`) | works on the console |
 | Engine port (`engine/quarkstar`) | builds and links for the PS5; not run on the console yet |
-| Reference logits (unmodified engine, CPU, Linux) | being captured |
+| Reference logits (unmodified engine, CPU, Linux) | at 32, 128 and 512 tokens; the port's CPU backend gives the same bits |
 | llama.cpp baseline on the same model | open: does not fit the graphical app |
 | Backend interface, server on 8081/8082, default switch | open |
 
@@ -40,11 +40,13 @@ llama.cpp stays the default, and the rollback, until the engine is correct, stab
 | CRITICAL | VERIFIED | Mapping a 12 GB GGUF with `mmap` used up the system's memory. The title slept in a page fault that could not be killed, and the shell froze until a restart. | `nx_port.c` reserves addresses and reads what is needed |
 | CRITICAL | VERIFIED | The Vulkan stack (RADV) runs on 14.40: 440 GB/s reads, 10.1 TFLOPS fp32, 20.4 TFLOPS fp16. | A GPU engine is feasible |
 | HIGH | VERIFIED | `vkWaitForFences` notices completion 0.34 to 1.05 ms late (median). Polling the fence takes 34 to 98 µs. | The port polls. Its gain per token is not measured yet |
-| HIGH | VERIFIED | `pread` into memory the GPU has mapped fails (EFAULT), also with `O_DIRECT`. | Staging, or the storage DMA (`engine/ps5/nx_apr.c`) |
+| HIGH | VERIFIED | `pread` into memory the GPU has mapped fails (EFAULT), also with `O_DIRECT`. | Staging, unless a second mapping of the same memory works (`window` job) |
 | HIGH | VERIFIED | `pread` speed depends on its size: 0.18 GB/s at 128 KiB, 2.2 GB/s at 16 MiB, 3.2 GB/s with 4 threads of 1 MiB. | Large reads. Small ones probably explain llama.cpp's loads of about 84 MB/s |
 | HIGH | VERIFIED | A headless title gets 12.17 GiB of GPU memory in one block. The 35B MoE (11.24 GiB) fits there, but the graphical app refused it (12.1 GiB needed, 11.8 free). | The dashboard's memory cost counts |
 | HIGH | VERIFIED | The app serves `read_file`, `write_file` and `edit_file` tools on `0.0.0.0:8081` without a key, by upstream's default. NexusAI has no patch for it. | To close before a release |
 | HIGH | VERIFIED | NexusAI's clean build failed: llama.cpp downloaded a web UI newer than the pinned source. | Patch 0010 |
+| MEDIUM | VERIFIED | The storage DMA (`libSceAmpr`) does not find files on `/data` (`sceKernelAprResolveFilepathsToIds` returns -1). PS5LM uses it only for models inside a signed package under `/app0`. | Not usable for ordinary models; our module for it is in commit 2d8b828 |
+| MEDIUM | VERIFIED | Logits depend on the compiler: GCC's fused multiply-adds alone move them by 0.2 on average (KL up to 0.017 after 128 tokens). | The floor for judging GPU against CPU logits |
 | MEDIUM | VERIFIED | The GPU has no accelerated integer dot product and no cooperative matrices. | fp16 kernels |
 | MEDIUM | VERIFIED | A barrier costs about 1.1 µs, a submission 16 µs and its wait at least 10 µs. | Few submissions, fused kernels |
 | MEDIUM | VERIFIED | The CPU reads GPU memory as fast as its own heap (about 50 GB/s with 12 threads). | CPU and GPU can share buffers without copies |
@@ -72,6 +74,6 @@ Storage, `pread` to ordinary memory on `/data` (one run; repeat, since the syste
 
 ## Next
 
-1. Storage DMA into GPU memory: does it work through a second mapping, at which alignment, and how fast (`apr` job).
+1. `read()` into GPU memory through a second mapping (`window` job), and the storage speeds again (`io` job).
 2. The engine's first run: logits against the reference, then speed at 32, 512, 2048 and 8192 tokens.
 3. llama.cpp on the same model in the lab title.

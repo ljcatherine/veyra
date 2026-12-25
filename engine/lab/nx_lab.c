@@ -5,9 +5,9 @@
  * it. A file named quit ends the title. It never exits by itself: a title that
  * returns from main is a crash to the console, so it leaves through LoadExec.
  *
- * Jobs here measure the console: caps, gpu, sync, cpu, io <file>, apr <file>. The engine
- * adds its own through nx_engine_job(); the title starts afresh after each of
- * those, so none inherits memory or a lost device from the one before.
+ * Jobs here measure the console: caps, gpu, sync, cpu, io <file>, window <file>.
+ * The engine adds its own through nx_engine_job(); the title starts afresh after
+ * each of those, so none inherits memory or a lost device from the one before.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include <errno.h>
 #include <fcntl.h>
@@ -23,7 +23,6 @@
 #include <unistd.h>
 #include <immintrin.h>
 
-#include "../ps5/nx_apr.h"
 #include "nx_vk.h"
 #include "probe_shaders.h"
 
@@ -437,53 +436,58 @@ static int job_io(const char *path) {
     return 0;
 }
 
-/* The storage DMA into the driver's GPU memory: that it works, which addresses
- * it takes, and how fast it is. */
-static int job_apr(const char *path) {
+typedef struct {
+    void *start, *end;
+    int64_t offset;
+    int32_t protection, memory_type;
+    uint8_t flexible : 1, direct : 1, stack : 1, pooled : 1, committed : 1;
+    char name[32];
+} virtual_info;
+int sceKernelVirtualQuery(const void *address, int flags, virtual_info *info, size_t bytes);
+int sceKernelMapDirectMemory(void **address, size_t bytes, int protection, int flags, int64_t physical, size_t alignment);
+int sceKernelMunmap(void *address, size_t bytes);
+
+/* read() refuses memory the GPU has mapped. Does it take the same memory
+ * through a second mapping, and with which rights? */
+static int job_window(const char *path) {
     if (vk_open()) return -1;
-    struct stat st;
-    uint32_t file;
     int fd = open(path, O_RDONLY);
-    if (fd < 0 || fstat(fd, &st)) { printf("FAIL open %s: %s\n", path, strerror(errno)); return -1; }
-    if (!nx_apr_open(path, (uint64_t)st.st_size, &file)) { printf("FAIL nx_apr_open: %s\n", nx_apr_error()); return -1; }
-    const size_t bytes = 512u << 20, check = 8u << 20;
+    if (fd < 0) { printf("FAIL open %s: %s\n", path, strerror(errno)); return -1; }
+    const size_t bytes = 512u << 20, check = 32u << 20;
     struct buf b;
     if (buf_make(&b, bytes, UINT32_MAX)) return -1;
-    uint8_t *w = nx_apr_window(b.p, bytes), *want = malloc(check);
-    printf("GPU buffer at %p, DMA window at %p (%s)\n", b.p, (void *)w, w ? "ok" : nx_apr_error());
-    if (!w || !want) return -1;
-
-    static const uint32_t shift[] = {0, 16384, 4096, 512, 256, 64, 32, 4};
-    for (unsigned i = 0; i < sizeof shift / sizeof *shift; i++) {
-        const off_t at = (off_t)(100 + i * 16) << 20;
-        memset(b.p, 0xa5, check + 65536);
-        bool ok = nx_apr_read(file, w + shift[i], check, (uint64_t)at);
-        bool same = ok && pread(fd, want, check, at) == (ssize_t)check && !memcmp((uint8_t *)b.p + shift[i], want, check);
-        bool tight = ok && ((uint8_t *)b.p)[shift[i] + check] == 0xa5 && (!shift[i] || ((uint8_t *)b.p)[shift[i] - 1] == 0xa5);
-        printf("8 MiB to an address %% 64 KiB = %5u: %s, data %s, neighbours %s%s%s\n", shift[i], ok ? "read" : "refused",
-               same ? "right" : "WRONG", tight ? "untouched" : "CHANGED", ok ? "" : ": ", ok ? "" : nx_apr_error());
-    }
-
-    static const struct { uint32_t chunk_kb, batch, depth; } runs[] = {
-        {64, 16, 4}, {256, 8, 4}, {1024, 4, 4}, {4096, 1, 1}, {4096, 1, 4}, {4096, 4, 1}, {4096, 4, 2}, {4096, 4, 4}, {4096, 8, 8}, {4096, 4, 4}};
-    /* Every run reads a part of the file no earlier run touched. */
+    virtual_info info;
+    memset(&info, 0, sizeof info);
+    int rc = sceKernelVirtualQuery(b.p, 0, &info, sizeof info);
+    printf("query: 0x%08x, %p to %p, memory at 0x%llx, rights 0x%x, type %d, direct %d\n", rc, info.start, info.end,
+           (unsigned long long)info.offset, info.protection, info.memory_type, info.direct);
+    if (rc || !info.direct) return -1;
+    const int64_t at = info.offset + ((uint8_t *)b.p - (uint8_t *)info.start);
+    uint8_t *want = malloc(check);
+    if (!want) return -1;
+    static const int rights[] = {0x03, 0x01, 0x33, 0x13};
     off_t off = (off_t)1 << 30;
-    for (unsigned i = 0; i < sizeof runs / sizeof *runs; i++) {
-        if (off + (off_t)bytes > st.st_size) off = (off_t)512 << 20;
-        nx_apr_tune(runs[i].chunk_kb << 10, runs[i].batch, runs[i].depth);
-        double t = now();
-        bool ok = nx_apr_read(file, w, bytes, (uint64_t)off);
-        t = now() - t;
-        printf("DMA %4u KiB x %2u reads x %u submissions: %.3f GB/s%s%s\n", runs[i].chunk_kb, runs[i].batch, runs[i].depth,
-               bytes / t / 1e9, ok ? "" : " FAILED ", ok ? "" : nx_apr_error());
-        if (!ok) break;
-        off += (off_t)bytes;
+    for (int i = 0; i < 4; i++) {
+        void *w = NULL;
+        rc = sceKernelMapDirectMemory(&w, bytes, rights[i], 0, at, 2u << 20);
+        if (rc) { printf("rights 0x%02x: mapping failed 0x%08x\n", rights[i], rc); continue; }
+        memset(b.p, 0xa5, check);
+        errno = 0;
+        ssize_t n = pread(fd, w, check, off);
+        bool same = n == (ssize_t)check && pread(fd, want, check, off) == n && !memcmp(b.p, want, check);
+        printf("rights 0x%02x: pread %zd%s%s, the GPU buffer has %s\n", rights[i], n, n < 0 ? " " : "", n < 0 ? strerror(errno) : "",
+               same ? "the file's bytes" : "other bytes");
+        off += (off_t)check;
+        if (same)
+            for (int k = 0; k < 3; k++) {
+                static const struct { size_t chunk; int threads; } runs[] = {{16u << 20, 1}, {4u << 20, 4}, {16u << 20, 4}};
+                struct work job = {.dst = w, .bytes = bytes, .op = 3, .fd = fd, .off = off, .chunk = runs[k].chunk};
+                double speed = fan_out(&job, runs[k].threads);
+                printf("  %zu MiB x %d threads: %.3f GB/s%s\n", runs[k].chunk >> 20, runs[k].threads, speed, job.out ? " (ERROR)" : "");
+                off += (off_t)bytes;
+            }
+        sceKernelMunmap(w, bytes);
     }
-    /* The same memory through read() at the window's address. */
-    errno = 0;
-    ssize_t n = pread(fd, w, 1 << 20, 0);
-    printf("pread to the window: %zd%s%s\n", n, n < 0 ? " " : "", n < 0 ? strerror(errno) : "");
-    nx_apr_close();
     buf_free(&b);
     free(want);
     close(fd);
@@ -567,7 +571,7 @@ static int job(int argc, char **argv) {
     if (!strcmp(argv[0], "sync")) return job_sync();
     if (!strcmp(argv[0], "cpu")) return job_cpu();
     if (!strcmp(argv[0], "io") && argc > 1) return job_io(argv[1]);
-    if (!strcmp(argv[0], "apr") && argc > 1) return job_apr(argv[1]);
+    if (!strcmp(argv[0], "window") && argc > 1) return job_window(argv[1]);
     return engine_job(argc, argv);
 }
 
