@@ -186,10 +186,21 @@ index 5684d7a..cc13a0c 100644
          !q36_gpu_tensor_read(g->logits,0,s->logits,MUSE_VOCAB*4)) return false;
  #undef NORM
 diff --git a/q36_muse_model.inc b/q36_muse_model.inc
-index 83772cb..91a88b4 100644
+index 83772cb..4da1119 100644
 --- a/q36_muse_model.inc
 +++ b/q36_muse_model.inc
-@@ -44,6 +44,12 @@ static q36_tensor *muse_tensor(q36_model *m,int il,const char *name,unsigned x,u
+@@ -31,7 +31,9 @@ static void muse_config(const q36_model *m) {
+     for (unsigned i=0;i<MUSE_LAYERS;i++)
+         if (m->map[a.data_pos+i] != muse_sliding(i)) q36_die("unsupported Muse attention pattern");
+     config_expect_string("tokenizer.ggml.model",required_string(m,"tokenizer.ggml.model"),"gpt2");
+-    config_expect_string("tokenizer.ggml.pre",required_string(m,"tokenizer.ggml.pre"),"inkling2");
++    /* Converters have used two names for the same GPT-4o splitting rule. */
++    if (!q36_streq(required_string(m,"tokenizer.ggml.pre"),"llama4"))
++        config_expect_string("tokenizer.ggml.pre",required_string(m,"tokenizer.ggml.pre"),"inkling2");
+ }
+ 
+ static q36_tensor *muse_tensor(q36_model *m,int il,const char *name,unsigned x,unsigned y) {
+@@ -44,6 +46,12 @@ static q36_tensor *muse_tensor(q36_model *m,int il,const char *name,unsigned x,u
      bool matrix=t->type==Q36_TENSOR_Q4_K || t->type==Q36_TENSOR_Q5_K ||
                  t->type==Q36_TENSOR_IQ3_S || t->type==Q36_TENSOR_IQ2_S ||
                  t->type==Q36_TENSOR_IQ3_XXS;
