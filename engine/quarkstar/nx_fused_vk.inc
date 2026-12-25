@@ -12,7 +12,7 @@ static struct nx_input nx_q6_in, nx_q8_in[2];
 
 static bool nx_setting(const char *name) {
     const char *on = getenv(name);
-    return on && atoi(on) > 0;
+    return !on || atoi(on) > 0;
 }
 
 static struct nx_input nx_input_now(const q36_gpu_tensor *x, const q36_gpu_tensor *out, uint32_t width, uint32_t tokens) {
@@ -34,8 +34,8 @@ static void nx_inputs_forget(const q36_gpu_tensor *t) {
     for (unsigned i = 0; i < 3; i++) if (known[i]->x == t || known[i]->out == t) known[i]->x = NULL;
 }
 
-/* NX_ONCE=1: queries, keys and values of a layer quantize the same input. The
- * first one is enough. True if out has the blocks of x already. */
+/* Queries, keys and values of a layer quantize the same input. The first one is
+ * enough, unless NX_ONCE=0. True if out has the blocks of x already. */
 static bool nx_q8_have(const q36_gpu_tensor *x, const q36_gpu_tensor *out, uint32_t width, uint32_t tokens) {
     const struct nx_input now = nx_input_now(x, out, width, tokens);
     return nx_setting("NX_ONCE") && nx_input_same(&nx_q8_in[tokens > 1], &now);
@@ -94,13 +94,13 @@ int q36_gpu_nx_hc(const struct nx_hc *h, const void *map, uint64_t size, uint32_
     return ok;
 }
 
-/* NX_Q6=1: Q6_K matrices of width 2048 for 1 to 8 rows of 65536 bytes with
+/* NX_Q6=1, the default: Q6_K matrices of width 2048 for 1 to 8 rows of 65536 bytes with
  * nx_q6.comp, whose waves have one block of 256 columns each; 2: two blocks.
  * It adds whole numbers inside a block, where the kernels it replaces round, so
  * sums differ in the last bits. A row has the same bits in any batch. */
 static uint32_t nx_q6_step(uint32_t type, uint32_t width, uint32_t tokens) {
     const char *on = getenv("NX_Q6");
-    const int step = on ? atoi(on) : 0;
+    const int step = on ? atoi(on) : 1;
     return (step == 1 || step == 2) && type == 14 && width == 2048 && tokens && tokens <= 8 && q36_vk.ink_tiled && q36_vk.subgroup_size == 64 ? (uint32_t)step : 0;
 }
 

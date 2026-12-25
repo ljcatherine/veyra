@@ -65,7 +65,7 @@ index edc6fe6..7ec4c90 100644
  	$(GLSLC) -O --target-env=vulkan1.1 -DINK_DOT=1 -DINK_FMA=1 -DQ36_QWEN4_K_PAIR=1 -o $@ $<
  
 diff --git a/q36.c b/q36.c
-index c5bee3b..783e779 100644
+index c5bee3b..9e32cef 100644
 --- a/q36.c
 +++ b/q36.c
 @@ -37,6 +37,8 @@
@@ -351,13 +351,21 @@ index c5bee3b..783e779 100644
      free(e->dspark);
      free(e->dflash);
      free(e->ink);
-@@ -13876,11 +13977,20 @@ static void q36_mtp_commit_tokens(q36_session *s,const int *tokens,int count,int
+@@ -13876,11 +13977,28 @@ static void q36_mtp_commit_tokens(q36_session *s,const int *tokens,int count,int
  #endif
  
  #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
 +/* NX_SECOND=1: asks for a second draft too, does not check it, and prints how
 + * sure both were, and whether they turned out right. */
 +static struct { bool asked; uint32_t pos; int token; float margin[2]; } nx_second;
++
++/* How far ahead of the next best token both drafts have to be for a second one
++ * to be checked too: NX_SURE=FIRST,SECOND. */
++static void nx_sure(float limit[2]) {
++    const char *set=getenv("NX_SURE");
++    limit[0]=limit[1]=1;
++    if (set) sscanf(set,"%f,%f",limit,limit+1);
++}
 +
  static int q36_q4_mtp_step(q36_session *s, int first, int budget, int eos, int excluded,
                             int *accepted, int capacity, q36_token_boundary_fn boundary,
@@ -372,7 +380,7 @@ index c5bee3b..783e779 100644
      uint32_t out_type=s->engine->weights.output->type;
      /* The pipeline negotiates its own verifier, including Q8_0 output heads. */
      bool batched=s->dist || (g->batch_cap>=2 && q36_gpu_inkling_tiled(0) &&
-@@ -13895,8 +14005,9 @@ static int q36_q4_mtp_step(q36_session *s, int first, int budget, int eos, int e
+@@ -13895,8 +14013,9 @@ static int q36_q4_mtp_step(q36_session *s, int first, int budget, int eos, int e
  
      /* A matching passage supplies the entire draft. On fresh text the
       * embedded predictor proposes just one token for the pair verifier. */
@@ -384,20 +392,32 @@ index c5bee3b..783e779 100644
          int cap=s->dist ? q36_dist_session_verify_cap(s->dist) : (int)g->batch_cap;
          if (count>cap) count=cap;
          if (count>2) copied=q36_mtp_lookup(s->checkpoint.v,pos,first,tokens,count);
-@@ -13918,6 +14029,12 @@ static int q36_q4_mtp_step(q36_session *s, int first, int budget, int eos, int e
+@@ -13918,7 +14037,23 @@ static int q36_q4_mtp_step(q36_session *s, int first, int budget, int eos, int e
              return -1;
          }
          if (tokens[1]<0) goto single;
+-        count=2;
 +        if (getenv("NX_SECOND") && tokens[1]!=eos && q36_session_reserve_kv(s,pos+2,pos)) {
 +            nx_second.pos=pos, nx_second.margin[0]=nx_draft_margin;
 +            nx_second.asked=q36_q4_gpu_mtp_second(s,tokens[1],pos,excluded,&nx_second.token);
 +            nx_second.margin[1]=nx_draft_margin, nx_draft_margin=nx_second.margin[0];
 +            q36_q4_gpu_row(g,0);
 +        }
-         count=2;
++        float sure[2];
++        nx_sure(sure);
++        int made=2;
++        if (count>2 && batched && !s->dist && !nx_second.asked && tokens[1]!=eos && nx_draft_margin>=sure[0] &&
++            q36_session_reserve_kv(s,pos+3,pos)) {
++            const float before=nx_draft_margin;
++            if (q36_q4_gpu_mtp_second(s,tokens[1],pos,excluded,&tokens[2]) && tokens[2]>=0 && nx_draft_margin>=sure[1]) made=3;
++            nx_draft_margin=before;
++            q36_q4_gpu_row(g,0);
++        }
++        count=made;
      }
      for (int i=1;i<count;i++) {
-@@ -14632,6 +14749,8 @@ int q36_session_ctx(q36_session *s) {
+         if (tokens[i]==excluded || (boundary && boundary(ud,tokens[i]))) count=i;
+@@ -14632,6 +14767,8 @@ int q36_session_ctx(q36_session *s) {
      return s ? s->ctx_size : 0;
  }
  
@@ -876,7 +896,7 @@ index 3eb2f72..0697e00 100644
      if (!q36_q4_gpu_mtp_select(s,g,top,keep) || !q36_q4_gpu_mtp_prefill(s,tokens,keep,pos)) return 0;
      return keep;
 diff --git a/q36_qwen4_gpu.inc b/q36_qwen4_gpu.inc
-index a1de424..c07e698 100644
+index a1de424..9899b9d 100644
 --- a/q36_qwen4_gpu.inc
 +++ b/q36_qwen4_gpu.inc
 @@ -12,12 +12,18 @@ enum {
@@ -1196,7 +1216,7 @@ index a1de424..c07e698 100644
          !q36_q4_gpu_top2(g->v[Q4_GATE],logits,rows,1,excluded,top)) return false;
      bool debug=s->engine->distributed.debug;
 -    if ((debug || s->engine->mtp_margin>0) && top[1]>=0) {
-+    if ((debug || s->engine->mtp_margin>0 || getenv("NX_DRAFTS") || getenv("NX_SECOND")) && top[1]>=0) {
++    if ((debug || s->engine->mtp_margin>0 || s->engine->mtp_draft_tokens>2 || getenv("NX_DRAFTS") || getenv("NX_SECOND")) && top[1]>=0) {
          const float *values=q36_gpu_tensor_contents_named(logits,"qwen4_mtp_margin");
          if (!values) return false;
 -        float margin=values[top[0]]-values[top[1]];
