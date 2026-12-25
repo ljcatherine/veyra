@@ -876,7 +876,7 @@ index 3eb2f72..0697e00 100644
      if (!q36_q4_gpu_mtp_select(s,g,top,keep) || !q36_q4_gpu_mtp_prefill(s,tokens,keep,pos)) return 0;
      return keep;
 diff --git a/q36_qwen4_gpu.inc b/q36_qwen4_gpu.inc
-index a1de424..062827d 100644
+index a1de424..c07e698 100644
 --- a/q36_qwen4_gpu.inc
 +++ b/q36_qwen4_gpu.inc
 @@ -12,12 +12,18 @@ enum {
@@ -1204,14 +1204,15 @@ index a1de424..062827d 100644
          if (debug) fprintf(stderr,"q36: pipeline draft at %d margin=%.3f token=%d\n",s->checkpoint.len,margin,top[0]);
          if (s->engine->mtp_margin>0 && margin<s->engine->mtp_margin) top[0]=-1;
      }
-@@ -1054,6 +1124,18 @@ static bool q36_q4_gpu_mtp_proposal(q36_session *s, int excluded, int *proposal)
+@@ -1054,6 +1124,19 @@ static bool q36_q4_gpu_mtp_proposal(q36_session *s, int excluded, int *proposal)
      return true;
  }
  
 +/* A second draft: the draft layer goes on from its own residual. The row this
 + * leaves in its cache is a guess, so the real one takes its place later. */
 +static bool q36_q4_gpu_mtp_second(q36_session *s, int token, uint32_t pos, int excluded, int *proposal) {
-+    q36_q4_mtp_gpu *d=((q36_q4_state *)s->runtime)->gpu->mtp;
++    q36_q4_gpu *g=((q36_q4_state *)s->runtime)->gpu;
++    q36_q4_mtp_gpu *d=g->mtp;
 +    const uint64_t bytes=4u*Q36_N_EMBD*sizeof(float);
 +    if (!d->second && !(d->second=q36_gpu_tensor_alloc_uninitialized(bytes))) return false;
 +    const bool ok=q36_gpu_tensor_copy(d->second,0,d->residual,0,bytes) &&
@@ -1223,7 +1224,7 @@ index a1de424..062827d 100644
  /* A predictor row pairs a target residual with the following token. Prompt
   * history and accepted tokens need only the predictor's K, V and index. */
  static bool q36_q4_gpu_mtp_history(q36_session *s, const int *tokens, uint32_t n, uint32_t pos) {
-@@ -1078,11 +1160,11 @@ static bool q36_q4_gpu_logits(q36_q4_gpu *g,q36_session *s) {
+@@ -1078,11 +1161,11 @@ static bool q36_q4_gpu_logits(q36_q4_gpu *g,q36_session *s) {
      if (g->qwen4 && q36_gpu_top2_tensor(g->v[Q4_GATE],g->v[Q4_LOGITS],Q36_N_VOCAB)) {
          if (!q36_gpu_tensor_read(g->v[Q4_GATE],0,s->gpu_top2,sizeof(s->gpu_top2))) return false;
          s->gpu_top2_valid=s->gpu_top2[0]>=0 && s->gpu_top2[1]>=0;
@@ -1237,7 +1238,7 @@ index a1de424..062827d 100644
  }
  
  static bool q36_q4_gpu_dump(q36_session *s, q36_q4_gpu *g, uint32_t il,
-@@ -1226,7 +1308,7 @@ static bool q36_q4_gpu_forward_slice(q36_session *s, int token, uint32_t pos, bo
+@@ -1226,7 +1309,7 @@ static bool q36_q4_gpu_forward_slice(q36_session *s, int token, uint32_t pos, bo
  
  static bool q36_q4_gpu_forward(q36_session *s, int token, uint32_t pos, bool logits) {
      q36_q4_gpu *g=((q36_q4_state *)s->runtime)->gpu;
