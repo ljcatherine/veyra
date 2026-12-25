@@ -1,0 +1,22 @@
+#version 460
+// How fast a dispatch of a given size can read at all: each wave asks for its
+// share of the memory in a few steps, each step only after the one before.
+// KEY: rows of 16 bytes a lane reads at once (1, 2, 4 or 8) + 256 * steps.
+// SPDX-License-Identifier: GPL-3.0-or-later
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint KEY=256+4;
+const uint AT_ONCE=KEY&255u, STEPS=KEY>>8;
+layout(binding=0) readonly buffer Weight { uvec4 w[]; };
+layout(binding=1) writeonly buffer Output { uint y[]; };
+layout(push_constant) uniform Push { uint base, stride; } p;
+void main() {
+    uint at=p.base+gl_WorkGroupID.x*STEPS*AT_ONCE*64, lane=gl_LocalInvocationID.x;
+    uvec4 v=uvec4(0);
+    [[dont_unroll]] for (uint s=0;s<STEPS;s++) {
+        [[unroll]] for (uint i=0;i<AT_ONCE;i++) v^=w[at+64*i+lane];
+        // The next address needs a value just read, so the steps cannot overlap.
+        at+=64*AT_ONCE+(v.x&1u);
+    }
+    if (lane==0) y[gl_WorkGroupID.x]=v.x^v.y^v.z^v.w;
+}

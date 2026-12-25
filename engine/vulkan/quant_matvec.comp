@@ -72,7 +72,13 @@ const uint iq_paths=KEY/(1024*8192)*4;
 const bool raw_iq=KEY>=512*8192;
 #endif
 uint xbase, wbase;
+#ifdef NX_EXPERT
+// Paged experts: gate, up and down of an expert share a record, records fill
+// the slots [first, last) of a buffer, and the ids name slots.
+layout(push_constant) uniform Push { uint width, rows, stride, route, record, first, last; } p;
+#else
 layout(push_constant) uniform Push { uint width, rows, stride, route; } p;
+#endif
 shared float sums[64], mins[64];
 shared uint iq4_lut[FORMAT==20 || FORMAT==23 ? 256 : 1];
 const int iq4[16]=int[16](-127,-104,-83,-65,-49,-35,-22,-10,1,13,25,38,53,69,89,113);
@@ -224,7 +230,32 @@ uint iq_index(uint t,uint row,uint block,uint g,uint lane,out uint signs,out uin
     return grid;
 }
 #endif
+uint iq_block(uint t) { return t==16 ? 66 : t==17 ? 74 : t==18 ? 98 : t==21 ? 110 : t==29 ? 56 : 82; }
+#ifdef NX_EXPERT
+int iq13_grid(uint row,uint b,uint g,uint lane,out int scale,out int shift);
+// IQ1_M: eight rows interleaved as 64 words of codes, 32 of high bits and
+// 12 of scales. A weight is its grid value and an eighth up or down, so eight
+// times that is a signed byte.
+int iq1m_grid(uint row,uint b,uint g,uint lane,out uint sc) {
+    uint r=row%8, sub=lane/2, base=wbase/4+(row/8*(WIDTH/256)+b)*112;
+    uint nibble=(w[base+64+4*r+g/2]>>(8*((2*g+sub/2)%4)+4*(sub%2)))&15u;
+    uint entry=((w[base+8*r+g]>>(8*sub))&255u)|((nibble&7u)<<8);
+    uint lo=w[base+96+r], hi=(w[base+104+r/2]>>(16*(r%2)))&65535u, k=g/2;
+    uint field=k==0 ? lo : k==1 ? lo>>12 : k==2 ? (lo>>24)|(hi<<8) : hi>>4;
+    sc=(field>>(6*(g%2)+3*(sub/2)))&7u;
+    uint v=(tables[3360+2*entry+lane%2]<<3)&0xf8f8f8f8u;
+    return int((nibble&8u)==0 ? v|0x01010101u : ((v|0x80808080u)-0x01010101u)^(~v&0x80808080u));
+}
+#endif
 int iq_grid(uint t,uint off,uint row,uint block,uint g,uint lane,out uint sc) {
+#ifdef NX_EXPERT
+    if (t==29) return iq1m_grid(row,block,g,lane,sc);
+    if (t==21) {
+        int scale, shift, v=iq13_grid(row,block,g,lane,scale,shift);
+        sc=uint(scale)/2;
+        return v;
+    }
+#endif
 #ifdef INK_DOT
     if (!raw_iq) {
         uint signs,grid=iq_index(t,row,block,g,lane,signs,sc);
@@ -277,7 +308,7 @@ float iq_factor(uint sc) {
     return float(2*sc+1);
 }
 float iq_row(uint row,uint lane) {
-    uint t=TYPE, bytes=t==16 ? 66 : t==17 ? 74 : t==18 ? 98 : 82;
+    uint t=TYPE, bytes=iq_block(t);
     float sum=0;
 #ifdef INK_IQ_DECODE
     // Keep only one block of grid lookups live while reading packed rows directly.
@@ -288,7 +319,7 @@ float iq_row(uint row,uint lane) {
     for (uint b=0;b<WIDTH/256;b++) {
         uint off=row*p.stride+b*bytes, xb=b*74;
         float d=iq_scale(row,b,bytes,off);
-        if (t!=18) d*=0.125;
+        if (t!=18 && t!=21) d*=0.125;
         // Even 8 * 31 * 4 * 128 * 128 fits exactly in a float.
         float acc=0;
         [[unroll]] for (uint g=0;g<8;g++) {
@@ -1591,6 +1622,7 @@ void nvDownRows(uint row,uint lane,uint path,uint other,bool paired) {
 
 #endif
 const uint iq_bytes=TYPE==18 ? 98 : 82;
+const bool nx_k=(TYPE>=12 && TYPE<=14) || TYPE==23;
 void iqGateRows(uint l,uint row,uint path,uint other,bool paired) {
     uint lane=l%8;
     uint src=gl_SubgroupInvocationID&~7u;
@@ -1638,10 +1670,32 @@ void iqGateRows(uint l,uint row,uint path,uint other,bool paired) {
 void main() {
     uint l=gl_LocalInvocationID.x, lane=l%8, row=8*gl_WorkGroupID.x+l/8;
     uint token=gl_WorkGroupID.z, rank=gl_WorkGroupID.y;
+#ifdef NX_EXPERT
+    if (!nx_k)
+#endif
     iq_init_tables();
     uint input_row=p.route==2 ? 8*token+rank : token;
     xbase=qwen4_rows ? iq_input(8*token+rank) : input_row*(WIDTH/256)*74;
+#ifdef NX_EXPERT
+    wbase=ids[16384*token+rank]*p.record;
+    if (nx_k) {
+        if (TYPE==23) {
+            [[unroll]] for (uint j=0;j<4;j++) iq4_lut[l+64*j]=tables[4096+l+64*j];
+            barrier();
+        }
+        float minimum;
+        precise float v=k_row(row,lane,minimum);
+        v+=subgroupShuffleXor(v,4); v+=subgroupShuffleXor(v,2); v+=subgroupShuffleXor(v,1);
+        if (k_min) {
+            precise float m=minimum+subgroupShuffleXor(minimum,2);
+            m+=subgroupShuffleXor(m,1); v+=m;
+        }
+        if (lane==0) y[iq_output(8*token+rank,row)]=v;
+        return;
+    }
+#else
     wbase=p.route==0 ? 0 : ids[(qwen4_rows ? 16384 : 16)*token+rank]*p.rows*p.stride;
+#endif
 #ifdef INK_EXPERT_PAIRS
     uint routed=8*token+rank, other=expertPartner(routed,ids[16*token+rank]);
     if (other==~0u) return;
@@ -1667,7 +1721,32 @@ void main() {
 #elif defined(Q36_QWEN4_IQ_TILE)
 // Four signed byte products fit in an int16 for all four expert codebooks.
 // Accumulate two tokens together, then restore the CPU block scales and sums.
-const uint bytes=TYPE==16 ? 66 : TYPE==17 ? 74 : TYPE==18 ? 98 : 82;
+const uint bytes=TYPE==16 ? 66 : TYPE==17 ? 74 : TYPE==18 ? 98 : TYPE==21 ? 110 : TYPE==29 ? 56 : 82;
+#ifdef NX_EXPERT
+const bool nx_k=(TYPE>=12 && TYPE<=14) || TYPE==23;
+int nx_weight(uint row,uint b,uint g,uint lane,out float factor,out float below) {
+    below=0;
+    if (nx_k) {
+        uint base=k_base(row,b), codes=k_codes(base,row,0,g,lane);
+        ivec2 f=k_factors(base,row,0,g,lane);
+        factor=float(f.x); below=float(f.y);
+        // Q6_K codes less 32, as signed bytes.
+        return int(TYPE==14 ? (codes+0x60606060u)^0x80808080u : codes);
+    }
+    uint sc;
+    int v=iq_grid(TYPE,0,row,b,g,lane,sc);
+    factor=iq_factor(sc);
+    return v;
+}
+vec2 nx_scale(uint row,uint b) {
+    if (nx_k) {
+        uint base=k_base(row,b);
+        return vec2(unpackHalf2x16(k_half(base,row,0,TYPE==14 ? 208 : 0)).x,
+                    k_min ? -unpackHalf2x16(k_half(base,row,0,2)).x : 0);
+    }
+    return vec2(iq_scale(row,b,bytes,0)*(TYPE==18 || TYPE==21 ? 1 : .125),0);
+}
+#endif
 void iq_tile(uint desc,uint paths) {
     uint lid=gl_LocalInvocationID.x, lane=lid%8, rbase=gl_WorkGroupID.x*8*2+lid/8;
     uint tile=gl_WorkGroupID.y;
@@ -1679,6 +1758,10 @@ void iq_tile(uint desc,uint paths) {
         uint at=(tile*(WIDTH/256)+b)*129*p.width;
         vec2 dot[2][8];
         [[unroll]] for (uint r=0;r<2;r++) [[unroll]] for (uint t=0;t<paths/2;t++)dot[r][t]=vec2(0);
+#ifdef NX_EXPERT
+        vec2 under[2][8];
+        if (k_min) [[unroll]] for (uint r=0;r<2;r++) [[unroll]] for (uint t=0;t<paths/2;t++)under[r][t]=vec2(0);
+#endif
         [[unroll]] for (uint g=0;g<8;g++) {
             i16vec2 input4[8][4];
             [[unroll]]for (uint t=0;t<paths/2;t++) {
@@ -1686,6 +1769,19 @@ void iq_tile(uint desc,uint paths) {
                 [[unroll]]for (uint k=0;k<4;k++) input4[t][k]=unpackInt2x16(int(packed[k]));
             }
             [[unroll]]for (uint r=0;r<2;r++) {
+#ifdef NX_EXPERT
+                float factor, below;
+                int grid=nx_weight(rbase+8*r,b,g,lane,factor,below);
+                [[unroll]]for (uint t=0;t<paths/2;t++) {
+                    i16vec2 d=i16vec2(0);
+                    // Two products of IQ4_XS fill an int16, four of the others fit.
+                    [[unroll]]for (uint k=0;k<2;k++) d+=i16vec2(int16_t(bitfieldExtract(grid,int(8*k),8)))*input4[t][k];
+                    if (TYPE==23) { dot[r][t]+=factor*vec2(d); d=i16vec2(0); }
+                    [[unroll]]for (uint k=2;k<4;k++) d+=i16vec2(int16_t(bitfieldExtract(grid,int(8*k),8)))*input4[t][k];
+                    dot[r][t]+=factor*vec2(d);
+                    if (k_min) under[r][t]+=below*vec2(input4[t][0]+input4[t][1]+input4[t][2]+input4[t][3]);
+                }
+#else
                 uint row=rbase+8*r,sc;
                 int grid=iq_grid(TYPE,row*p.stride+b*bytes,row,b,g,lane,sc);
                 [[unroll]]for (uint t=0;t<paths/2;t++) {
@@ -1693,13 +1789,26 @@ void iq_tile(uint desc,uint paths) {
                     [[unroll]]for (uint k=0;k<4;k++) d+=i16vec2(int16_t(bitfieldExtract(grid,int(8*k),8)))*input4[t][k];
                     dot[r][t]+=iq_factor(sc)*vec2(d);
                 }
+#endif
             }
         }
         [[unroll]]for (uint r=0;r<2;r++) {
             uint row=rbase+8*r;
+#ifdef NX_EXPERT
+            vec2 both=nx_scale(row,b);
+            float wscale=both.x;
+#else
             float wscale=iq_scale(row,b,bytes,row*p.stride+b*bytes)*(TYPE==18 ? 1 : .125);
+#endif
             [[unroll]]for (uint t=0;t<paths/2;t++){
                 vec2 scale=wscale*vec2(uintBitsToFloat(x[at+2*t]),uintBitsToFloat(x[at+2*t+1]));
+#ifdef NX_EXPERT
+                if (k_min) {
+                    vec2 low=both.y*vec2(uintBitsToFloat(x[at+2*t]),uintBitsToFloat(x[at+2*t+1]));
+                    acc[r][t].x=ink_fma(low.x,under[r][t].x,acc[r][t].x);
+                    acc[r][t].y=ink_fma(low.y,under[r][t].y,acc[r][t].y);
+                }
+#endif
                 acc[r][t].x=ink_fma(scale.x,dot[r][t].x,acc[r][t].x);
                 acc[r][t].y=ink_fma(scale.y,dot[r][t].y,acc[r][t].y);
             }
@@ -1714,8 +1823,19 @@ void iq_tile(uint desc,uint paths) {
 }
 void main() {
     uint desc=gl_WorkGroupID.y*(p.width+1),expert=ids[desc];if(expert==~0u)return;
+#ifdef NX_EXPERT
+    if (expert<p.first || expert>=p.last) return;
+    if (TYPE==23) {
+        uint l=gl_LocalInvocationID.x;
+        [[unroll]] for (uint j=0;j<4;j++) iq4_lut[l+64*j]=tables[4096+l+64*j];
+        barrier();
+    }
+    if (!nx_k) iq_init_tables();
+    wbase=(expert-p.first)*p.record;
+#else
     iq_init_tables();
     wbase=expert*p.rows*p.stride;
+#endif
     uint paths=iq_paths==0 ? p.width : iq_paths;
     if (paths==16 && ids[desc+9]!=~0u) iq_tile(desc,16);
     else if (ids[desc+3]==~0u) iq_tile(desc,2);

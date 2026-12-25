@@ -35,6 +35,36 @@ q36_gpu_tensor *q36_gpu_cached_tensor(const void *model_map, uint64_t model_size
 /* Resident Flash Next experts, using the existing query/gate scratch buffers. */
 int q36_gpu_qwen4_shared_q8(q36_gpu_tensor *out, q36_gpu_tensor *in, q36_gpu_tensor *packed,
     const void *map, uint64_t size, uint64_t gate, uint64_t up, uint32_t tokens);
+bool q36_gpu_nx_k_rows(uint32_t type, uint32_t width, uint32_t rows);
+
+/* Experts that do not all fit in memory: nx_experts_vk.inc. */
+struct nx_experts;
+int q36_gpu_nx_experts_start(struct nx_experts *experts, uint32_t layers, uint64_t budget, uint32_t rows);
+q36_gpu_tensor *q36_gpu_nx_rows(uint32_t number, uint64_t bytes);
+int q36_gpu_nx_experts_lend(bool on);
+void q36_gpu_nx_experts_stop(void);
+int q36_gpu_nx_kernels(int argc, char **argv);
+bool q36_gpu_nx_paged(void);
+bool q36_gpu_nx_experts_ok(void);
+struct nx_hc {
+    q36_gpu_tensor *out, *inject, *normalized, *low, *packed;
+    const q36_gpu_tensor *residual;
+    uint64_t norm, down, up; /* where the weights are in the file */
+};
+int q36_gpu_nx_hc(const struct nx_hc *h, const void *map, uint64_t size, uint32_t tokens);
+bool q36_gpu_nx_once(void);
+bool q36_gpu_nx_order(void);
+/* Packed inputs of the experts and of the shared expert, the experts' up product, the shared expert's result and score. */
+enum { NX_SIDE_EXPERTS, NX_SIDE_SHARED, NX_SIDE_UP, NX_SIDE_DOWN, NX_SIDE_SCORE, NX_SIDES };
+bool q36_gpu_nx_sides(q36_gpu_tensor *side[NX_SIDES], uint32_t tokens);
+int q36_gpu_nx_q8_input(const q36_gpu_tensor *x, uint32_t width, uint32_t tokens);
+bool q36_gpu_nx_shared_ready(const void *map, uint64_t size, uint64_t gate, uint64_t up);
+int q36_gpu_nx_shared_input(q36_gpu_tensor *packed, const q36_gpu_tensor *x, uint32_t tokens);
+int q36_gpu_nx_shared(q36_gpu_tensor *out, const q36_gpu_tensor *packed, const void *map, uint64_t size, uint64_t gate, uint64_t up, uint32_t tokens);
+int q36_gpu_nx_experts_beside(q36_gpu_tensor *const tensors[7], uint32_t layer, uint32_t tokens, int (*meanwhile)(void *), void *arg);
+int q36_gpu_nx_q6_input(q36_gpu_tensor *out, const q36_gpu_tensor *x, uint32_t type, uint32_t width, uint32_t tokens);
+int q36_gpu_nx_quantize(q36_gpu_tensor *out, const q36_gpu_tensor *x, uint32_t layer, uint32_t tokens);
+int q36_gpu_nx_experts(q36_gpu_tensor *const tensors[7], uint32_t layer, uint32_t tokens);
 bool q36_gpu_qwen4_experts_supported(uint32_t gate, uint32_t up, uint32_t down, uint32_t width);
 int q36_gpu_qwen4_experts(q36_gpu_tensor *const tensors[7], const void *model_map,
     uint64_t model_size, const uint64_t offsets[3], const uint64_t bytes[3],
@@ -98,6 +128,8 @@ int q36_gpu_muse_kv_store(q36_gpu_tensor *kc,q36_gpu_tensor *vc,
         uint32_t cap,uint32_t width,uint32_t kt,uint32_t vt,bool aligned);
 int q36_gpu_qwen4_delta(q36_gpu_tensor *const tensors[6], uint32_t heads, uint32_t tokens);
 int q36_gpu_qwen4_delta_verify(q36_gpu_tensor *const tensors[6], q36_gpu_tensor *candidate);
+/* The state after tokens rows goes to after, the one before them stays. state_only: without the answers. */
+int q36_gpu_nx_delta_from(q36_gpu_tensor *const tensors[6], q36_gpu_tensor *after, uint32_t tokens, bool state_only);
 int q36_gpu_qwen4_hc_up(q36_gpu_tensor *out,q36_gpu_tensor *inject,
     const q36_gpu_tensor *normalized,const q36_gpu_tensor *low,q36_gpu_tensor *packed,
     const void *map,uint64_t size,uint64_t up,uint32_t type,bool refine,uint32_t tokens);

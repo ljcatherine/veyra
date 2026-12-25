@@ -411,6 +411,7 @@ int q36_session_ctx(q36_session *s);
 /* Allocated attention K and V rows on the active backend. */
 uint64_t q36_session_kv_bytes(const q36_session *s);
 int q36_engine_routed_quant_bits(q36_engine *e);
+struct nx_experts *q36_engine_nx_experts(q36_engine *e); /* NULL if all are in memory */
 bool q36_engine_has_mtp(q36_engine *e);
 int q36_engine_mtp_draft_tokens(q36_engine *e);
 const q36_tokens *q36_session_tokens(q36_session *s);
@@ -454,5 +455,8 @@ int q36_compare_prefill_layers(q36_engine *q36_e,
                                float *other_logits,
                                char *err,
                                size_t errlen);
+
+/* Since the start: checks, drafts offered and right, and the same for copied ones. */
+void nx_draft_stats(uint64_t v[6]);
 
 #endif

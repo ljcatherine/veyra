@@ -90,7 +90,48 @@ static void q36_q4_matvec(const q36_model *m, const q36_tensor *t, const float *
     q36_q4_matvec_rows(m, t, 0, t->ndim >= 2 ? t->dim[1] : 1, x, out);
 }
 
+typedef struct {
+    const q36_model *m;
+    const uint8_t *raw;
+    uint64_t bytes;
+    float *out;
+    uint32_t stride;
+    bool ok;
+} q36_q4_ngram_unpack;
+
+static void q36_q4_ngram_unpack_tokens(void *arg, uint64_t first, uint64_t end) {
+    q36_q4_ngram_unpack *u = arg;
+    const uint64_t width = u->m->ngram.dim[0];
+    for (uint64_t i = first * 16; i < end * 16; i++)
+        if (!q36_dequantize_row_from_ptr(u->m->ngram.type, u->raw + i * u->bytes, u->out + i / 16 * u->stride + i % 16 * width, width))
+            __atomic_store_n(&u->ok, false, __ATOMIC_RELAXED);
+}
+
+/* All 16 rows of each token at once: the drive answers many reads in the time of one. */
+static bool q36_q4_ngram_tokens(const q36_model *m, const uint32_t *rows, uint32_t tokens, float *out, uint32_t stride) {
+    uint64_t bytes, width = m->ngram.dim[0];
+    if (!m->ngram_table || !width || width > 160 || !tensor_nbytes(m->ngram.type, width, &bytes) || bytes > 640) return false;
+    const uint32_t count = tokens * 16;
+    uint64_t *offsets = xmalloc(count * sizeof(*offsets));
+    uint8_t *raw = xmalloc(count * bytes);
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < count; i++) {
+        ok = rows[i] < m->ngram.dim[1];
+        offsets[i] = m->ngram.abs_offset + rows[i] * bytes;
+    }
+    ok = ok && nx_table_read(m->ngram_table, offsets, count, (uint32_t)bytes, raw);
+    if (ok) {
+        q36_q4_ngram_unpack u = {m, raw, bytes, out, stride, true};
+        q36_parallel_for_rows(tokens, 64, g_q36_q4_threads, q36_q4_ngram_unpack_tokens, &u);
+        ok = u.ok;
+    }
+    free(offsets);
+    free(raw);
+    return ok;
+}
+
 static bool q36_q4_ngram_read(const q36_model *m, const uint32_t *rows, uint32_t count, float *out) {
+    if (m->ngram_table && count == 16) return q36_q4_ngram_tokens(m, rows, 1, out, 0);
     uint64_t stride;
     uint64_t width = m->ngram.dim[0];
     if (!width || width > 160 || !tensor_nbytes(m->ngram.type, width, &stride) || stride > 640) return false;
@@ -292,7 +333,7 @@ static void q36_q4_ple(const q36_model *m, const q36_layer_weights *l,
     const bool fused = g_q36_shape.variant == Q36_VARIANT_QWEN4_35B;
     float *cw_f16 = NULL;
     const float *cw;
-    if (l->ple_conv->type == Q36_TENSOR_F16) {
+    if (l->ple_conv->type != Q36_TENSOR_F32) {
         cw_f16 = xmalloc((size_t)hc_dim * 4u * sizeof(float));
         for (uint32_t c = 0; c < hc_dim; c++) q36_q4_row(m, l->ple_conv, c, cw_f16 + (uint64_t)c * 4u);
         cw = cw_f16;

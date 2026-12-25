@@ -168,6 +168,15 @@ static bool muse_gpu_residual(muse_gpu *g,const q36_model *m,const q36_tensor *w
            q36_gpu_quantize_q8_k_tensor(g->packed,g->tmp,MUSE_D,n);
 }
 
+/* Most types multiply the packed activations; Q8_0 and Q2_0 take x itself. */
+static bool muse_gpu_matmul(muse_gpu *g,const q36_model *m,const q36_tensor *w,
+                            q36_gpu_tensor *x,q36_gpu_tensor *out,unsigned n) {
+    if (w->type==Q36_TENSOR_Q2_0) return df_mm(m,w,out,x,n);
+    if (w->type==Q36_TENSOR_Q8_0)
+        return q36_gpu_tensor_matmul_scaled(m,w,x,out,w->dim[0],w->dim[1],n,1);
+    return q36_gpu_tensor_matmul_q8_scaled(m,w,g->packed,out,w->dim[0],w->dim[1],n,1);
+}
+
 /* Both branches contribute their post-normalized output to the residual. */
 static bool muse_gpu_branch(q36_session *s,unsigned i,unsigned n,bool ffn) {
     muse_gpu *g=s->runtime;
@@ -203,7 +212,7 @@ static bool muse_gpu_forward_input(q36_session *s,const int *ids,const float *im
     s->logits_host_valid=s->gpu_top2_valid=false;
     if (!q36_gpu_rms_norm_plain_rows_tensor(g->x,g->x,MUSE_D,n,MUSE_EPS)) return false;
 #define NORM(dst,x,w,d,rows,eps) q36_gpu_rms_norm_weight_rows_tensor(dst,x,m->map,m->size,(w)->abs_offset,d,rows,eps)
-#define MM(w,dst,rows) q36_gpu_tensor_matmul_q8_scaled(m,w,g->packed,dst,(w)->dim[0],(w)->dim[1],rows,1)
+#define MM(w,x,dst,rows) muse_gpu_matmul(g,m,w,x,dst,rows)
     if (!NORM(g->norm,g->x,e->weights.layer[0].attn_norm,MUSE_D,n,MUSE_EPS) ||
         !q36_gpu_quantize_q8_k_tensor(g->packed,g->norm,MUSE_D,n)) return false;
     for (int i=0;i<MUSE_LAYERS;i++) {
@@ -217,23 +226,24 @@ static bool muse_gpu_forward_input(q36_session *s,const int *ids,const float *im
              !q36_dump_activation_gpu(s,Q36_DUMP_ATTN_NORM,i,i ? g->tmp : g->norm))) return false;
         if (g->draft && i%12==2 && !q36_gpu_dflash_op(g->draft->taps,g->x,NULL,NULL,
                 (uint32_t[8]){0,0,0,i/12},MUSE_D/64,1,n)) return false;
-        if (!MM(l->attn_q,g->q,n) || !MM(l->attn_k,g->key,n) ||
-            !MM(l->attn_v,g->value,n) || !MM(l->attn_gate,g->gate,n) ||
+        q36_gpu_tensor *in=i ? g->tmp : g->norm;
+        if (!MM(l->attn_q,in,g->q,n) || !MM(l->attn_k,in,g->key,n) ||
+            !MM(l->attn_v,in,g->value,n) || !MM(l->attn_gate,in,g->gate,n) ||
             !NORM(g->q,g->q,l->attn_q_norm,MUSE_HD,n*MUSE_H,MUSE_EPS) ||
             !NORM(g->key,g->key,l->attn_k_norm,MUSE_HD,n*MUSE_KH,MUSE_EPS) ||
             !muse_gpu_attention(g,e,i,pos,n) ||
             !q36_gpu_quantize_q8_k_tensor(g->packed,g->up,MUSE_Q,n) ||
-            !MM(l->attn_output,g->tmp,n) ||
+            !MM(l->attn_output,g->up,g->tmp,n) ||
             !NORM(g->norm,g->tmp,l->post_attention_norm,MUSE_D,n,MUSE_POST_EPS) ||
             !muse_gpu_branch(s,i,n,false) ||
             !muse_gpu_residual(g,m,l->ffn_norm,n) ||
             !q36_dump_activation_gpu(s,Q36_DUMP_RESIDUAL_ATTN,i,g->x) ||
             !q36_dump_activation_gpu(s,Q36_DUMP_FFN_NORM,i,g->tmp) ||
-            !MM(l->ffn_gate_shexp,g->gate,n) || !MM(l->ffn_up_shexp,g->up,n)) return false;
+            !MM(l->ffn_gate_shexp,g->tmp,g->gate,n) || !MM(l->ffn_up_shexp,g->tmp,g->up,n)) return false;
         if (!q36_gpu_swiglu_q8_k_tensor(g->mid,g->packed,g->gate,g->up,MUSE_F,n,0,1) &&
             (!q36_gpu_swiglu_tensor(g->mid,g->gate,g->up,n*MUSE_F,0,1) ||
              !q36_gpu_quantize_q8_k_tensor(g->packed,g->mid,MUSE_F,n))) return false;
-        if (!MM(l->ffn_down_shexp,g->tmp,n) ||
+        if (!MM(l->ffn_down_shexp,g->mid,g->tmp,n) ||
             !NORM(g->norm,g->tmp,l->post_ffn_norm,MUSE_D,n,MUSE_POST_EPS) ||
             !muse_gpu_branch(s,i,n,true)) return false;
     }
@@ -255,7 +265,7 @@ static bool muse_gpu_forward_input(q36_session *s,const int *ids,const float *im
         uint32_t p[8]={3,0,0,0,0,0,0,n*MUSE_VOCAB};
         return NORM(g->norm,g->x,e->weights.output_norm,MUSE_D,n,MUSE_EPS) &&
                q36_gpu_quantize_q8_k_tensor(g->packed,g->norm,MUSE_D,n) &&
-               MM(e->weights.output,g->logits,n) &&
+               MM(e->weights.output,g->norm,g->logits,n) &&
                q36_gpu_muse_op(g->logits,NULL,NULL,NULL,NULL,p,(n*MUSE_VOCAB+127)/128,1,1);
     }
     q36_gpu_tensor *last=q36_gpu_tensor_view(g->x,(n-1)*MUSE_D*4,MUSE_D*4);
@@ -263,7 +273,7 @@ static bool muse_gpu_forward_input(q36_session *s,const int *ids,const float *im
     q36_gpu_tensor_free(last);
     uint32_t p[8]={3,0,0,0,0,0,0,MUSE_VOCAB};
     if (!ok || !q36_gpu_quantize_q8_k_tensor(g->packed,g->norm,MUSE_D,1) ||
-        !MM(e->weights.output,g->logits,1) ||
+        !MM(e->weights.output,g->norm,g->logits,1) ||
         !q36_gpu_muse_op(g->logits,NULL,NULL,NULL,NULL,p,(MUSE_VOCAB+127)/128,1,1) ||
         !q36_gpu_tensor_read(g->logits,0,s->logits,MUSE_VOCAB*4)) return false;
 #undef NORM

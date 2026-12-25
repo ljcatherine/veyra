@@ -31,7 +31,9 @@ static void muse_config(const q36_model *m) {
     for (unsigned i=0;i<MUSE_LAYERS;i++)
         if (m->map[a.data_pos+i] != muse_sliding(i)) q36_die("unsupported Muse attention pattern");
     config_expect_string("tokenizer.ggml.model",required_string(m,"tokenizer.ggml.model"),"gpt2");
-    config_expect_string("tokenizer.ggml.pre",required_string(m,"tokenizer.ggml.pre"),"inkling2");
+    /* Converters have used two names for the same GPT-4o splitting rule. */
+    if (!q36_streq(required_string(m,"tokenizer.ggml.pre"),"llama4"))
+        config_expect_string("tokenizer.ggml.pre",required_string(m,"tokenizer.ggml.pre"),"inkling2");
 }
 
 static q36_tensor *muse_tensor(q36_model *m,int il,const char *name,unsigned x,unsigned y) {
@@ -44,6 +46,12 @@ static q36_tensor *muse_tensor(q36_model *m,int il,const char *name,unsigned x,u
     bool matrix=t->type==Q36_TENSOR_Q4_K || t->type==Q36_TENSOR_Q5_K ||
                 t->type==Q36_TENSOR_IQ3_S || t->type==Q36_TENSOR_IQ2_S ||
                 t->type==Q36_TENSOR_IQ3_XXS;
+    /* The GSQ-RCO files choose a type for every tensor, keep keys and values
+     * at Q8_0 and the embeddings, which are only looked up, at BF16. */
+    matrix=matrix || t->type==Q36_TENSOR_IQ1_S || t->type==Q36_TENSOR_IQ1_M ||
+           t->type==Q36_TENSOR_IQ2_XXS || t->type==Q36_TENSOR_IQ2_XS || t->type==Q36_TENSOR_Q2_0 ||
+           t->type==Q36_TENSOR_Q2_K || t->type==Q36_TENSOR_Q3_K || t->type==Q36_TENSOR_IQ4_XS ||
+           t->type==Q36_TENSOR_Q8_0 || (il<0 && t->type==Q36_TENSOR_BF16 && !strcmp(name,"token_embd"));
     if (t->dim[0]!=x || (y ? t->ndim!=2 || t->dim[1]!=y || !matrix :
                               t->ndim!=1 || t->type!=Q36_TENSOR_F32)) {
         fprintf(stderr,"q36: invalid Muse tensor %s\n",key);

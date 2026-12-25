@@ -1,0 +1,67 @@
+#version 460
+// A Q8_0 matrix with few and long rows times 1 to 8 inputs: a wave for each row,
+// four of the row's 256 blocks for each lane, and every read at the start. The
+// products inside a block are whole numbers and exact. Then each lane adds its
+// blocks in order, and the lanes are added in pairs. This order is not the one of
+// q8_matmul.comp, so the last bits differ, but not between 1 and 8 inputs.
+// SPDX-License-Identifier: GPL-3.0-or-later
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_spirv_intrinsics : require
+spirv_instruction(extensions=["SPV_KHR_fma"],capabilities=[6030],id=4427)
+float exact_fma(float a,float b,float c);
+layout(local_size_x=64) in; // made for waves of 64, smaller ones share memory
+layout(constant_id=0) const uint N=1;
+layout(binding=0) readonly buffer Weight { uint w[]; };
+layout(binding=1) readonly buffer Input { uint x[]; };
+layout(binding=2) writeonly buffer Output { float y[]; };
+// stride: from one output to the next, input_stride: the same for the inputs, in words
+layout(push_constant) uniform Push { uint width, rows, row_bytes, stride, input_stride; } p;
+
+shared float upper[N][32];
+
+i16vec2 even(uint v) { return (i16vec2(unpackUint2x16(v))<<int16_t(8))>>int16_t(8); }
+i16vec2 odd(uint v) { return i16vec2(unpackUint2x16(v))>>int16_t(8); }
+
+void main() {
+    const uint lane=gl_LocalInvocationID.x, row=gl_WorkGroupID.x;
+    // A block is a 16-bit scale and 32 bytes. Every second one starts inside a word.
+    const uint shift=16*(1-lane%2);
+    uint weight[4][9];
+    [[unroll]] for (uint k=0;k<4;k++) {
+        const uint at=(row*p.row_bytes+(64*k+lane)*34)/4;
+        const uvec4 a=uvec4(w[at],w[at+1],w[at+2],w[at+3]), b=uvec4(w[at+4],w[at+5],w[at+6],w[at+7]);
+        weight[k]=uint[9](a.x,a.y,a.z,a.w,b.x,b.y,b.z,b.w,w[at+8]);
+    }
+    float sum[N];
+    [[unroll]] for (uint t=0;t<N;t++) sum[t]=0;
+    [[unroll]] for (uint k=0;k<4;k++) {
+        const float d=unpackHalf2x16(weight[k][0]>>(16*(lane%2))).x;
+        [[unroll]] for (uint t=0;t<N;t++) {
+            const uint at=t*p.input_stride+(64*k+lane)*9;
+            const uvec4 a=uvec4(x[at+1],x[at+2],x[at+3],x[at+4]), b=uvec4(x[at+5],x[at+6],x[at+7],x[at+8]);
+            int acc=0;
+            [[unroll]] for (uint j=0;j<8;j++) {
+                // Odd blocks have their bytes at the start of a word.
+                const uint v=lane%2==0 ? (weight[k][j]>>16)|(weight[k][j+1]<<16) : weight[k][j+1];
+                const uint u=j<4 ? a[j] : b[j-4];
+                const i16vec2 s=even(v)*even(u)+odd(v)*odd(u);
+                acc+=int(s.x)+int(s.y);
+            }
+            sum[t]=exact_fma(d*unpackHalf2x16(x[at]).x,float(acc),sum[t]);
+        }
+    }
+    [[unroll]] for (uint t=0;t<N;t++) {
+        precise float v=sum[t];
+        if (gl_SubgroupSize>=64) v+=subgroupShuffleXor(v,32);
+        else {
+            if (lane>=32) upper[t][lane-32]=v;
+            barrier();
+            if (lane<32) v+=upper[t][lane];
+        }
+        [[unroll]] for (uint j=16;j>0;j/=2) v+=subgroupShuffleXor(v,j);
+        if (lane==0) y[t*p.stride+row]=v;
+    }
+}

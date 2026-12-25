@@ -738,7 +738,8 @@ void main() {
             float w[4];
             for (uint tap=0;tap<4;tap++) {
                 uint j=4*i+tap;
-                w[tap]=p.mode!=0 ? unpackHalf2x16(floatBitsToUint(E(j/2)))[j%2] : E(j);
+                w[tap]=p.mode==2 ? uintBitsToFloat((floatBitsToUint(E(j/2))>>(16*(j%2)))<<16) :
+                       p.mode!=0 ? unpackHalf2x16(floatBitsToUint(E(j/2)))[j%2] : E(j);
             }
             for (uint t=0;t<nt;t++) {
                 precise float fused=0;
@@ -782,6 +783,12 @@ void main() {
         if (p.mode==65537u) {
             // Publish the last three input rows after all readers finish.
             [[unroll]] for (uint t=0;t<3;t++) D(t*p.n+i)=B((p.rows-3+t)*16384u+i);
+            return;
+        }
+        if (p.mode==65538u) {
+            // The history after the first p.rows of a block, from the one before it (E).
+            if (i<p.n) for (uint t=0;t<3;t++)
+                D(t*p.n+i)=t+p.rows>=3 ? B((t+p.rows-3)*16384u+i) : E((t+p.rows)*p.n+i);
             return;
         }
         if (i < p.n) {

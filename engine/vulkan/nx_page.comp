@@ -1,0 +1,45 @@
+#version 460
+// Asks the CPU for the experts a layer has chosen, and waits for the answer.
+// Every word carries the question's number in its upper half, so a word that
+// has not arrived yet cannot be taken for one that has. MODE 0 writes each
+// chosen expert, MODE 1 waits for the slots and puts them in place of the ids;
+// for large batches MODE 2 writes how often each expert was chosen, and MODE 3
+// waits for a map from experts to slots.
+// SPDX-License-Identifier: GPL-3.0-or-later
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint MODE=0;
+layout(binding=0) buffer Ids { uint ids[]; };
+layout(binding=1) coherent volatile buffer Mail { uint mail[]; };
+layout(push_constant) uniform Push { uint at, number, tokens, limit; } p;
+shared uint counts[256];
+const uint DEAD=128*528; // set for good once an answer has not come
+
+// A GPU that waited for ever would take the console with it.
+uint answer(uint i) {
+    if (mail[DEAD]!=0) return 0;
+    uint v=0;
+    for (uint n=0;n<p.limit;n++) {
+        v=mail[p.at+256+i];
+        if ((v>>16)==p.number) return v&65535u;
+    }
+    mail[p.at+512]=p.number|0x10000u;
+    mail[DEAD]=1;
+    return 0;
+}
+
+void main() {
+    uint lane=gl_LocalInvocationID.x;
+    if (MODE==0) {
+        for (uint i=lane;i<8*p.tokens;i+=64) mail[p.at+i]=(ids[(i/8)*16384+i%8]&65535u)|(p.number<<16);
+    } else if (MODE==1) {
+        for (uint i=lane;i<8*p.tokens;i+=64) ids[(i/8)*16384+i%8]=answer(i);
+    } else if (MODE==2) {
+        for (uint i=lane;i<256;i+=64) counts[i]=0;
+        barrier();
+        for (uint i=lane;i<8*p.tokens;i+=64) atomicAdd(counts[ids[(i/8)*16384+i%8]&255u],1);
+        barrier();
+        for (uint i=lane;i<256;i+=64) mail[p.at+i]=min(counts[i],65535u)|(p.number<<16);
+    } else {
+        for (uint i=lane;i<256;i+=64) ids[i]=answer(i);
+    }
+}
