@@ -6,7 +6,8 @@
  * returns from main is a crash to the console, so it leaves through LoadExec.
  *
  * Jobs here measure the console: caps, gpu, sync, cpu, event, spin,
- * io <file>, reads <file> <run>..., index <folder> <KiB>, copy <from> <to> <MiB> <KiB> <how>, df <path>.
+ * io <file>, reads <file> <run>..., index <folder> <KiB>,
+ * batch <folder> <threads>, copy <from> <to> <MiB> <KiB> <how>, df <path>.
  * The engine adds its own through nx_engine_job(); the title starts afresh after
  * each of those, so none inherits memory or a lost device from the one before.
  * Jobs named llama-* belong to /app0/llama.bin, the same lab with llama.cpp in
@@ -1049,6 +1050,91 @@ static int job_index(int argc, char **argv) {
     return 0;
 }
 
+/* How long a batch of reads takes that all start together, as the experts of a
+ * layer or the rows of a token do: COUNT reads of KIB each from anywhere in the
+ * pieces of a folder, by a pool of threads that sleep in between. */
+static struct {
+    pthread_mutex_t mu;
+    pthread_cond_t wake;
+    int fd[64], files, next, count, left, error;
+    size_t bytes;
+    off_t at[256];
+    int file[256];
+    bool stop;
+} batch = {.mu = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER};
+
+static void *batch_main(void *arg) {
+    void *to = NULL;
+    (void)arg;
+    if (posix_memalign(&to, 1 << 16, 1 << 20)) return NULL;
+    pthread_mutex_lock(&batch.mu);
+    while (!batch.stop) {
+        if (batch.next >= batch.count) { pthread_cond_wait(&batch.wake, &batch.mu); continue; }
+        const int i = batch.next++;
+        pthread_mutex_unlock(&batch.mu);
+        if (pread(batch.fd[batch.file[i]], to, batch.bytes, batch.at[i]) != (ssize_t)batch.bytes) batch.error = errno ? errno : -1;
+        __atomic_fetch_sub(&batch.left, 1, __ATOMIC_RELEASE);
+        pthread_mutex_lock(&batch.mu);
+    }
+    pthread_mutex_unlock(&batch.mu);
+    free(to);
+    return NULL;
+}
+
+static int job_batch(int argc, char **argv) {
+    enum { TRIALS = 40 };
+    const int threads = argc > 2 ? atoi(argv[2]) : 32;
+    pthread_t id[96];
+    char name[1024];
+    int started = 0;
+    for (batch.files = 0; batch.files < 64; batch.files++) {
+        struct stat st;
+        snprintf(name, sizeof name, "%s/part-%03d", argv[1], batch.files);
+        if ((batch.fd[batch.files] = open(name, O_RDONLY | O_DIRECT)) < 0) break;
+        if (fstat(batch.fd[batch.files], &st) || st.st_size < (off_t)512 << 20) { close(batch.fd[batch.files]); break; }
+    }
+    if (!batch.files) return -1;
+    while (started < threads && started < 96 && !pthread_create(&id[started], NULL, batch_main, NULL)) started++;
+    printf("%d pieces, %d threads; ms for a whole batch: p50 / p90\n%8s", batch.files, started, "KiB");
+    static const int counts[] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 64};
+    static const int kib[] = {4, 16, 64, 128, 256, 512, 1024};
+    enum { COUNTS = sizeof counts / sizeof *counts };
+    uint64_t seed = 88172645463325252ull ^ (uint64_t)(now() * 1e6);
+    for (int c = 0; c < COUNTS; c++) printf("  %11d", counts[c]);
+    for (unsigned k = 0; k < sizeof kib / sizeof *kib; k++) {
+        printf("\n%8d", kib[k]);
+        for (int c = 0; c < COUNTS; c++) {
+            double ms[TRIALS];
+            for (int t = 0; t < TRIALS; t++) {
+                pthread_mutex_lock(&batch.mu);
+                for (int i = 0; i < counts[c]; i++) {
+                    seed ^= seed << 13, seed ^= seed >> 7, seed ^= seed << 17;
+                    batch.file[i] = (int)(seed % (unsigned)batch.files);
+                    batch.at[i] = (off_t)((seed >> 20) % (508u << 4)) << 16;
+                }
+                batch.bytes = (size_t)kib[k] << 10;
+                const double begin = now();
+                batch.left = batch.count = counts[c], batch.next = 0;
+                pthread_cond_broadcast(&batch.wake);
+                pthread_mutex_unlock(&batch.mu);
+                while (__atomic_load_n(&batch.left, __ATOMIC_ACQUIRE) > 0) _mm_pause();
+                ms[t] = (now() - begin) * 1e3;
+            }
+            qsort(ms, TRIALS, sizeof *ms, by_double);
+            printf("  %5.2f/%5.2f", ms[TRIALS / 2], ms[TRIALS * 9 / 10]);
+        }
+    }
+    printf("\n%s\n", batch.error ? "ERROR in some reads" : "all reads complete");
+    pthread_mutex_lock(&batch.mu);
+    batch.stop = true;
+    pthread_cond_broadcast(&batch.wake);
+    pthread_mutex_unlock(&batch.mu);
+    for (int i = 0; i < started; i++) pthread_join(id[i], NULL);
+    for (int i = 0; i < batch.files; i++) close(batch.fd[i]);
+    batch.stop = false;
+    return batch.error ? -1 : 0;
+}
+
 static int job_copy(int argc, char **argv) {
     if (argc < 6) { printf("FAIL copy FROM TO MIB CHUNK_KIB plain|size|reserve|sync\n"); return -1; }
     const off_t bytes = (off_t)atoi(argv[3]) << 20;
@@ -1166,6 +1252,7 @@ static int job(int argc, char **argv) {
     if (!strcmp(argv[0], "spin")) return job_spin();
     if (!strcmp(argv[0], "stale")) return job_stale();
     if (!strcmp(argv[0], "index") && argc > 1) return job_index(argc, argv);
+    if (!strcmp(argv[0], "batch") && argc > 1) return job_batch(argc, argv);
     return engine_job(argc, argv);
 }
 
