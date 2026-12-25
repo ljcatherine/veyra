@@ -651,8 +651,10 @@ static bool serve(struct nx_pager *p, const struct question *q, volatile uint32_
     for (uint32_t i = 0; i < n; i++) letter[NX_LETTER_ANSWER + i] = tag | (ok ? slots[i] : 0);
     __builtin_ia32_sfence();
     doing(p, "reading ahead");
-    /* A prompt's last layer runs for its last token alone, so nothing is read ahead for it. */
-    return ok && nx_experts_after(p->x, q->layer, list ? p->layers : p->layers - 1, q->tokens);
+    /* A prompt's last layer runs for its last token alone, so nothing is read
+     * ahead for it, nor for a draft layer behind it. */
+    const uint32_t layers = p->x->alone < p->layers ? p->x->alone : p->layers;
+    return ok && nx_experts_after(p->x, q->layer, list ? layers : layers - 1, q->tokens);
 }
 
 static void *pager_main(void *arg) {
