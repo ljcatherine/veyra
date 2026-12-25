@@ -33,7 +33,17 @@ if [[ ! -e $stamp ]]; then
     touch "$stamp"
 fi
 env=$MAMBA_ROOT_PREFIX/envs/ps5
-export PATH=$env/bin:/usr/bin:/bin
+# conda's pkg-config is a script that adds its own environment to every search,
+# so cross builds found the host's SPIRV-Tools. The PS5 SDK's wrapper sets a
+# sysroot and means only that: such calls go to the program itself.
+mkdir -p "$NEXUS_WORK/shim"
+cat > "$NEXUS_WORK/shim/pkg-config" <<EOF
+#!/bin/sh
+[ -n "\$PKG_CONFIG_SYSROOT_DIR" ] && exec "$env/bin/pkg-config.bin" "\$@"
+exec "$env/bin/pkg-config" "\$@"
+EOF
+chmod +x "$NEXUS_WORK/shim/pkg-config"
+export PATH=$NEXUS_WORK/shim:$env/bin:/usr/bin:/bin
 export PKG_CONFIG_PATH=$env/lib/pkgconfig:$env/share/pkgconfig LD_LIBRARY_PATH=$env/lib
 # build.sh sets git options with --global; keep them out of the user's own file.
 export GIT_CONFIG_GLOBAL=$NEXUS_WORK/gitconfig

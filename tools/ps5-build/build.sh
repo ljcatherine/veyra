@@ -55,9 +55,13 @@ fi
 
 VK="$W/src/PS5_Vulkan"
 if stage vulkan; then
+    mkdir -p "$W/src"
     pin https://github.com/mihawk-99/PS5_Vulkan "$VK" 7f492b4c6f67a4e8c8c67a4272cfeef22abea9cc
-    (cd "$VK" && make init && make deps && tools/adapt-opengl-sdk.sh "$W/ps5-opengl-0.3.0" &&
-        tools/setup-native-dependencies.sh && tools/build-radv.sh release && make app)
+    # Its scripts export these two from beside it, at the commits they pin.
+    pin https://github.com/mihawk-99/PS5_PayloadSDK "$W/src/PS5_PayloadSDK" b83202be73e930050e00de0f1b4d9ec46c0391bf
+    pin https://github.com/mihawk-99/PS5_Mesa "$W/src/PS5_Mesa" 1ba9874f478657ccf6da72ce55f0260164cc0bd0
+    (cd "$VK" && make deps && bash tools/adapt-opengl-sdk.sh "$W/ps5-opengl-0.3.0" &&
+        bash tools/setup-native-dependencies.sh && bash tools/build-radv.sh release && make app)
     done_ vulkan
 fi
 
