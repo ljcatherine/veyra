@@ -52,6 +52,10 @@ struct nx_experts *nx_experts_open(const char *folder, uint64_t model_bytes);
 void nx_experts_close(struct nx_experts *);
 const struct nx_expert_header *nx_experts_header(const struct nx_experts *);
 
+/* A layer that only ever runs for one token at a time, as a draft layer does,
+ * gets so many slots and needs no spare room. Call it before the next two. */
+void nx_experts_alone(struct nx_experts *, uint32_t layer, uint32_t slots);
+
 /* Shares budget bytes out among the first layers layers, so that the uses
  * expected to miss are fewest, and at most spare bytes of one layer miss.
  * Returns the bytes the slots take: more than budget if that is too small. */

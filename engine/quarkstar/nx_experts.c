@@ -57,6 +57,7 @@ struct nx_experts {
     uint64_t size, spare_bytes;
     struct pool pool[NX_EXPERT_LAYERS];
     struct spare spare[2];
+    uint32_t alone, alone_slots; /* nx_experts_alone(), or NX_EXPERT_LAYERS */
     int settle; /* a layer whose spare experts may take slots once the GPU is done with it */
     pthread_t thread[THREADS_MAX];
     void *stacks;
@@ -209,6 +210,7 @@ struct nx_experts *nx_experts_open(const char *folder, uint64_t model_bytes) {
     char name[1024];
     if (!x) return NULL;
     x->settle = -1;
+    x->alone = NX_EXPERT_LAYERS;
     x->spare[0].layer = x->spare[1].layer = -1;
     for (int i = 0; i < ROWS; i++) x->row_token[i] = -1;
     pthread_mutex_init(&x->mu, NULL);
@@ -283,6 +285,11 @@ static int by_worth(const void *a, const void *b) {
     return x->worth != y->worth ? (x->worth < y->worth) - (x->worth > y->worth) : (x->layer > y->layer) - (x->layer < y->layer);
 }
 
+void nx_experts_alone(struct nx_experts *x, uint32_t layer, uint32_t slots) {
+    x->alone = layer;
+    x->alone_slots = slots < 8 ? 8 : slots < NX_EXPERTS ? slots : NX_EXPERTS;
+}
+
 uint64_t nx_experts_plan(struct nx_experts *x, uint32_t layers, uint64_t budget, uint64_t spare) {
     static struct offer offers[NX_EXPERT_LAYERS * NX_EXPERTS];
     uint32_t n = 0;
@@ -291,6 +298,11 @@ uint64_t nx_experts_plan(struct nx_experts *x, uint32_t layers, uint64_t budget,
     memset(x->pool, 0, sizeof x->pool);
     for (uint32_t l = 0; l < layers; l++) {
         const struct nx_expert_layer *e = &x->head->layer[l];
+        if (l == x->alone) {
+            x->pool[l].slots = x->alone_slots;
+            used += (uint64_t)x->alone_slots * e->record;
+            continue;
+        }
         const uint64_t through = spare / e->record;
         uint32_t least = through >= NX_EXPERTS ? 0 : NX_EXPERTS - (uint32_t)through;
         if (least < 128) least = 128; /* a few tokens choose at most 120 */
@@ -317,12 +329,12 @@ uint64_t nx_experts_fit(struct nx_experts *x, uint32_t layers, uint64_t budget) 
     uint64_t best = 0, most = 0;
     double fewest = 0;
     if (layers > x->head->layers) layers = x->head->layers;
-    for (uint32_t l = 0; l < layers; l++) if (x->head->layer[l].record > most) most = x->head->layer[l].record;
+    for (uint32_t l = 0; l < layers; l++) if (l != x->alone && x->head->layer[l].record > most) most = x->head->layer[l].record;
     for (uint64_t spare = 8 * most; spare <= 128 * most && 2 * spare < budget; spare += 4 * most) {
         double missing = 0;
         if (nx_experts_plan(x, layers, budget - 2 * spare, spare) > budget - 2 * spare) continue;
         for (uint32_t l = 0; l < layers; l++)
-            for (uint32_t i = x->pool[l].slots; i < NX_EXPERTS; i++) missing += x->head->layer[l].use[x->head->layer[l].order[i]];
+            for (uint32_t i = l == x->alone ? NX_EXPERTS : x->pool[l].slots; i < NX_EXPERTS; i++) missing += x->head->layer[l].use[x->head->layer[l].order[i]];
         if (!best || missing < fewest) best = spare, fewest = missing;
     }
     if (best) nx_experts_plan(x, layers, budget - 2 * best, best);
