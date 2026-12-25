@@ -33,7 +33,12 @@ size_t sceKernelGetDirectMemorySize(void);
 int sceKernelAvailableDirectMemorySize(int64_t start, int64_t end, size_t alignment, int64_t *address, size_t *size);
 int sceKernelDebugOutText(int channel, const char *text);
 
-int nx_engine_job(int argc, char **argv) __attribute__((weak));
+/* The engine replaces this one. */
+__attribute__((weak)) int nx_engine_job(int argc, char **argv) {
+    (void)argc;
+    printf("unknown job %s\n", argv[0]);
+    return -1;
+}
 
 #define DIR_LAB "/data/nexus-engine"
 
@@ -463,9 +468,7 @@ static int job(int argc, char **argv) {
     if (!strcmp(argv[0], "sync")) return job_sync();
     if (!strcmp(argv[0], "cpu")) return job_cpu();
     if (!strcmp(argv[0], "io") && argc > 1) return job_io(argv[1]);
-    if (nx_engine_job) return nx_engine_job(argc, argv);
-    printf("unknown job %s\n", argv[0]);
-    return -1;
+    return nx_engine_job(argc, argv);
 }
 
 int main(void) {
