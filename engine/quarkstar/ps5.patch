@@ -46,7 +46,7 @@ index edc6fe6..74622f3 100644
  	$(GLSLC) -O --target-env=vulkan1.1 -DINK_DOT=1 -DINK_FMA=1 -DQ36_QWEN4_K_PAIR=1 -o $@ $<
  
 diff --git a/q36.c b/q36.c
-index c5bee3b..89664fe 100644
+index c5bee3b..01d2d2a 100644
 --- a/q36.c
 +++ b/q36.c
 @@ -37,6 +37,8 @@
@@ -208,7 +208,18 @@ index c5bee3b..89664fe 100644
      return e->ssd_streaming && il >= 0 && (uint32_t)il >= e->ssd_streaming_full_layers;
  }
  
-@@ -6370,6 +6415,10 @@ static bool q36_vulkan_set_model_spans(const q36_engine *e) {
+@@ -6328,6 +6373,10 @@ static bool q36_vulkan_pack_weight(const q36_engine *e, const q36_tensor *t) {
+         q36_gpu_qwen4_q8_pack_supported(t->dim[0])) {
+         if (t->dim[0]==512 && t->dim[1]==2048 && q36_str_contains(t->name,".ffn_down_shexp.weight"))
+             return true;
++        /* q36_gpu_nx_hc() reads the packed layout, on a single console too. */
++        const char *joined=getenv("NX_HC");
++        if (joined && atoi(joined)>0 && t->dim[0]==256 && t->dim[1]==8192 && q36_str_contains(t->name,".hc_"))
++            return true;
+         /* The two-pass HC kernel for the FP16 pipeline reads GGUF blocks directly. */
+         if (pipeline_q4 && (e->cache_type_k!=Q36_KV_CACHE_F16 || e->cache_type_v!=Q36_KV_CACHE_F16) &&
+             t->dim[0]==256 && t->dim[1]==8192 && q36_str_contains(t->name,".hc_"))
+@@ -6370,6 +6419,10 @@ static bool q36_vulkan_set_model_spans(const q36_engine *e) {
      uint64_t max_bytes = 0;
      uint32_t count = 0;
      bool ok;
@@ -219,7 +230,7 @@ index c5bee3b..89664fe 100644
  
      if (!offsets || !sizes) {
          free(sizes);
-@@ -6382,14 +6431,24 @@ static bool q36_vulkan_set_model_spans(const q36_engine *e) {
+@@ -6382,14 +6435,24 @@ static bool q36_vulkan_set_model_spans(const q36_engine *e) {
          offsets[count] = t->abs_offset;
          sizes[count] = t->bytes;
  #ifndef Q36_METAL
@@ -246,7 +257,7 @@ index c5bee3b..89664fe 100644
      free(sizes);
      free(offsets);
      return ok;
-@@ -6445,11 +6504,15 @@ static bool q36_vulkan_prewarm_weights(const q36_engine *e) {
+@@ -6445,11 +6508,15 @@ static bool q36_vulkan_prewarm_weights(const q36_engine *e) {
      if (e->distributed.role == Q36_DISTRIBUTED_WORKER && getenv("Q36_RESIDENT_WEIGHT_FD"))
          input_fd = atoi(getenv("Q36_RESIDENT_WEIGHT_FD"));
  #endif
@@ -264,7 +275,7 @@ index c5bee3b..89664fe 100644
          bool cached;
          uint64_t staged_bytes=t->bytes;
  #ifndef Q36_METAL
-@@ -12161,6 +12224,19 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
+@@ -12161,6 +12228,19 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
          vocab_load(&e->vocab, &e->model);
          q36_q4_bind(&e->weights, &e->model, e->q4_mtp);
          if (e->layer_start == 0) q36_q4_open_ngrams(&e->model, opt->model_path);
@@ -284,7 +295,7 @@ index c5bee3b..89664fe 100644
          e->routed_quant_bits = q36_quant_bits_from_type(e->weights.layer[0].ffn_gate_exps->type);
          e->expert_weights_scale = 1.0f;
          g_q36_q4_threads = e->n_threads;
-@@ -12172,6 +12248,22 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
+@@ -12172,6 +12252,22 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
              q36_engine_close(e);
              return 1;
          }
@@ -307,7 +318,7 @@ index c5bee3b..89664fe 100644
  #endif
          if (q36_dist_enabled(&e->distributed)) {
              q36_dist_model_info info;
-@@ -12320,8 +12412,10 @@ void q36_engine_close(q36_engine *e) {
+@@ -12320,8 +12416,10 @@ void q36_engine_close(q36_engine *e) {
  #ifndef Q36_NO_GPU
      q36_gpu_tensor_free(e->activation_dump_gpu);
      q36_gpu_tensor_free(e->session_batch_logits);
@@ -318,7 +329,7 @@ index c5bee3b..89664fe 100644
      free(e->dspark);
      free(e->dflash);
      free(e->ink);
-@@ -13895,8 +13989,9 @@ static int q36_q4_mtp_step(q36_session *s, int first, int budget, int eos, int e
+@@ -13895,8 +13993,9 @@ static int q36_q4_mtp_step(q36_session *s, int first, int budget, int eos, int e
  
      /* A matching passage supplies the entire draft. On fresh text the
       * embedded predictor proposes just one token for the pair verifier. */
@@ -330,7 +341,7 @@ index c5bee3b..89664fe 100644
          int cap=s->dist ? q36_dist_session_verify_cap(s->dist) : (int)g->batch_cap;
          if (count>cap) count=cap;
          if (count>2) copied=q36_mtp_lookup(s->checkpoint.v,pos,first,tokens,count);
-@@ -14632,6 +14727,8 @@ int q36_session_ctx(q36_session *s) {
+@@ -14632,6 +14731,8 @@ int q36_session_ctx(q36_session *s) {
      return s ? s->ctx_size : 0;
  }
  
