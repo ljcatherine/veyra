@@ -759,7 +759,7 @@ index 8159928..4960388 100644
      }
      char resolved[PATH_MAX];
 diff --git a/q36_vulkan.c b/q36_vulkan.c
-index 11d5529..670c5ee 100644
+index 11d5529..9c4be66 100644
 --- a/q36_vulkan.c
 +++ b/q36_vulkan.c
 @@ -18,6 +18,7 @@
@@ -770,7 +770,53 @@ index 11d5529..670c5ee 100644
  
  enum {
      Q36_VK_QK8_0 = 32,
-@@ -1136,6 +1137,7 @@ static void q36_vk_hazard_barrier(VkCommandBuffer cmd) {
+@@ -622,7 +623,7 @@ static uint64_t q36_vk_prof_submit_ns;
+ static uint64_t q36_vk_prof_record_ns;
+ 
+ enum {
+-    Q36_VK_PROF_QUERY_CAP = 2048,
++    Q36_VK_PROF_QUERY_CAP = 16384,
+     Q36_VK_PROF_KERNEL_CAP = 64,
+     Q36_VK_PROF_OP_CAP = 128,
+     Q36_VK_PROF_SHAPE_CAP = 64,
+@@ -911,7 +912,9 @@ static void q36_vk_prof_kernel_add(const char *path, uint64_t groups, uint64_t g
+ static void q36_vk_prof_kernel_collect_unlocked(void) {
+     if (!q36_vk.prof_kernel || !q36_vk.query_pool || q36_vk_prof_query_count == 0) return;
+ 
+-    uint64_t ticks[Q36_VK_PROF_QUERY_CAP];
++    /* The work is done, so a time that is not there never comes: a waiting
++     * read would hang. Each is a value and whether it is valid. */
++    static uint64_t ticks[Q36_VK_PROF_QUERY_CAP][2], lost;
+     VkResult rc = vkGetQueryPoolResults(q36_vk.device,
+                                         q36_vk.query_pool,
+                                         0,
+@@ -919,8 +922,8 @@ static void q36_vk_prof_kernel_collect_unlocked(void) {
+                                         sizeof(ticks[0]) * q36_vk_prof_query_count,
+                                         ticks,
+                                         sizeof(ticks[0]),
+-                                        VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+-    if (rc != VK_SUCCESS) {
++                                        VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
++    if (rc != VK_SUCCESS && rc != VK_NOT_READY) {
+         q36_vk_prof_query_count = 0;
+         return;
+     }
+@@ -930,8 +933,12 @@ static void q36_vk_prof_kernel_collect_unlocked(void) {
+         mask = (1ull << q36_vk.timestamp_valid_bits) - 1ull;
+     }
+     for (uint32_t q = 0; q + 1 < q36_vk_prof_query_count; q += 2) {
+-        uint64_t a = ticks[q] & mask;
+-        uint64_t b = ticks[q + 1u] & mask;
++        if (!ticks[q][1] || !ticks[q + 1u][1]) {
++            if (lost++ < 20) fprintf(stderr, "nexus: no time for %s, %u of %u\n", q36_vk_prof_query_op[q / 2u], q / 2u, q36_vk_prof_query_count / 2u);
++            continue;
++        }
++        uint64_t a = ticks[q][0] & mask;
++        uint64_t b = ticks[q + 1u][0] & mask;
+         uint64_t dt = (b >= a) ? (b - a) : ((mask - a) + b + 1u);
+         uint64_t ns = (uint64_t)((double)dt * (double)q36_vk.props.limits.timestampPeriod);
+         q36_vk_prof_kernel_add(q36_vk_prof_query_path[q / 2u], q36_vk_prof_query_groups[q / 2u], ns);
+@@ -1136,6 +1143,7 @@ static void q36_vk_hazard_barrier(VkCommandBuffer cmd) {
                           VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
      };
      vkCmdPipelineBarrier(cmd,stages,stages,0,1,&barrier,0,NULL,0,NULL);
@@ -778,7 +824,7 @@ index 11d5529..670c5ee 100644
      q36_vk_hazard_reset();
  }
  
-@@ -1253,6 +1255,12 @@ static bool q36_vk_use_mmq_fast(void) {
+@@ -1253,6 +1261,12 @@ static bool q36_vk_use_mmq_fast(void) {
      return env && env[0] && env[0] != '0';
  }
  
@@ -791,7 +837,7 @@ index 11d5529..670c5ee 100644
  static bool q36_vk_env_default_on(const char *name) {
      const char *env = getenv(name);
      return !env || !env[0] || env[0] != '0';
-@@ -2059,6 +2067,15 @@ static int q36_vk_slot_wait_unlocked(q36_vk_cb_slot *s) {
+@@ -2059,6 +2073,15 @@ static int q36_vk_slot_wait_unlocked(q36_vk_cb_slot *s) {
          rc = vkGetFenceStatus(q36_vk.device, s->fence);
          if (rc != VK_NOT_READY) break;
      }
@@ -807,7 +853,7 @@ index 11d5529..670c5ee 100644
      if (rc == VK_NOT_READY) rc = vkWaitForFences(q36_vk.device, 1, &s->fence, VK_TRUE, UINT64_MAX);
      vkResetFences(q36_vk.device, 1, &s->fence);
      if (s->pool) vkResetDescriptorPool(q36_vk.device, s->pool, 0);
-@@ -2541,11 +2558,20 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
+@@ -2541,11 +2564,20 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
      q36_vk_weight *found=q36_vk_weight_find_unlocked(source,bytes);
      if (found) return found->tensor;
  
@@ -829,7 +875,7 @@ index 11d5529..670c5ee 100644
      {
          uint64_t offset=0;
          q36_gpu_tensor *root=q36_gpu_tensor_root(tensor,&offset);
-@@ -2556,6 +2582,8 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
+@@ -2556,6 +2588,8 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
              unsigned row_bytes=blocks*q36_vk_ink_block_bytes(type);
              q36_vk_ink_pack p={(uint32_t *)(root->data+offset),source,blocks,type,compact};
              q36_gpu_parallel_for_rows(bytes/((type==0 ? (blocks==1 ? 64 : 1) : 8)*row_bytes),8,q36_vk_ink_pack_rows,&p);
@@ -838,7 +884,7 @@ index 11d5529..670c5ee 100644
          } else if (q36_vk_weight_copy_parallel) {
              q36_vk_weight_copy_ctx c = { root->data + offset, source, bytes };
              q36_gpu_parallel_for_rows((bytes + ((1u << 20) - 1)) >> 20, 8, q36_vk_weight_copy_rows, &c);
-@@ -2564,7 +2592,8 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
+@@ -2564,7 +2598,8 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
          }
      }
  
@@ -848,7 +894,7 @@ index 11d5529..670c5ee 100644
      if (!w) {
          q36_vk_tensor_free_unlocked(tensor);
          return NULL;
-@@ -2572,7 +2601,7 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
+@@ -2572,7 +2607,7 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
      tensor->interleaved_rows=panel || (blocks && ((type>=12 && type<=14) || type==16 || type==17 || type==18 || type==22));
      tensor->qwen4_q8_packed=blocks && type==8;
      q36_vk_weight_upload_bytes += tensor->bytes;
@@ -857,7 +903,7 @@ index 11d5529..670c5ee 100644
      w->bytes = bytes;
      w->tensor = tensor;
      q36_vk_weight_insert_unlocked(w);
-@@ -3320,7 +3349,9 @@ int q36_gpu_init(void) {
+@@ -3320,7 +3355,9 @@ int q36_gpu_init(void) {
      }
  
      memset(&q36_vk, 0, sizeof(q36_vk));
@@ -868,7 +914,7 @@ index 11d5529..670c5ee 100644
          q36_vk.shader_root[0] = '\0';
      q36_vk.prof_ops = getenv("Q36_VK_PROF_OP") || getenv("Q36_VK_PROF") || getenv("Q36_VK_PROF_KERNEL");
      /* write_mask marks the bindings each shader writes; the lazy-flush
-@@ -3715,7 +3746,7 @@ int q36_gpu_init(void) {
+@@ -3715,7 +3752,7 @@ int q36_gpu_init(void) {
          if (candidate_props.apiVersion < VK_API_VERSION_1_1 ||
              !candidate_features.shaderFloat64 || !candidate_features.shaderInt64) continue;
  #ifdef Q36_VULKAN_REQUIRE_BC250
@@ -877,7 +923,7 @@ index 11d5529..670c5ee 100644
  #endif
          uint32_t nq = 0;
          vkGetPhysicalDeviceQueueFamilyProperties(devs[di], &nq, NULL);
-@@ -3732,8 +3763,7 @@ int q36_gpu_init(void) {
+@@ -3732,8 +3769,7 @@ int q36_gpu_init(void) {
          }
          if (compute != UINT32_MAX) {
              const char *ace_env = getenv("Q36_VK_ACE");
@@ -887,7 +933,7 @@ index 11d5529..670c5ee 100644
              bool use_ace = bc250 && ace != UINT32_MAX &&
                             (!ace_env || !ace_env[0] || ace_env[0] != '0');
              uint32_t qi = use_ace ? ace : compute;
-@@ -3779,7 +3809,7 @@ int q36_gpu_init(void) {
+@@ -3779,7 +3815,7 @@ int q36_gpu_init(void) {
          (subgroup.supportedOperations & VK_SUBGROUP_FEATURE_CLUSTERED_BIT) != 0;
      q36_vk.subgroup_shuffle =
          (subgroup.supportedOperations & VK_SUBGROUP_FEATURE_SHUFFLE_BIT) != 0;
@@ -896,7 +942,7 @@ index 11d5529..670c5ee 100644
      if (q36_vk_env_default_on("Q36_VK_PUSH_DESCRIPTORS") &&
          q36_vk_has_extension(q36_vk.physical,VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) {
          VkPhysicalDevicePushDescriptorPropertiesKHR push = {
-@@ -11963,3 +11993,5 @@ int q36_gpu_moe_ffn_tensor(q36_gpu_tensor *out,
+@@ -11963,3 +11999,5 @@ int q36_gpu_moe_ffn_tensor(q36_gpu_tensor *out,
      q36_gpu_tensor_free(qx);
      return ok;
  }
