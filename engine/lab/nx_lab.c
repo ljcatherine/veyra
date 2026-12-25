@@ -621,6 +621,7 @@ static int job_spin(void) {
  * system's asynchronous reads, DEPTH at a time), "gpu" (the same, straight to
  * GPU memory) or "poll" (as gpu, asking until they are done instead of sleeping).
  * "awake=N" keeps N threads busy from there on, so that cores do not sleep;
+ * "window=N" keeps each later run inside N MiB somewhere in the file;
  * "prio=N" sets this thread's priority (256 is the highest, 700 the default). */
 typedef struct { int64_t value; uint32_t state; } SceKernelAioResult;
 typedef struct { off_t offset; int64_t nbyte; void *buf; SceKernelAioResult *result; int32_t fd; } SceKernelAioRWRequest;
@@ -633,12 +634,12 @@ static volatile bool stay_awake;
 static void *awake_main(void *arg) { while (stay_awake) _mm_pause(); return arg; }
 
 enum { READS = 4096, DEEPEST = 64 };
-struct random_reads { const char *path; int fd, own; off_t bytes; size_t chunk, align; int *next; double *ms, stop; uint64_t seed; int failed; };
+struct random_reads { const char *path; int fd, own; off_t base, bytes; size_t chunk, align; int *next; double *ms, stop; uint64_t seed; int failed; };
 
 static off_t random_place(const struct random_reads *r, int i) {
     uint64_t x = r->seed + (uint64_t)i * 0x9e3779b97f4a7c15ull;
     x ^= x >> 31; x *= 0xbf58476d1ce4e5b9ull; x ^= x >> 29;
-    return (off_t)(x % (uint64_t)(r->bytes - (off_t)r->chunk) / r->align * r->align);
+    return r->base + (off_t)(x % (uint64_t)(r->bytes - (off_t)r->chunk) / r->align * r->align);
 }
 
 static void *random_main(void *arg) {
@@ -696,8 +697,10 @@ static int job_reads(int argc, char **argv) {
     uint64_t seed = (uint64_t)time(NULL);
     pthread_t busy[16];
     int awake = 0;
+    off_t window = 0;
     for (int a = 2; a < argc; a++) {
         unsigned kib, align, depth;
+        if (!strncmp(argv[a], "window=", 7)) { window = (off_t)atoi(argv[a] + 7) << 20; printf("%s\n", argv[a]); continue; }
         if (!strncmp(argv[a], "awake=", 6) || !strncmp(argv[a], "prio=", 5)) {
             int n = atoi(strchr(argv[a], '=') + 1);
             if (argv[a][0] == 'p') { printf("%s: 0x%x\n", argv[a], (unsigned)scePthreadSetprio(pthread_self(), n)); continue; }
@@ -717,6 +720,10 @@ static int job_reads(int argc, char **argv) {
         double t0 = now();
         struct random_reads r = {.path = path, .fd = fd, .own = !strcmp(how, "own"), .bytes = st.st_size, .chunk = (size_t)kib << 10, .align = (size_t)align << 10,
                                  .next = &next, .ms = ms, .stop = t0 + 0.7, .seed = seed += 7919};
+        if (window && window < st.st_size) {
+            r.base = (off_t)(random_place(&r, 1 << 20) % (st.st_size - window)) & ~(off_t)((1 << 20) - 1);
+            r.bytes = window;
+        }
         const bool poll = !strcmp(how, "poll"), gpu = poll || !strcmp(how, "gpu");
         if (gpu || !strcmp(how, "aio")) random_aio(&r, (int)depth, gpu ? b.p : heap, poll);
         else {
