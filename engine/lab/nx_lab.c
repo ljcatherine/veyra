@@ -621,6 +621,8 @@ static int job_spin(void) {
  * system's asynchronous reads, DEPTH at a time), "gpu" (the same, straight to
  * GPU memory) or "poll" (as gpu, asking until they are done instead of sleeping).
  * "awake=N" keeps N threads busy from there on, so that cores do not sleep;
+ * "sweep=N" moves each batch to the next N MiB of the file, as the layers of a
+ * forward pass do; "files=N" to the next of N files, named FILE00, FILE01, ...;
  * "window=N" keeps each later run inside N MiB somewhere in the file;
  * "prio=N" sets this thread's priority (256 is the highest, 700 the default). */
 typedef struct { int64_t value; uint32_t state; } SceKernelAioResult;
@@ -634,7 +636,7 @@ static volatile bool stay_awake;
 static void *awake_main(void *arg) { while (stay_awake) _mm_pause(); return arg; }
 
 enum { READS = 4096, DEEPEST = 64 };
-struct random_reads { const char *path; int fd, own; off_t base, bytes; size_t chunk, align; int *next; double *ms, stop; uint64_t seed; int failed; };
+struct random_reads { const char *path; int fd, own, files, *file; off_t base, bytes, size, sweep; size_t chunk, align; int *next; double *ms, stop; uint64_t seed; int failed; };
 
 static off_t random_place(const struct random_reads *r, int i) {
     uint64_t x = r->seed + (uint64_t)i * 0x9e3779b97f4a7c15ull;
@@ -664,8 +666,10 @@ static void random_aio(struct random_reads *r, int depth, char *to, bool poll) {
     SceKernelAioRWRequest req[DEEPEST];
     SceKernelAioResult res[DEEPEST];
     int32_t id[DEEPEST], state[DEEPEST], gone[DEEPEST];
-    while (now() < r->stop && *r->next + depth <= READS) {
+    for (int batch = 0; now() < r->stop && *r->next + depth <= READS; batch++) {
         double t = now();
+        if (r->files) r->fd = r->file[batch % r->files];
+        if (r->sweep) r->base = r->sweep * (batch % (int)(r->size / r->sweep)), r->bytes = r->sweep;
         for (int k = 0; k < depth; k++) {
             res[k] = (SceKernelAioResult){0};
             req[k] = (SceKernelAioRWRequest){random_place(r, *r->next + k), (int64_t)r->chunk, to + (size_t)k * r->chunk, &res[k], r->fd};
@@ -697,9 +701,22 @@ static int job_reads(int argc, char **argv) {
     uint64_t seed = (uint64_t)time(NULL);
     pthread_t busy[16];
     int awake = 0;
-    off_t window = 0;
+    off_t window = 0, sweep = 0;
+    int files = 0, *file = NULL;
     for (int a = 2; a < argc; a++) {
         unsigned kib, align, depth;
+        if (!strncmp(argv[a], "sweep=", 6)) { sweep = (off_t)atoi(argv[a] + 6) << 20; printf("%s\n", argv[a]); continue; }
+        if (!strncmp(argv[a], "files=", 6)) {
+            static int many[64];
+            for (files = 0; files < atoi(argv[a] + 6) && files < 64; files++) {
+                char name[512];
+                snprintf(name, sizeof name, "%s%02d", path, files);
+                if ((many[files] = open(name, O_RDONLY)) < 0) { printf("FAIL open %s: %s\n", name, strerror(errno)); return -1; }
+            }
+            file = many;
+            printf("%s\n", argv[a]);
+            continue;
+        }
         if (!strncmp(argv[a], "window=", 7)) { window = (off_t)atoi(argv[a] + 7) << 20; printf("%s\n", argv[a]); continue; }
         if (!strncmp(argv[a], "awake=", 6) || !strncmp(argv[a], "prio=", 5)) {
             int n = atoi(strchr(argv[a], '=') + 1);
@@ -720,6 +737,7 @@ static int job_reads(int argc, char **argv) {
         double t0 = now();
         struct random_reads r = {.path = path, .fd = fd, .own = !strcmp(how, "own"), .bytes = st.st_size, .chunk = (size_t)kib << 10, .align = (size_t)align << 10,
                                  .next = &next, .ms = ms, .stop = t0 + 0.7, .seed = seed += 7919};
+        r.files = files, r.file = file, r.sweep = sweep, r.size = st.st_size;
         if (window && window < st.st_size) {
             r.base = (off_t)(random_place(&r, 1 << 20) % (st.st_size - window)) & ~(off_t)((1 << 20) - 1);
             r.bytes = window;
