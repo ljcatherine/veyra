@@ -10,7 +10,10 @@
  *
  * bench prints one JSON object per line. Each size is a fresh prompt of
  * exactly that many tokens, then exactly TOKENS greedy tokens without EOS.
- * -mtp uses the model's own draft head, or the one -draft names.
+ * -mtp uses the model's own draft head, or the one -draft names. A draft whose
+ * best guess is less than M above the second is dropped; -margin 0 drops none,
+ * and lets -mtp above 2 copy longer drafts from the context. NX_DRAFTS=1 prints
+ * this margin for each single draft, and if it was right.
  * -logits saves the prompt's last logits and the generated ids for comparison.
  * -nll feeds the text's own next TOKENS tokens instead, and gives how well the
  * model predicts them, which compares builds and backends token by token.
@@ -83,7 +86,7 @@ struct options {
 };
 
 static bool parse(struct options *o, int argc, char **argv) {
-    *o = (struct options){.tokens = 128, .runs = 1, .margin = 3.0f, .sizes = {32, 512, 2048}, .size_count = 3};
+    *o = (struct options){.tokens = 128, .runs = 1, .sizes = {32, 512, 2048}, .size_count = 3};
 #ifdef __PROSPERO__
     o->prompt = "/app0/prompt.txt";
 #endif
@@ -231,6 +234,10 @@ static int run(q36_engine *e, q36_session *s, const struct options *o, const q36
     paged(e, "prompt", size, number >= 0);
     bool spec = q36_engine_mtp_draft_tokens(e) > 1;
     int made = 0, steps = 0;
+#ifndef Q36_NO_GPU
+    uint64_t was[6], is[6];
+    nx_draft_stats(was);
+#endif
     double begin = now(), last = begin;
     while (made < o->tokens) {
         if (token < 0) { printf("FAIL no token to sample\n"); return 1; }
@@ -251,6 +258,12 @@ static int run(q36_engine *e, q36_session *s, const struct options *o, const q36
 #endif
     if (o->logits && number == 0 && !save(o->logits, "tokens", size, ids, made * sizeof *ids)) return 1;
     paged(e, "generated", made, true);
+#ifndef Q36_NO_GPU
+    nx_draft_stats(is);
+    for (int i = 0; i < 6; i++) is[i] -= was[i];
+    if (spec) printf("{\"drafts\":%llu,\"right\":%llu,\"steps_with_drafts\":%llu,\"copied\":%llu,\"copied_right\":%llu,\"tokens_per_step\":%.3f}\n",
+                     (unsigned long long)is[1], (unsigned long long)is[2], (unsigned long long)is[0], (unsigned long long)is[4], (unsigned long long)is[5], (double)made / steps);
+#endif
     if (spoil && number == 0) memcpy(known, ids, (size_t)made * sizeof *ids);
     if (spoil && number > 0 && memcmp(known, ids, (size_t)made * sizeof *ids)) {
         int at = 0;
@@ -334,6 +347,9 @@ int nx_engine_job(int argc, char **argv) {
 #endif
     if (!strcmp(argv[0], "bench")) return bench(argc, argv);
     if (!strcmp(argv[0], "q36-bench")) return nx_q36_bench_main(argc, argv);
+#ifndef Q36_NO_GPU
+    if (!strcmp(argv[0], "kernels")) return q36_gpu_nx_kernels(argc, argv);
+#endif
 #ifndef __PROSPERO__
     if (!strcmp(argv[0], "pack")) return pack(argc, argv);
 #endif

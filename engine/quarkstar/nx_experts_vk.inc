@@ -14,9 +14,45 @@ static struct {
     uint32_t layers;
     q36_gpu_tensor *pool[NX_EXPERT_LAYERS], *spare[2], *mail, *map;
     q36_vk_kernel page[4], row[2][32], tile[2][32][3];
+    /* One lane for each row of an expert, and what writes its input. */
+    q36_vk_kernel lanes[2][32], quant[2][32];
+    const q36_gpu_tensor *paired; /* the last input written for them, */
+    uint64_t paired_gen;          /* the state of its memory then, */
+    uint32_t paired_type;         /* and the weights it is made for */
 } nx_paged;
 
 bool q36_gpu_nx_paged(void) { return nx_paged.pager != NULL; }
+
+/* The kernel with a lane for each row, if there is one for this format. */
+static const char *nx_lanes_path(uint32_t type) {
+    return type == 12 ? "vulkan/nx_expert_12s.spv" : type == 18 ? "vulkan/nx_expert_18s.spv" :
+           type == 21 ? "vulkan/nx_expert_21s.spv" : type == 23 ? "vulkan/nx_expert_23s.spv" : NULL;
+}
+
+/* NX_EXPERT_LANES=1 takes these kernels for up to NX_LIST_TOKENS rows. They
+ * add whole numbers inside a block of 256 weights, where the others round, so
+ * their sums differ in the last bits. A row has the same bits in any batch. */
+static bool nx_lanes_on(uint32_t il, uint32_t tokens) {
+    const char *on = getenv("NX_EXPERT_LANES");
+    if (!on || atoi(on) != 1 || !nx_paged.pager || il >= nx_paged.layers || !tokens || tokens > NX_LIST_TOKENS) return false;
+    const uint32_t *type = nx_experts_header(nx_paged.x)->layer[il].type;
+    return type[0] == type[1] && nx_lanes_path(type[0]) && nx_lanes_path(type[2]);
+}
+
+/* Quantizes the input of a layer's experts as they read it. Gives 0 if the
+ * layer does not use the kernels that need this. */
+int q36_gpu_nx_quantize(q36_gpu_tensor *out, const q36_gpu_tensor *x, uint32_t il, uint32_t tokens) {
+    if (!nx_lanes_on(il, tokens)) return 0;
+    const uint64_t last = (uint64_t)(tokens - 1) * 65536;
+    if (!q36_gpu_tensor_range_ok(x, last, 8192) || !q36_gpu_tensor_range_ok(out, last, (1024 + 8 * 144) * 4)) return 0;
+    const uint32_t type = nx_experts_header(nx_paged.x)->layer[il].type[0], push[3] = {2048, 8, tokens};
+    const q36_gpu_tensor *b[3] = {x, out, x};
+    pthread_mutex_lock(&q36_vk_mu);
+    const int ok = q36_vk_run_unlocked("nx_quant", &nx_paged.quant[0][type], b, push, sizeof push, 8, tokens, 1);
+    if (ok) nx_paged.paired = out, nx_paged.paired_gen = q36_gpu_tensor_root(out, NULL)->write_gen, nx_paged.paired_type = type;
+    pthread_mutex_unlock(&q36_vk_mu);
+    return ok;
+}
 
 static void nx_paged_free_unlocked(void) {
     nx_pager_stop(nx_paged.pager);
@@ -28,6 +64,8 @@ static void nx_paged_free_unlocked(void) {
     for (uint32_t i = 0; i < 4; i++) q36_vk_kernel_destroy(&nx_paged.page[i]);
     for (uint32_t d = 0; d < 2; d++) for (uint32_t t = 0; t < 32; t++) {
         q36_vk_kernel_destroy(&nx_paged.row[d][t]);
+        q36_vk_kernel_destroy(&nx_paged.lanes[d][t]);
+        q36_vk_kernel_destroy(&nx_paged.quant[d][t]);
         for (uint32_t p = 0; p < 3; p++) q36_vk_kernel_destroy(&nx_paged.tile[d][t][p]);
     }
     memset(&nx_paged, 0, sizeof nx_paged);
@@ -90,6 +128,15 @@ int q36_gpu_nx_experts_start(struct nx_experts *x, uint32_t layers, uint64_t bud
         q36_vk_kernel *row = &nx_paged.row[down][type];
         *row = Q36_VK_KERNEL("vulkan/quant_matvec_nx.spv", 5, 28, 4);
         row->tokens = (k ? 3 : 2) * Q36_VK_INK_ALT_WEIGHT + 64 * (down ? 512 : 2048) + type;
+        const char *path = nx_lanes_path(type);
+        if (path) {
+            q36_vk_kernel *lanes = &nx_paged.lanes[down][type], *quant = &nx_paged.quant[down][type];
+            *lanes = Q36_VK_KERNEL(path, 5, 28, 4);
+            lanes->tokens = down ? 512 : 2048;
+            *quant = Q36_VK_KERNEL("vulkan/nx_quant.spv", 3, 12, 2);
+            quant->tokens = (down ? 1 : 2) + 256 * type;
+            lanes->wave = quant->wave = 64;
+        }
         for (uint32_t i = 0; i < 3; i++) {
             nx_paged.tile[down][type][i] = *row;
             nx_paged.tile[down][type][i].path = "vulkan/qwen4_iq_tile_nx.spv";
@@ -135,14 +182,15 @@ static int nx_host_barrier_unlocked(void) {
 /* Part 0, 1 or 2 (gate, up, down) of the chosen experts. In tiles, those that
  * have a slot run first, then those in the spare buffer. */
 static int nx_expert_run_unlocked(uint32_t il, unsigned part, const q36_gpu_tensor *in, const q36_gpu_tensor *out,
-                                  const q36_gpu_tensor *ids, uint32_t tokens, uint32_t tiles) {
-    static const char *names[2][3] = {{"nx_gate", "nx_up", "nx_down"}, {"nx_gate_tile", "nx_up_tile", "nx_down_tile"}};
+                                  const q36_gpu_tensor *ids, uint32_t tokens, uint32_t tiles, bool lanes) {
+    static const char *names[3][3] = {{"nx_gate", "nx_up", "nx_down"}, {"nx_gate_tile", "nx_up_tile", "nx_down_tile"},
+                                      {"nx_gate_lanes", "nx_up_lanes", "nx_down_lanes"}};
     const struct nx_expert_layer *l = &nx_experts_header(nx_paged.x)->layer[il];
     const bool down = part == 2;
     const uint32_t type = l->type[part], width = down ? 512 : 2048, rows = down ? 2048 : 512, slots = nx_experts_slots(nx_paged.x, il);
     const uint32_t paths = tiles ? q36_vk_qwen4_expert_paths(tokens) : 0;
     const uint64_t at = part == 0 ? 0 : part == 1 ? l->bytes[0] : (uint64_t)l->bytes[0] + l->bytes[1];
-    q36_vk_kernel *kernel = tiles ? &nx_paged.tile[down][type][paths < 16 ? paths / 4 : 0] : &nx_paged.row[down][type];
+    q36_vk_kernel *kernel = lanes ? &nx_paged.lanes[down][type] : tiles ? &nx_paged.tile[down][type][paths < 16 ? paths / 4 : 0] : &nx_paged.row[down][type];
     q36_gpu_tensor *tables = type == 21 || type == 29 ? q36_vk_iq_tables_unlocked() : q36_vk_ink_tables_unlocked();
     int ok = tables != NULL;
     for (unsigned spare = 0; ok && spare < (tiles && slots < NX_EXPERTS ? 2u : 1u); spare++) {
@@ -151,7 +199,8 @@ static int nx_expert_run_unlocked(uint32_t il, unsigned part, const q36_gpu_tens
         const q36_gpu_tensor *b[5] = {&weights, in, out, tables, ids};
         const uint32_t p[7] = {paths ? paths : width, rows, width / 256 * nx_expert_block(type), down ? 2 : 1, l->record,
                                spare ? slots : 0, spare ? 2 * NX_EXPERTS : slots};
-        ok = q36_vk_run_unlocked(names[tiles != 0][part], kernel, b, p, sizeof p, rows / (tiles ? 16 : 8), tiles ? tiles : 8, tiles ? 1 : tokens);
+        ok = q36_vk_run_unlocked(names[lanes ? 2 : tiles != 0][part], kernel, b, p, sizeof p, rows / (lanes ? 512 / (width / 256) : tiles ? 16 : 8),
+                                 tiles ? tiles : 8, tiles ? 1 : tokens);
     }
     return ok;
 }
@@ -189,13 +238,17 @@ int q36_gpu_nx_experts(q36_gpu_tensor *const t[7], uint32_t il, uint32_t tokens)
         ok = q36_vk_run_unlocked("moe_tiles", &q36_vk.qwen4_moe_tiles, b, p, 20, 1, 1, 1) &&
              q36_vk_qwen4_expert_panel(t[0], t[6], ids, 8, tiles, paths, false);
     }
-    ok = ok && nx_expert_run_unlocked(il, 0, tiles ? t[0] : t[6], t[1], ids, tokens, tiles) &&
-         nx_expert_run_unlocked(il, 1, tiles ? t[0] : t[6], t[2], ids, tokens, tiles);
+    /* Only an input written for these kernels, and not touched since, will do. */
+    const uint32_t *type = nx_experts_header(nx_paged.x)->layer[il].type;
+    const bool lanes = nx_lanes_on(il, tokens) && nx_paged.paired == t[6] && nx_paged.paired_type == type[0] &&
+                       nx_paged.paired_gen == q36_gpu_tensor_root(t[6], NULL)->write_gen;
+    ok = ok && nx_expert_run_unlocked(il, 0, tiles ? t[0] : t[6], t[1], ids, tokens, tiles, lanes) &&
+         nx_expert_run_unlocked(il, 1, tiles ? t[0] : t[6], t[2], ids, tokens, tiles, lanes);
     const q36_gpu_tensor *act[3] = {t[1], t[4], t[2]};
     const uint32_t q[3] = {8 * 512, 16, tokens};
-    ok = ok && q36_vk_run_unlocked("qwen4_routed_quant", &q36_vk.qwen4_routed_quant, act, q, 12, 16, tokens, 1) &&
+    ok = ok && q36_vk_run_unlocked("qwen4_routed_quant", lanes ? &nx_paged.quant[1][type[2]] : &q36_vk.qwen4_routed_quant, act, q, 12, 16, tokens, 1) &&
          (!tiles || q36_vk_qwen4_expert_panel(t[3], t[4], ids, 2, tiles, paths, true)) &&
-         nx_expert_run_unlocked(il, 2, tiles ? t[3] : t[4], t[0], ids, tokens, tiles);
+         nx_expert_run_unlocked(il, 2, tiles ? t[3] : t[4], t[0], ids, tokens, tiles, lanes);
     pthread_mutex_unlock(&q36_vk_mu);
     if (!q36_gpu_nx_experts_ok()) {
         fprintf(stderr, "nexus: an expert of layer %u could not be read in time\n", il);
