@@ -28,10 +28,10 @@
     X(GetPipelineCacheData) X(CreateCommandPool) X(DestroyCommandPool) X(ResetCommandPool) \
     X(AllocateCommandBuffers) X(FreeCommandBuffers) X(BeginCommandBuffer) X(EndCommandBuffer) \
     X(ResetCommandBuffer) X(CreateFence) X(DestroyFence) X(ResetFences) X(GetFenceStatus) \
-    X(WaitForFences) X(CreateQueryPool) X(DestroyQueryPool) X(GetQueryPoolResults) \
+    X(WaitForFences) X(CreateEvent) X(DestroyEvent) X(GetEventStatus) X(SetEvent) X(ResetEvent) X(CreateQueryPool) X(DestroyQueryPool) X(GetQueryPoolResults) \
     X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdPushConstants) X(CmdDispatch) \
     X(CmdDispatchIndirect) X(CmdPipelineBarrier) X(CmdCopyBuffer) X(CmdFillBuffer) \
-    X(CmdUpdateBuffer) X(CmdResetQueryPool) X(CmdWriteTimestamp) X(CmdExecuteCommands)
+    X(CmdUpdateBuffer) X(CmdSetEvent) X(CmdWaitEvents) X(CmdResetQueryPool) X(CmdWriteTimestamp) X(CmdExecuteCommands)
 
 #define X(name) extern PFN_vk##name vk##name;
 NX_VK_INSTANCE(X)

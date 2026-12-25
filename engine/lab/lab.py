@@ -87,6 +87,7 @@ def main():
     p.add_argument("--out", type=pathlib.Path)
     p.add_argument("--timeout", type=float, default=600)
     a = p.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # a model's vocabulary is in the log
     lab = Lab(a.host)
     if a.command == "status":
         print((lab.get("status") or "no status").strip())

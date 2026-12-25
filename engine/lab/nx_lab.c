@@ -5,7 +5,8 @@
  * it. A file named quit ends the title. It never exits by itself: a title that
  * returns from main is a crash to the console, so it leaves through LoadExec.
  *
- * Jobs here measure the console: caps, gpu, sync, cpu, io <file>.
+ * Jobs here measure the console: caps, gpu, sync, cpu, event,
+ * io <file>, random <file>, df <path>.
  * The engine adds its own through nx_engine_job(); the title starts afresh after
  * each of those, so none inherits memory or a lost device from the one before.
  * Jobs named llama-* belong to /app0/llama.bin, the same lab with llama.cpp in
@@ -21,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
 #include <immintrin.h>
@@ -438,6 +440,155 @@ static int job_io(const char *path) {
     return 0;
 }
 
+/* Can the GPU stop in the middle of a submission until the CPU has answered?
+ * It writes a number and sets one event; the CPU checks it, writes the next
+ * number and sets the other. That is how experts missing from memory can be
+ * loaded without splitting a forward pass into submissions. */
+static int job_event(void) {
+    enum { N = 200 };
+    if (vk_open()) return -1;
+    struct buf src, dst;
+    struct pipe echo;
+    if (buf_make(&src, 1 << 16, UINT32_MAX) || buf_make(&dst, 1 << 16, UINT32_MAX) ||
+        pipe_make(&echo, nx_probe_echo, sizeof nx_probe_echo, 32, &src, &dst)) return -1;
+    if (!src.p || !dst.p) { printf("FAIL the buffers are not visible to the CPU\n"); return -1; }
+    static VkEvent asked[N], answered[N];
+    VkEventCreateInfo ec = {.sType = VK_STRUCTURE_TYPE_EVENT_CREATE_INFO};
+    for (int i = 0; i < N; i++) {
+        VK(vkCreateEvent(g.device, &ec, NULL, &asked[i]));
+        VK(vkCreateEvent(g.device, &ec, NULL, &answered[i]));
+    }
+    volatile uint32_t *in = src.p, *out = dst.p;
+    static const int delays[] = {-1, 0, 0, 0, 1000, 20000, 100000}; /* -1: barriers only; microseconds of CPU work */
+    double plain = 0;
+    for (unsigned d = 0; d < sizeof delays / sizeof *delays; d++) {
+        const int delay = delays[d], n = delay > 0 ? 20 : N;
+        for (int i = 0; i < N; i++) {
+            VK(vkResetEvent(g.device, asked[i]));
+            VK(vkResetEvent(g.device, answered[i]));
+            in[4 * i] = delay < 0 || i == 0 ? 1000u * d + (uint32_t)i : 0;
+            out[i] = 0;
+        }
+        VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = g.pool, .commandBufferCount = 1};
+        VkCommandBuffer cb;
+        VK(vkAllocateCommandBuffers(g.device, &ai, &cb));
+        VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        VK(vkBeginCommandBuffer(cb, &bi));
+        vkCmdResetQueryPool(cb, g.queries, 0, 2);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, echo.p);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, echo.pl, 0, 1, &echo.set, 0, NULL);
+        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, g.queries, 0);
+        for (int i = 0; i < n; i++) {
+            uint32_t push[2] = {(uint32_t)i, 0};
+            vkCmdPushConstants(cb, echo.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, push);
+            vkCmdDispatch(cb, 1, 1, 1);
+            VkMemoryBarrier done = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+            VkMemoryBarrier next = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_HOST_WRITE_BIT, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT};
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &done, 0, NULL, 0, NULL);
+            if (delay < 0) continue;
+            vkCmdSetEvent(cb, asked[i], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            vkCmdWaitEvents(cb, 1, &answered[i], VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 1, &next, 0, NULL, 0, NULL);
+        }
+        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, g.queries, 1);
+        VK(vkEndCommandBuffer(cb));
+        VkFence fence;
+        VkFenceCreateInfo fc = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        VK(vkCreateFence(g.device, &fc, NULL, &fence));
+        VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
+        VK(vkQueueSubmit(g.queue, 1, &si, fence));
+        double gap[N], last = now();
+        int stale = 0;
+        for (int i = 0; delay >= 0 && i < n; i++) {
+            while (vkGetEventStatus(g.device, asked[i]) != VK_EVENT_SET) {
+                if (now() - last > 5) { printf("FAIL step %d: the GPU never asked\n", i); return -1; }
+                _mm_pause();
+            }
+            double t = now();
+            gap[i] = (t - last) * 1e6;
+            if (out[i] != in[4 * i] + 1) stale++;
+            if (delay > 0) sceKernelUsleep((unsigned)delay);
+            if (i + 1 < n) in[4 * (i + 1)] = 1000u * d + (uint32_t)i + 7;
+            last = now();
+            VK(vkSetEvent(g.device, answered[i]));
+        }
+        VK(vkWaitForFences(g.device, 1, &fence, VK_TRUE, 5000000000ull));
+        int wrong = 0;
+        for (int i = 0; i < n; i++) wrong += out[i] != in[4 * i] + 1;
+        uint64_t ts[2];
+        VK(vkGetQueryPoolResults(g.device, g.queries, 0, 2, sizeof ts, ts, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
+        double each = (double)(ts[1] - ts[0]) * g.tick_ns / n / 1e3;
+        if (delay < 0) { plain = each; printf("%d dispatches with barriers: %.2f us each, %d wrong\n", n, each, wrong); }
+        else {
+            qsort(gap, (size_t)n, sizeof *gap, by_double);
+            printf("answered after %6d us: %.2f us each (%.2f us for the question), answer to next question p50 %.1f p95 %.1f max %.1f us, %d stale, %d wrong\n",
+                   delay, each, each - plain - delay, gap[n / 2], gap[n * 95 / 100], gap[n - 1], stale, wrong);
+        }
+        vkDestroyFence(g.device, fence, NULL);
+        vkFreeCommandBuffers(g.device, g.pool, 1, &cb);
+    }
+    for (int i = 0; i < N; i++) { vkDestroyEvent(g.device, asked[i], NULL); vkDestroyEvent(g.device, answered[i], NULL); }
+    buf_free(&src);
+    buf_free(&dst);
+    return 0;
+}
+
+/* Reads the size of one expert, or of one of its three parts, from all over a
+ * file, as many at a time as there are threads, and copies them to GPU memory. */
+struct random_reads { int fd; off_t bytes; size_t chunk; int count; char *heap, *gpu; int *next; double *ms; uint64_t seed; int failed; };
+
+static void *random_main(void *arg) {
+    struct random_reads *r = arg;
+    void *mine = NULL;
+    if (posix_memalign(&mine, 1 << 16, r->chunk)) { r->failed = 1; return NULL; }
+    for (int i; (i = __atomic_fetch_add(r->next, 1, __ATOMIC_RELAXED)) < r->count;) {
+        uint64_t x = r->seed + (uint64_t)i * 0x9e3779b97f4a7c15ull;
+        x ^= x >> 31; x *= 0xbf58476d1ce4e5b9ull; x ^= x >> 29;
+        off_t at = (off_t)(x % (uint64_t)(r->bytes - (off_t)r->chunk)) & ~(off_t)4095;
+        double t = now();
+        if (pread(r->fd, mine, r->chunk, at) != (ssize_t)r->chunk) r->failed = 1;
+        if (r->gpu) memcpy(r->gpu + (size_t)(i % 64) * r->chunk, mine, r->chunk);
+        r->ms[i] = (now() - t) * 1e3;
+    }
+    free(mine);
+    return NULL;
+}
+
+static int job_random(const char *path) {
+    if (vk_open()) return -1;
+    struct stat st;
+    int fds[2] = {open(path, O_RDONLY), open(path, O_RDONLY | O_DIRECT)};
+    if (fds[0] < 0 || fstat(fds[0], &st)) { printf("FAIL open %s: %s\n", path, strerror(errno)); return -1; }
+    struct buf b;
+    if (buf_make(&b, 64ull * (1536 << 10), UINT32_MAX) || !b.p) return -1;
+    static const size_t chunks[] = {384 << 10, 1408 << 10};
+    static const int threads[] = {1, 2, 4, 6, 8, 12};
+    static double ms[1024];
+    uint64_t seed = 1;
+    for (int direct = 0; direct < 2; direct++) for (int c = 0; c < 2; c++) for (int t = 0; t < 6; t++) {
+        if (fds[direct] < 0) continue;
+        int next = 0;
+        struct random_reads r = {.fd = fds[direct], .bytes = st.st_size, .chunk = chunks[c], .count = c ? 200 : 500, .gpu = b.p, .next = &next, .ms = ms, .seed = seed += 7919};
+        pthread_t id[12];
+        double t0 = now();
+        for (int i = 0; i < threads[t]; i++) pthread_create(&id[i], NULL, random_main, &r);
+        for (int i = 0; i < threads[t]; i++) pthread_join(id[i], NULL);
+        double s = now() - t0;
+        qsort(ms, (size_t)r.count, sizeof *ms, by_double);
+        printf("%s %4zu KiB x %2d threads: %.2f GB/s, one read p50 %.2f p95 %.2f max %.2f ms%s\n", direct ? "O_DIRECT" : "buffered", chunks[c] >> 10, threads[t],
+               (double)r.chunk * r.count / s / 1e9, ms[r.count / 2], ms[r.count * 95 / 100], ms[r.count - 1], r.failed ? " (ERROR)" : "");
+    }
+    buf_free(&b);
+    for (int i = 0; i < 2; i++) if (fds[i] >= 0) close(fds[i]);
+    return 0;
+}
+
+static int job_df(const char *path) {
+    struct statvfs v;
+    if (statvfs(path, &v)) { printf("FAIL %s: %s\n", path, strerror(errno)); return -1; }
+    printf("%s: %.1f GiB free for use of %.1f GiB\n", path, (double)v.f_bavail * v.f_frsize / 1073741824.0, (double)v.f_blocks * v.f_frsize / 1073741824.0);
+    return 0;
+}
+
 /* ------------------------------------------------------------------ driver */
 
 _Noreturn static void leave(const char *path) {
@@ -515,6 +666,9 @@ static int job(int argc, char **argv) {
     if (!strcmp(argv[0], "sync")) return job_sync();
     if (!strcmp(argv[0], "cpu")) return job_cpu();
     if (!strcmp(argv[0], "io") && argc > 1) return job_io(argv[1]);
+    if (!strcmp(argv[0], "random") && argc > 1) return job_random(argv[1]);
+    if (!strcmp(argv[0], "df") && argc > 1) return job_df(argv[1]);
+    if (!strcmp(argv[0], "event")) return job_event();
     return engine_job(argc, argv);
 }
 

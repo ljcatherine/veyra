@@ -1,6 +1,6 @@
 // What the GPU does at best: read bandwidth, FP32 and FP16 multiply-add rate,
-// and a dispatch small enough to time synchronisation with. One source, one
-// mode per build (-DREAD, -DFMA32, -DFMA16, -DTINY).
+// a dispatch small enough to time synchronisation with, and one that answers
+// the CPU. One source, one mode per build (-DREAD, -DFMA32, -DFMA16, -DTINY, -DECHO).
 // SPDX-License-Identifier: GPL-3.0-or-later
 #version 450
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -37,6 +37,8 @@ void main() {
     }
     V s = a + b + c + d + e + f + g + h;
     if (float(s.x + s.y + s.z + s.w) == 12345.0) dst[id & 1023u] = 1u;
+#elif defined(ECHO)
+    if (id == 0u) dst[p.loops] = src[p.loops].x + 1u;
 #else
     dst[id & 1023u] += 1u;
 #endif
