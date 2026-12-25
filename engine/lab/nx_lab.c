@@ -626,6 +626,7 @@ static int job_spin(void) {
  * "window=N" keeps each later run inside N MiB somewhere in the file;
  * "pump=N:KIB:MIB" keeps N threads reading KIB at random within the file's first
  * MIB from there on, to see whether other reads finish sooner in company;
+ * "direct=1" reads past the file cache;
  * "prio=N" sets this thread's priority (256 is the highest, 700 the default). */
 typedef struct { int64_t value; uint32_t state; } SceKernelAioResult;
 typedef struct { off_t offset; int64_t nbyte; void *buf; SceKernelAioResult *result; int32_t fd; } SceKernelAioRWRequest;
@@ -654,6 +655,7 @@ static void *pump_main(void *arg) {
 }
 
 enum { READS = 4096, DEEPEST = 64 };
+static int open_flags = O_RDONLY;
 struct random_reads { const char *path; int fd, own, files, *file; off_t base, bytes, size, sweep; size_t chunk, align; int *next; double *ms, stop; uint64_t seed; int failed; };
 
 static off_t random_place(const struct random_reads *r, int i) {
@@ -665,7 +667,7 @@ static off_t random_place(const struct random_reads *r, int i) {
 static void *random_main(void *arg) {
     struct random_reads *r = arg;
     void *mine = NULL;
-    int fd = r->own ? open(r->path, O_RDONLY) : r->fd;
+    int fd = r->own ? open(r->path, open_flags) : r->fd;
     if (fd < 0 || posix_memalign(&mine, 1 << 16, r->chunk)) { r->failed = errno; return NULL; }
     while (now() < r->stop) {
         int i = __atomic_fetch_add(r->next, 1, __ATOMIC_RELAXED);
@@ -747,6 +749,14 @@ static int job_reads(int argc, char **argv) {
             continue;
         }
         if (!strncmp(argv[a], "window=", 7)) { window = (off_t)atoi(argv[a] + 7) << 20; printf("%s\n", argv[a]); continue; }
+        if (!strncmp(argv[a], "direct=", 7)) {
+            open_flags = atoi(argv[a] + 7) ? O_RDONLY | O_DIRECT : O_RDONLY;
+            close(fd);
+            fd = open(path, open_flags);
+            printf("%s: %s\n", argv[a], fd < 0 ? strerror(errno) : "ok");
+            if (fd < 0) return -1;
+            continue;
+        }
         if (!strncmp(argv[a], "awake=", 6) || !strncmp(argv[a], "prio=", 5)) {
             int n = atoi(strchr(argv[a], '=') + 1);
             if (argv[a][0] == 'p') { printf("%s: 0x%x\n", argv[a], (unsigned)scePthreadSetprio(pthread_self(), n)); continue; }
