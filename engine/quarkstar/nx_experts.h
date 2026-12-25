@@ -7,10 +7,11 @@
  * embeddings is there too, for the same reason. model.gguf in the same folder
  * is the rest of the model, so the console does not need the original file.
  *
- * At run time each layer has a number of slots in GPU memory. The GPU asks for
- * the experts it chose, nx_experts_need() gives their slots, and reads those
- * that are missing over the ones used least. In a large batch almost every
- * expert is used, so the missing ones pass through a spare buffer instead.
+ * At run time layers with records of one size share slots in GPU memory. The
+ * GPU asks for the experts it chose, nx_experts_need() gives their slots, and
+ * reads those that are missing over the ones used least. In a large batch
+ * almost every expert is used, so the missing ones pass through a spare buffer
+ * instead. Memory that only batches need can be lent to experts in between.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef NX_EXPERTS_H
 #define NX_EXPERTS_H
@@ -21,6 +22,7 @@
 #include <stdio.h>
 
 enum { NX_EXPERTS = 256, NX_EXPERT_LAYERS = 64, NX_EXPERT_PIECE = 512 << 20, NX_EXPERT_ALIGN = 4096 };
+#define NX_EXPERT_GROUP (3ull << 30) /* a buffer of slots is smaller. With lent memory behind it, it must stay below 4 GiB */
 
 struct nx_expert_layer {
     uint32_t type[3], bytes[3]; /* of the gate, up and down parts */
@@ -60,15 +62,28 @@ void nx_experts_alone(struct nx_experts *, uint32_t layer, uint32_t slots);
  * expected to miss are fewest, and at most spare bytes of one layer miss.
  * Returns the bytes the slots take: more than budget if that is too small. */
 uint64_t nx_experts_plan(struct nx_experts *, uint32_t layers, uint64_t budget, uint64_t spare);
+
+/* A plan puts every layer in a group with a buffer of its own. Slots of a group
+ * are numbered through all its layers: so many for good, and those bytes. */
+uint32_t nx_experts_group(const struct nx_experts *, uint32_t layer);
 uint32_t nx_experts_slots(const struct nx_experts *, uint32_t layer);
+uint64_t nx_experts_bytes(const struct nx_experts *, uint32_t group); /* 0 for a group there is not */
 
 /* The same for slots and both spare buffers together: finds the spare size
  * that lets the fewest uses miss. Returns it, or 0 if budget is too small. */
 uint64_t nx_experts_fit(struct nx_experts *, uint32_t layers, uint64_t budget);
 
-/* The memory of a layer's slots, and the two spare buffers. */
-void nx_experts_place(struct nx_experts *, uint32_t layer, uint8_t *memory);
+/* The memory of a group's slots, and the two spare buffers. What a group has
+ * beyond nx_experts_bytes() are slots only while it is lent, apart from a part
+ * that is kept. The spare buffers may be there. */
+bool nx_experts_place(struct nx_experts *, uint32_t group, uint8_t *memory, uint64_t bytes);
+void nx_experts_keep(struct nx_experts *, uint32_t group, uint64_t from, uint64_t bytes);
 void nx_experts_spare(struct nx_experts *, uint8_t *a, uint8_t *b, uint64_t bytes);
+
+/* Lends the memory of batches to experts, or takes it back: before the first
+ * step of up to 15 tokens, and before anything of a batch is written. The GPU
+ * must be idle, and the pager must have answered everything. */
+bool nx_experts_lend(struct nx_experts *, bool on);
 
 /* Waits until nothing writes to that memory any more, so that it can go. */
 void nx_experts_quiet(struct nx_experts *);
@@ -80,7 +95,7 @@ bool nx_experts_load(struct nx_experts *);
 bool nx_experts_need(struct nx_experts *, uint32_t layer, const uint16_t *ids, uint32_t count, uint16_t *slots);
 
 /* The slot of every expert a batch used, uses[e] times each. Slots from
- * nx_experts_slots() on are in spare buffer layer % 2. Afterwards, call
+ * nx_experts_slots() on are in spare buffer layer % 2, not in lent memory. Then call
  * nx_experts_after() to read ahead for the next layer. */
 bool nx_experts_batch(struct nx_experts *, uint32_t layer, uint32_t tokens, const uint32_t uses[NX_EXPERTS], uint16_t slots[NX_EXPERTS]);
 bool nx_experts_after(struct nx_experts *, uint32_t layer, uint32_t layers, uint32_t tokens);

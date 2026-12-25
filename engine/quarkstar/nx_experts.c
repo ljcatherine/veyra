@@ -33,12 +33,21 @@ static const double DECAY = 0.995;
 struct ticket { atomic_int left; atomic_bool failed; };
 struct part { uint64_t at; const uint8_t *from; uint8_t *to; uint32_t bytes; struct ticket *ticket; }; /* from a file, or from memory */
 
-struct pool {
-    uint32_t slots;
-    uint8_t *memory;
-    uint16_t slot[NX_EXPERTS], expert[NX_EXPERTS]; /* where an expert is, and what a slot holds */
-    double score[NX_EXPERTS], gain;                /* recent uses a token, in units that grow */
+struct pool { /* the experts of a layer */
+    uint32_t group, slots;          /* where they live, and how many slots the layer brought there */
+    uint32_t here, least;           /* of them in slots that stay, and how many a batch needs there */
+    uint16_t slot[NX_EXPERTS];      /* where an expert is */
+    double score[NX_EXPERTS], gain; /* recent uses a token, in units that grow */
     uint32_t mark[NX_EXPERTS], step;
+};
+
+/* Layers with records of one size share their slots. Behind those that stay
+ * are slots that experts only have while tokens are generated. */
+enum { EMPTY = 0xffff, CLOSED = 0xfffe, KEPT = 0xfffd }; /* no expert, and may there be one? KEPT: never */
+struct group {
+    uint8_t *memory;
+    uint32_t record, slots, all;
+    uint16_t *holds; /* layer * 256 + expert */
 };
 
 struct spare { /* experts of one layer on their way through a batch */
@@ -57,6 +66,9 @@ struct nx_experts {
     int fd[PIECES], pieces, threads;
     uint64_t size, spare_bytes;
     struct pool pool[NX_EXPERT_LAYERS];
+    struct group group[NX_EXPERT_LAYERS];
+    uint32_t layers, groups;
+    bool lent;
     struct spare spare[2];
     uint32_t alone, alone_slots; /* nx_experts_alone(), or NX_EXPERT_LAYERS */
     int settle; /* a layer whose spare experts may take slots once the GPU is done with it */
@@ -164,6 +176,9 @@ static void *thread_main(void *arg) {
 /* Splits a copy into parts, which the console reads side by side. */
 static void submit(struct nx_experts *x, struct ticket *t, uint64_t at, const uint8_t *from, uint8_t *to, uint64_t bytes) {
     const uint64_t parts = (bytes + PART - 1) / PART, each = (bytes + parts * BLOCK - 1) / (parts * BLOCK) * BLOCK;
+#ifdef NX_EXPERTS_DRY
+    return; /* a trace is replayed for its misses alone */
+#endif
     pthread_mutex_lock(&x->mu);
     for (uint64_t done = 0, end, k = 1; done < bytes; done = end, k++) {
         end = k * each;
@@ -272,6 +287,7 @@ void nx_experts_close(struct nx_experts *x) {
     pthread_cond_broadcast(&x->wake);
     pthread_mutex_unlock(&x->mu);
     for (int i = 0; i < x->threads; i++) pthread_join(x->thread[i], NULL);
+    for (uint32_t i = 0; i < NX_EXPERT_LAYERS; i++) free(x->group[i].holds);
     free(x->stacks);
     for (int i = 0; i < x->pieces; i++) close(x->fd[i]);
     free(x->head);
@@ -294,6 +310,29 @@ void nx_experts_alone(struct nx_experts *x, uint32_t layer, uint32_t slots) {
     x->alone_slots = slots < 8 ? 8 : slots < NX_EXPERTS ? slots : NX_EXPERTS;
 }
 
+/* One buffer for all slots of a record size, or several if it got too large
+ * for one binding, lent memory included. */
+static void share(struct nx_experts *x, uint32_t layers) {
+    for (uint32_t i = 0; i < NX_EXPERT_LAYERS; i++) free(x->group[i].holds);
+    memset(x->group, 0, sizeof x->group);
+    x->groups = 0, x->layers = layers;
+    for (uint32_t l = 0; l < layers; l++) x->pool[l].group = NONE;
+    for (uint32_t l = 0; l < layers; l++) {
+        const uint32_t record = x->head->layer[l].record;
+        uint64_t bytes = 0;
+        uint32_t n = 0, i = 0;
+        if (x->pool[l].group != NONE) continue;
+        for (uint32_t k = l; k < layers; k++) if (x->head->layer[k].record == record) bytes += (uint64_t)x->pool[k].slots * record, n++;
+        const uint32_t parts = (uint32_t)(bytes / NX_EXPERT_GROUP) + 1;
+        for (uint32_t k = l; k < layers; k++) {
+            if (x->head->layer[k].record != record) continue;
+            struct group *g = &x->group[x->pool[k].group = x->groups + i++ * parts / n];
+            g->record = record, g->slots += x->pool[k].slots;
+        }
+        x->groups += parts;
+    }
+}
+
 uint64_t nx_experts_plan(struct nx_experts *x, uint32_t layers, uint64_t budget, uint64_t spare) {
     static struct offer offers[NX_EXPERT_LAYERS * NX_EXPERTS];
     uint32_t n = 0;
@@ -310,7 +349,7 @@ uint64_t nx_experts_plan(struct nx_experts *x, uint32_t layers, uint64_t budget,
         const uint64_t through = spare / e->record;
         uint32_t least = through >= NX_EXPERTS ? 0 : NX_EXPERTS - (uint32_t)through;
         if (least < 128) least = 128; /* a few tokens choose at most 120 */
-        x->pool[l].slots = least;
+        x->pool[l].slots = x->pool[l].least = least;
         used += (uint64_t)least * e->record;
         for (uint32_t i = least; i < NX_EXPERTS; i++) offers[n++] = (struct offer){(double)e->use[e->order[i]] / e->record, (uint16_t)l};
     }
@@ -326,6 +365,7 @@ uint64_t nx_experts_plan(struct nx_experts *x, uint32_t layers, uint64_t budget,
         p->gain = 1;
         for (uint32_t e = 0; e < NX_EXPERTS; e++) p->score[e] = x->head->layer[l].use[e], p->slot[e] = NONE;
     }
+    share(x, layers);
     return used;
 }
 
@@ -353,8 +393,27 @@ void nx_experts_quiet(struct nx_experts *x) {
     for (int i = 0; i < 2; i++) finish_spare(&x->spare[i]), x->spare[i].layer = -1;
 }
 
-uint32_t nx_experts_slots(const struct nx_experts *x, uint32_t layer) { return x->pool[layer].slots; }
-void nx_experts_place(struct nx_experts *x, uint32_t layer, uint8_t *memory) { x->pool[layer].memory = memory; }
+uint32_t nx_experts_group(const struct nx_experts *x, uint32_t layer) { return x->pool[layer].group; }
+uint32_t nx_experts_slots(const struct nx_experts *x, uint32_t layer) { return x->group[x->pool[layer].group].slots; }
+uint64_t nx_experts_bytes(const struct nx_experts *x, uint32_t group) {
+    return group < x->groups ? (uint64_t)x->group[group].slots * x->group[group].record : 0;
+}
+
+bool nx_experts_place(struct nx_experts *x, uint32_t group, uint8_t *memory, uint64_t bytes) {
+    struct group *g = &x->group[group];
+    g->memory = memory;
+    g->all = (uint32_t)(bytes / g->record);
+    free(g->holds);
+    if (!(g->holds = malloc((g->all + 1) * sizeof *g->holds)) || g->all < g->slots) return false;
+    for (uint32_t i = 0; i < g->all; i++) g->holds[i] = i < g->slots ? EMPTY : CLOSED;
+    return true;
+}
+
+void nx_experts_keep(struct nx_experts *x, uint32_t group, uint64_t from, uint64_t bytes) {
+    struct group *g = &x->group[group];
+    for (uint32_t i = g->slots; i < g->all; i++)
+        if ((uint64_t)i * g->record < from + bytes && from < (uint64_t)(i + 1) * g->record) g->holds[i] = KEPT;
+}
 
 void nx_experts_spare(struct nx_experts *x, uint8_t *a, uint8_t *b, uint64_t bytes) {
     x->spare[0].memory = a;
@@ -373,12 +432,16 @@ static uint32_t content(const struct nx_expert_layer *e) { return e->bytes[0] + 
 
 bool nx_experts_load(struct nx_experts *x) {
     struct ticket t = {0};
-    for (uint32_t l = 0; l < x->head->layers; l++) {
+    uint32_t next[NX_EXPERT_LAYERS] = {0};
+    for (uint32_t l = 0; l < x->layers; l++) {
         struct pool *p = &x->pool[l];
+        struct group *g = &x->group[p->group];
         const struct nx_expert_layer *e = &x->head->layer[l];
-        if (!p->slots || !p->memory) continue;
-        for (uint32_t i = 0; i < p->slots; i++) p->expert[i] = e->order[i], p->slot[e->order[i]] = (uint16_t)i;
-        submit(x, &t, e->offset, NULL, p->memory, (uint64_t)p->slots * e->record);
+        const uint32_t first = next[p->group];
+        if (!g->holds) return finish(&t) && false;
+        for (uint32_t i = 0; i < p->slots; i++) g->holds[first + i] = (uint16_t)(l * NX_EXPERTS + e->order[i]), p->slot[e->order[i]] = (uint16_t)(first + i);
+        next[p->group] += p->here = p->slots;
+        submit(x, &t, e->offset, NULL, g->memory + (uint64_t)first * e->record, (uint64_t)p->slots * e->record);
     }
     return finish(&t);
 }
@@ -390,22 +453,58 @@ static void age(struct pool *p, uint32_t tokens) {
     p->gain = 1;
 }
 
-/* The slot used least of late, apart from those this step needs. */
-static uint32_t least_used(const struct pool *p, bool any) {
+/* Recent uses a token, which compares across layers. */
+static double worth(const struct nx_experts *x, uint32_t held) {
+    const struct pool *p = &x->pool[held / NX_EXPERTS];
+    return p->score[held % NX_EXPERTS] / p->gain;
+}
+
+/* The slot for another expert of a layer: an empty one, or the one used least
+ * of late. Experts this step needs stay, those of the layer the GPU is busy
+ * with too, and other layers keep as many as a batch needs. */
+static uint32_t least_used(const struct nx_experts *x, uint32_t layer, bool step, int busy, uint32_t end) {
+    const struct group *g = &x->group[x->pool[layer].group];
+    double unit[NX_EXPERT_LAYERS], least = 0;
+    bool stay[NX_EXPERT_LAYERS];
     uint32_t best = NONE;
-    for (uint32_t i = 0; i < p->slots; i++)
-        if ((any || p->mark[p->expert[i]] != p->step) && (best == NONE || p->score[p->expert[i]] < p->score[p->expert[best]])) best = i;
+    for (uint32_t l = 0; l < x->layers; l++) {
+        unit[l] = 1 / x->pool[l].gain;
+        stay[l] = l != layer && x->pool[l].here <= x->pool[l].least;
+    }
+    for (uint32_t i = 0; i < end; i++) {
+        const uint32_t held = g->holds[i], l = held / NX_EXPERTS, e = held % NX_EXPERTS;
+        if (held == EMPTY) return i;
+        if (held >= KEPT || (int)l == busy || (i < g->slots && stay[l])) continue;
+        const struct pool *p = &x->pool[l];
+        if (step && l == layer && p->mark[e] == p->step) continue;
+        const double score = p->score[e] * unit[l];
+        if (best == NONE || score < least) best = i, least = score;
+    }
     return best;
 }
 
+/* Gives a slot to an expert. Its bytes are the caller's business. */
+static void give(struct nx_experts *x, uint32_t layer, uint32_t expert, uint32_t at) {
+    struct group *g = &x->group[x->pool[layer].group];
+    const uint32_t held = g->holds[at];
+    if (held < KEPT) {
+        x->pool[held / NX_EXPERTS].slot[held % NX_EXPERTS] = NONE;
+        if (at < g->slots) x->pool[held / NX_EXPERTS].here--;
+    }
+    g->holds[at] = (uint16_t)(layer * NX_EXPERTS + expert);
+    x->pool[layer].slot[expert] = (uint16_t)at;
+    if (at < g->slots) x->pool[layer].here++;
+}
+
 /* After a batch, spare experts used more than the least used slots take their
- * place. The GPU has to be done with the layer. */
-static bool settle(struct nx_experts *x) {
+ * place. The GPU has to be done with the layer, but may be busy with another. */
+static bool settle(struct nx_experts *x, int busy) {
     const int l = x->settle;
     x->settle = -1;
     if (l < 0 || x->spare[l % 2].layer != l) return true;
     struct spare *s = &x->spare[l % 2];
     struct pool *p = &x->pool[l];
+    struct group *g = &x->group[p->group];
     const struct nx_expert_layer *e = &x->head->layer[l];
     struct ticket t = {0};
     bool ok = finish_spare(s);
@@ -413,17 +512,45 @@ static bool settle(struct nx_experts *x) {
         uint32_t best = NONE;
         for (uint32_t i = 0; i < s->count; i++)
             if (s->expert[i] != NONE && p->slot[s->expert[i]] == NONE && (best == NONE || p->score[s->expert[i]] > p->score[s->expert[best]])) best = i;
-        const uint32_t worst = least_used(p, true);
-        if (best == NONE || worst == NONE || p->score[s->expert[best]] <= 1.1 * p->score[p->expert[worst]]) break;
-        p->slot[p->expert[worst]] = NONE;
-        p->expert[worst] = s->expert[best];
-        p->slot[s->expert[best]] = (uint16_t)worst;
-        submit(x, &t, 0, s->memory + (uint64_t)best * e->record, p->memory + (uint64_t)worst * e->record, content(e));
+        if (best == NONE) break;
+        const uint32_t worst = least_used(x, (uint32_t)l, false, busy, g->slots);
+        if (worst == NONE || (g->holds[worst] < KEPT && p->score[s->expert[best]] / p->gain <= 1.1 * worth(x, g->holds[worst]))) break;
+        give(x, (uint32_t)l, s->expert[best], worst);
+        submit(x, &t, 0, s->memory + (uint64_t)best * e->record, g->memory + (uint64_t)worst * e->record, content(e));
         x->stats.moved++;
     }
     ok = finish(&t) && ok;
     s->layer = -1;
     return ok;
+}
+
+/* The caller has seen to it that nobody asks for experts and the GPU is idle. */
+bool nx_experts_lend(struct nx_experts *x, bool on) {
+    struct ticket t = {0};
+    if (x->lent == on) return true;
+    bool ok = settle(x, -1);
+    nx_experts_quiet(x); /* the spare buffers are part of what is lent */
+    for (uint32_t i = 0; i < x->groups; i++) {
+        struct group *g = &x->group[i];
+        while (!on) { /* those worth it move to slots that stay */
+            uint32_t best = NONE;
+            for (uint32_t k = g->slots; k < g->all; k++)
+                if (g->holds[k] < KEPT && (best == NONE || worth(x, g->holds[k]) > worth(x, g->holds[best]))) best = k;
+            if (best == NONE) break;
+            const uint32_t held = g->holds[best], l = held / NX_EXPERTS, at = least_used(x, l, false, -1, g->slots);
+            if (at == NONE || (g->holds[at] < KEPT && worth(x, held) <= 1.1 * worth(x, g->holds[at]))) {
+                x->pool[l].slot[held % NX_EXPERTS] = NONE;
+            } else {
+                give(x, l, held % NX_EXPERTS, at);
+                submit(x, &t, 0, g->memory + (uint64_t)best * g->record, g->memory + (uint64_t)at * g->record, content(&x->head->layer[l]));
+                x->stats.moved++;
+            }
+            g->holds[best] = CLOSED;
+        }
+        for (uint32_t k = g->slots; k < g->all; k++) if (g->holds[k] != KEPT) g->holds[k] = on ? EMPTY : CLOSED;
+    }
+    x->lent = on;
+    return finish(&t) && ok;
 }
 
 static void account(struct nx_experts *x, uint32_t missed, uint64_t bytes, double begin) {
@@ -437,10 +564,11 @@ static void account(struct nx_experts *x, uint32_t missed, uint64_t bytes, doubl
 bool nx_experts_need(struct nx_experts *x, uint32_t layer, const uint16_t *ids, uint32_t count, uint16_t *slots) {
     const double begin = now();
     struct pool *p = &x->pool[layer];
+    struct group *g = &x->group[p->group];
     const struct nx_expert_layer *e = &x->head->layer[layer];
     struct ticket t = {0};
     uint32_t missed = 0;
-    if (!settle(x)) return false;
+    if (!settle(x, -1)) return false; /* the GPU waits, it reads no expert now */
     age(p, (count + 7) / 8);
     p->step++;
     for (uint32_t i = 0; i < count; i++) {
@@ -450,12 +578,10 @@ bool nx_experts_need(struct nx_experts *x, uint32_t layer, const uint16_t *ids, 
     }
     for (uint32_t i = 0; i < count; i++) {
         if (p->slot[ids[i]] == NONE) {
-            const uint32_t at = least_used(p, false);
+            const uint32_t at = least_used(x, layer, true, -1, g->all);
             if (at == NONE) { finish(&t); return false; }
-            p->slot[p->expert[at]] = NONE;
-            p->expert[at] = ids[i];
-            p->slot[ids[i]] = (uint16_t)at;
-            submit(x, &t, offset_of(x, layer, ids[i]), NULL, p->memory + (uint64_t)at * e->record, content(e));
+            give(x, layer, ids[i], at);
+            submit(x, &t, offset_of(x, layer, ids[i]), NULL, g->memory + (uint64_t)at * e->record, content(e));
             missed++;
         }
         slots[i] = p->slot[ids[i]];
@@ -466,8 +592,12 @@ bool nx_experts_need(struct nx_experts *x, uint32_t layer, const uint16_t *ids, 
     return ok;
 }
 
+static void call_off(struct nx_experts *x, struct spare *s, const uint32_t uses[NX_EXPERTS]);
+
 /* Empties a spare buffer for another layer. */
 static bool take_spare(struct nx_experts *x, struct spare *s, uint32_t layer) {
+    static const uint32_t none[NX_EXPERTS];
+    call_off(x, s, none); /* what a layer never asked for need not be waited for */
     const bool ok = finish_spare(s);
     s->layer = (int)layer, s->count = 0;
     s->room = (uint32_t)(x->spare_bytes / x->head->layer[layer].record);
@@ -509,8 +639,9 @@ bool nx_experts_batch(struct nx_experts *x, uint32_t layer, uint32_t tokens, con
     struct pool *p = &x->pool[layer];
     struct spare *s = &x->spare[layer % 2];
     uint32_t missed = 0;
+    if (x->lent) { fprintf(stderr, "nexus: a batch while its memory is lent to experts\n"); return false; }
     /* A settled layer has left its spare buffer, so that comes first. */
-    if (x->settle >= 0 && x->settle % 2 == (int)layer % 2 && !settle(x)) return false;
+    if (x->settle >= 0 && x->settle % 2 == (int)layer % 2 && !settle(x, -1)) return false;
     age(p, tokens);
     const double weight = (1 - pow(DECAY, tokens)) / tokens * p->gain;
     if (s->layer != (int)layer) {
@@ -530,7 +661,7 @@ bool nx_experts_batch(struct nx_experts *x, uint32_t layer, uint32_t tokens, con
             if (in_spare[e] == NONE) { fprintf(stderr, "nexus: no room for the experts of layer %u\n", layer); return false; }
             missed++;
         }
-        slots[e] = (uint16_t)(p->slots + in_spare[e]);
+        slots[e] = (uint16_t)(x->group[p->group].slots + in_spare[e]);
     }
     bool ok = true;
     for (uint32_t e = 0; e < NX_EXPERTS; e++) if (uses[e] && p->slot[e] == NONE) ok = finish(&s->ticket[in_spare[e]]) && ok;
@@ -540,10 +671,10 @@ bool nx_experts_batch(struct nx_experts *x, uint32_t layer, uint32_t tokens, con
 
 bool nx_experts_after(struct nx_experts *x, uint32_t layer, uint32_t layers, uint32_t tokens) {
     /* The GPU has reached this layer, so it is done with the one before. */
-    bool ok = settle(x);
+    bool ok = settle(x, (int)layer);
     x->settle = (int)layer;
     const uint32_t next = layer + 1;
-    if (tokens <= NX_LIST_TOKENS || next >= layers) return ok;
+    if (tokens <= NX_LIST_TOKENS || next >= layers || next == x->alone) return ok;
     struct pool *p = &x->pool[next];
     struct spare *s = &x->spare[next % 2];
     ok = take_spare(x, s, next) && ok;

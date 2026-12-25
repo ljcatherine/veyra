@@ -8,11 +8,18 @@
 
 enum { NX_POLLS = 16000000 }; /* about two seconds, then the GPU gives up */
 
+/* What only batches use lies behind the slots of a group, where experts may
+ * have it in between: both spare buffers, and the rows of a batch, one of them
+ * twice as wide. Any step uses the first rows, so those are never lent. */
+enum { NX_LENT = 8, NX_KEPT_ROWS = NX_LIST_TOKENS + 1 };
+
 static struct {
     struct nx_experts *x;
     struct nx_pager *pager;
     uint32_t layers;
-    q36_gpu_tensor *pool[NX_EXPERT_LAYERS], *spare[2], *mail, *map;
+    bool lent; /* now */
+    struct { uint64_t bytes, at; uint32_t group; } part[NX_LENT];
+    q36_gpu_tensor *pool[NX_EXPERT_LAYERS], *mail, *map; /* a pool for each group */
     q36_vk_kernel page[4], row[2][32], tile[2][32][3];
     /* One lane for each row of an expert, and what writes its input. */
     q36_vk_kernel lanes[2][32], quant[2][32];
@@ -54,11 +61,12 @@ int q36_gpu_nx_quantize(q36_gpu_tensor *out, const q36_gpu_tensor *x, uint32_t i
     return ok;
 }
 
+static int nx_host_barrier_unlocked(void);
+
 static void nx_paged_free_unlocked(void) {
     nx_pager_stop(nx_paged.pager);
     if (nx_paged.x) nx_experts_quiet(nx_paged.x); /* readers may still be busy for the next layer */
     for (uint32_t i = 0; i < NX_EXPERT_LAYERS; i++) if (nx_paged.pool[i]) q36_vk_tensor_free_unlocked(nx_paged.pool[i]);
-    for (uint32_t i = 0; i < 2; i++) if (nx_paged.spare[i]) q36_vk_tensor_free_unlocked(nx_paged.spare[i]);
     if (nx_paged.mail) q36_vk_tensor_free_unlocked(nx_paged.mail);
     if (nx_paged.map) q36_vk_tensor_free_unlocked(nx_paged.map);
     for (uint32_t i = 0; i < 4; i++) q36_vk_kernel_destroy(&nx_paged.page[i]);
@@ -80,10 +88,42 @@ void q36_gpu_nx_experts_stop(void) {
     pthread_mutex_unlock(&q36_vk_mu);
 }
 
-/* Gives the experts of the first layers layers budget bytes, and fills them. */
-int q36_gpu_nx_experts_start(struct nx_experts *x, uint32_t layers, uint64_t budget) {
+/* The rows of a batch, number 0 to 5, or NULL if they need memory of their own.
+ * Only one session at a time may use them, and nothing may stay in them from
+ * one step to the next. */
+q36_gpu_tensor *q36_gpu_nx_rows(uint32_t number, uint64_t bytes) {
+    if (!nx_paged.pager || number + 2 >= NX_LENT || nx_paged.part[number + 2].bytes != bytes) return NULL;
+    q36_gpu_tensor *t = calloc(1, sizeof *t);
+    if (!t) return NULL;
+    const q36_gpu_tensor *pool = nx_paged.pool[nx_paged.part[number + 2].group];
+    /* A root of its own: shaders write it, unlike the weights before it. */
+    t->buffer = pool->buffer, t->data = pool->data, t->offset = nx_paged.part[number + 2].at;
+    t->bytes = bytes, t->alloc_bytes = t->offset + bytes;
+    t->device_local = t->borrowed = true;
+    return t;
+}
+
+/* Before a step: lends the memory of batches to experts, or takes it back. */
+int q36_gpu_nx_experts_lend(bool on) {
+    if (!nx_paged.pager || nx_paged.lent == on) return 1;
+    /* Nothing the GPU wrote may leave its cache once experts are there, and a
+     * wait for work that was sent off earlier would not see to that. */
+    pthread_mutex_lock(&q36_vk_mu);
+    int ok = nx_host_barrier_unlocked();
+    pthread_mutex_unlock(&q36_vk_mu);
+    ok = q36_gpu_synchronize() && ok;
+    /* The GPU has read every answer. The pager may still be reading ahead. */
+    while (nx_pager_behind(nx_paged.pager)) nx_cpu_relax();
+    nx_paged.lent = on;
+    return ok && nx_experts_lend(nx_paged.x, on);
+}
+
+/* Gives the experts of the first layers layers and batches of so many rows
+ * budget bytes together, and fills them. */
+int q36_gpu_nx_experts_start(struct nx_experts *x, uint32_t layers, uint64_t budget, uint32_t rows) {
     const struct nx_expert_header *h = nx_experts_header(x);
-    const uint64_t spare = layers <= h->layers ? nx_experts_fit(x, layers, budget) : 0;
+    const uint64_t of_rows = 7ull * 65536 * rows;
+    const uint64_t spare = layers <= h->layers && budget > of_rows ? nx_experts_fit(x, layers, budget - of_rows) : 0;
     if (!spare || nx_paged.x) {
         fprintf(stderr, "nexus: %.2f GiB is too little for the experts of %u layers\n", budget / 1073741824.0, layers);
         return 0;
@@ -98,22 +138,30 @@ int q36_gpu_nx_experts_start(struct nx_experts *x, uint32_t layers, uint64_t bud
     nx_paged.layers = layers;
     bool ok = true;
     uint64_t slots = 0;
-    for (uint32_t l = 0; ok && l < layers; l++) {
-        const uint64_t bytes = (uint64_t)nx_experts_slots(x, l) * h->layer[l].record;
-        slots += bytes;
-        q36_gpu_tensor *t = nx_paged.pool[l] = q36_vk_tensor_alloc_kind_unlocked(bytes, true, false);
-        ok = t && t->data;
-        if (ok) t->weight_only = true, nx_experts_place(x, l, t->data);
-        else fprintf(stderr, "nexus: no memory for the experts of layer %u, after %.2f GiB\n", l, (slots - bytes) / 1073741824.0);
+    /* Each part goes to the group that lacks most for what it gets. */
+    uint64_t lack[NX_EXPERT_LAYERS] = {0}, extra[NX_EXPERT_LAYERS] = {0};
+    for (uint32_t l = 0; l < layers; l++) lack[nx_experts_group(x, l)] += (uint64_t)NX_EXPERTS * h->layer[l].record;
+    for (uint32_t g = 0; g < layers; g++) lack[g] -= nx_experts_bytes(x, g);
+    for (uint32_t i = 0; i < NX_LENT; i++) {
+        const uint64_t bytes = nx_paged.part[i].bytes = i < 2 ? spare : 65536ull * rows * (i == 2 ? 2 : 1);
+        uint32_t to = 0;
+        for (uint32_t g = 1; g < layers && nx_experts_bytes(x, g); g++)
+            if ((double)lack[g] / (extra[g] + bytes + 1) > (double)lack[to] / (extra[to] + bytes + 1)) to = g;
+        nx_paged.part[i].group = to, nx_paged.part[i].at = nx_experts_bytes(x, to) + extra[to];
+        extra[to] += bytes;
     }
-    for (uint32_t i = 0; ok && i < 2; i++) {
-        q36_gpu_tensor *t = nx_paged.spare[i] = q36_vk_tensor_alloc_kind_unlocked(spare, true, false);
-        ok = t && t->data;
-        if (ok) t->weight_only = true;
-        else fprintf(stderr, "nexus: no memory for experts on the way\n");
+    for (uint32_t g = 0; ok && g < layers && nx_experts_bytes(x, g); g++) {
+        const uint64_t bytes = nx_experts_bytes(x, g) + extra[g];
+        q36_gpu_tensor *t = nx_paged.pool[g] = q36_vk_tensor_alloc_kind_unlocked(bytes, true, false);
+        ok = t && t->data && bytes <= q36_vk.props.limits.maxStorageBufferRange && nx_experts_place(x, g, t->data, bytes);
+        if (ok) t->weight_only = true, slots += nx_experts_bytes(x, g);
+        else fprintf(stderr, "nexus: no memory for %.2f GiB of experts in one piece, after %.2f GiB\n", bytes / 1073741824.0, slots / 1073741824.0);
     }
+    for (uint32_t i = 2; ok && rows && i < NX_LENT; i++)
+        nx_experts_keep(x, nx_paged.part[i].group, nx_paged.part[i].at, nx_paged.part[i].bytes / rows * (rows < NX_KEPT_ROWS ? rows : NX_KEPT_ROWS));
     if (ok) {
-        nx_experts_spare(x, nx_paged.spare[0]->data, nx_paged.spare[1]->data, spare);
+        nx_experts_spare(x, nx_paged.pool[nx_paged.part[0].group]->data + nx_paged.part[0].at,
+                         nx_paged.pool[nx_paged.part[1].group]->data + nx_paged.part[1].at, spare);
         nx_paged.mail = q36_vk_tensor_alloc_kind_unlocked(NX_MAIL_WORDS * 4, false, true);
         nx_paged.map = q36_vk_tensor_alloc_kind_unlocked(NX_EXPERTS * 4, true, true);
         ok = nx_paged.mail && nx_paged.map;
@@ -150,8 +198,8 @@ int q36_gpu_nx_experts_start(struct nx_experts *x, uint32_t layers, uint64_t bud
         const double seconds = (q36_vk_now_ns() - begin) * 1e-9;
         uint64_t all = 0;
         for (uint32_t l = 0; l < layers; l++) all += (uint64_t)NX_EXPERTS * h->layer[l].record;
-        fprintf(stderr, "nexus: %.2f of %.2f GiB of experts in memory, 2 x %.0f MiB on the way, read in %.1f s\n",
-                slots / 1073741824.0, all / 1073741824.0, spare / 1048576.0, seconds);
+        fprintf(stderr, "nexus: %.2f of %.2f GiB of experts in memory, 2 x %.0f MiB on the way and %.0f MiB of rows lent in between, read in %.1f s\n",
+                slots / 1073741824.0, all / 1073741824.0, spare / 1048576.0, of_rows / 1048576.0, seconds);
     } else {
         fprintf(stderr, "nexus: cannot load the experts\n");
         nx_paged_free_unlocked();
@@ -193,12 +241,13 @@ static int nx_expert_run_unlocked(uint32_t il, unsigned part, const q36_gpu_tens
     q36_vk_kernel *kernel = lanes ? &nx_paged.lanes[down][type] : tiles ? &nx_paged.tile[down][type][paths < 16 ? paths / 4 : 0] : &nx_paged.row[down][type];
     q36_gpu_tensor *tables = type == 21 || type == 29 ? q36_vk_iq_tables_unlocked() : q36_vk_ink_tables_unlocked();
     int ok = tables != NULL;
-    for (unsigned spare = 0; ok && spare < (tiles && slots < NX_EXPERTS ? 2u : 1u); spare++) {
-        q36_gpu_tensor *root = spare ? nx_paged.spare[il % 2] : nx_paged.pool[il];
-        q36_gpu_tensor weights = {.owner = root, .offset = at, .bytes = root->bytes - at};
+    for (unsigned spare = 0; ok && spare < (tiles ? 2u : 1u); spare++) {
+        q36_gpu_tensor *root = nx_paged.pool[spare ? nx_paged.part[il % 2].group : nx_experts_group(nx_paged.x, il)];
+        const uint64_t from = at + (spare ? nx_paged.part[il % 2].at : 0);
+        q36_gpu_tensor weights = {.owner = root, .offset = from, .bytes = root->bytes - from};
         const q36_gpu_tensor *b[5] = {&weights, in, out, tables, ids};
         const uint32_t p[7] = {paths ? paths : width, rows, width / 256 * nx_expert_block(type), down ? 2 : 1, l->record,
-                               spare ? slots : 0, spare ? 2 * NX_EXPERTS : slots};
+                               spare ? slots : 0, spare ? slots + NX_EXPERTS : slots};
         ok = q36_vk_run_unlocked(names[lanes ? 2 : tiles != 0][part], kernel, b, p, sizeof p, rows / (lanes ? 512 / (width / 256) : tiles ? 16 : 8),
                                  tiles ? tiles : 8, tiles ? 1 : tokens);
     }

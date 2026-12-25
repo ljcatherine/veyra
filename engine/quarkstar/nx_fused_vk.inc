@@ -12,13 +12,13 @@ static void nx_fused_free(void) {
 }
 
 /* A hyper-connection: norm, down to 260, and up again, for rows of 65536 bytes.
- * NX_HC=1 replaces the four small steps of single rows and gives the same bits.
- * NX_HC=2 also has a faster product for the matrix down. It adds in another
+ * NX_HC=1 replaces only the four small steps of single rows and gives the same bits.
+ * NX_HC=2, the default, also has a faster product for the matrix down. It adds in another
  * order, so generated and checked rows use it together. Gives 0 if the
  * hyper-connection is not of the kind these kernels know. */
 int q36_gpu_nx_hc(const struct nx_hc *h, const void *map, uint64_t size, uint32_t tokens) {
     const char *setting = getenv("NX_HC");
-    const int level = setting ? atoi(setting) : 0;
+    const int level = setting ? atoi(setting) : 2;
     if (level < 1 || !tokens || tokens > (level == 1 ? 1u : 16u) || !q36_vk.ink_tiled || q36_vk.subgroup_size != 64) return 0;
     const uint64_t last = (uint64_t)(tokens - 1) * 65536;
     if (!q36_gpu_tensor_range_ok(h->residual, last, 32768) || !q36_gpu_tensor_range_ok(h->normalized, last, 32768) ||
