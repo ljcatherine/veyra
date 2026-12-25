@@ -34,8 +34,8 @@ static void nx_inputs_forget(const q36_gpu_tensor *t) {
     for (unsigned i = 0; i < 3; i++) if (known[i]->x == t || known[i]->out == t) known[i]->x = NULL;
 }
 
-/* NX_ORDER=1 records independent work together, which needs what NX_ONCE does as well. */
-bool q36_gpu_nx_order(void) { return nx_setting("NX_ORDER", false); }
+/* NX_ORDER=1, the default, records independent work together, which needs what NX_ONCE does as well. */
+bool q36_gpu_nx_order(void) { return nx_setting("NX_ORDER", true); }
 bool q36_gpu_nx_once(void) { return nx_setting("NX_ONCE", true) || q36_gpu_nx_order(); }
 
 /* Queries, keys and values of a layer quantize the same input. The first one is
