@@ -1,8 +1,24 @@
 diff --git a/q36.c b/q36.c
-index c5bee3b..0f2d176 100644
+index c5bee3b..e91e08b 100644
 --- a/q36.c
 +++ b/q36.c
-@@ -2943,6 +2943,11 @@ static bool q36_tensor_row_to_float(const q36_model *m, const q36_tensor *t, uin
+@@ -37,6 +37,7 @@
+ #endif
+ #include <unistd.h>
+ 
++#include "nx_table.h"
+ #include "q36.h"
+ #include "q36_distributed.h"
+ #include "q36_mtp.h"
+@@ -361,6 +362,7 @@ typedef struct {
+     int ngram_fd;
+     bool ngram_dontcache;
+     char *ngram_path;
++    struct nx_table *ngram_table; /* reads n-gram rows with many threads */
+     q36_tensor ngram;
+     q36_tensor (*projection_views)[8];
+     const uint8_t *map;
+@@ -2943,6 +2945,11 @@ static bool q36_tensor_row_to_float(const q36_model *m, const q36_tensor *t, uin
      row_count = t->elements / t->dim[0];
      if (row >= row_count || !tensor_nbytes(t->type, t->dim[0], &row_bytes)) return false;
      src = m->map + t->abs_offset + row * row_bytes;
@@ -14,7 +30,7 @@ index c5bee3b..0f2d176 100644
      return q36_dequantize_row_from_ptr(t->type, src, dst, n);
  }
  
-@@ -2953,6 +2958,7 @@ static bool q36_tensor_row_ptr(const q36_model *m, const q36_tensor *t, uint64_t
+@@ -2953,6 +2960,7 @@ static bool q36_tensor_row_ptr(const q36_model *m, const q36_tensor *t, uint64_t
      row_count = t->elements / t->dim[0];
      if (row >= row_count || !tensor_nbytes(t->type, t->dim[0], &got_row_bytes)) return false;
      *src = m->map + t->abs_offset + row * got_row_bytes;
@@ -22,8 +38,24 @@ index c5bee3b..0f2d176 100644
      if (row_bytes) *row_bytes = got_row_bytes;
      return true;
  }
-@@ -4465,8 +4471,15 @@ static void model_open(q36_model *m, const char *path, bool graph_mapping) {
+@@ -4384,6 +4392,7 @@ static bool model_get_array(const q36_model *m, const char *key, q36_array_ref *
+ static void model_close(q36_model *m) {
+     if (!m) return;
+     free(m->ngram_path);
++    nx_table_close(m->ngram_table);
+     free(m->projection_views);
+     free(m->kv);
+     free(m->tensors);
+@@ -4460,13 +4469,22 @@ static void model_open(q36_model *m, const char *path, bool graph_mapping) {
+     memset(m, 0, sizeof(*m));
+     m->fd = -1;
+     m->ngram_fd = -1;
+-    fd = open(path, O_RDONLY);
++    uint64_t whole = 0;
++    fd = nx_pieces_open(path, &whole);
+     if (fd == -1) q36_die_errno("cannot open model", path);
      if (fstat(fd, &st) == -1) q36_die_errno("cannot stat model", path);
++    st.st_size = (off_t)whole;
      if (st.st_size < 32) q36_die("model file is too small to be GGUF");
      if ((uintmax_t)st.st_size > SIZE_MAX) q36_die("model file is too large to map");
 -    map = mmap(NULL, (size_t)st.st_size, PROT_READ, graph_mapping ? MAP_SHARED : MAP_PRIVATE, fd, 0);
@@ -40,7 +72,7 @@ index c5bee3b..0f2d176 100644
      m->fd = fd;
      m->map = map;
      m->size = (uint64_t)st.st_size;
-@@ -4479,6 +4492,12 @@ static void model_open(q36_model *m, const char *path, bool graph_mapping) {
+@@ -4479,6 +4497,12 @@ static void model_open(q36_model *m, const char *path, bool graph_mapping) {
      if (m->version != 3) q36_die("only GGUF v3 is supported");
      parse_metadata(m, &c);
      parse_tensors(m, &c);
@@ -53,7 +85,7 @@ index c5bee3b..0f2d176 100644
  }
  
  static q36_tensor *model_find_tensor(const q36_model *m, const char *name) {
-@@ -5710,9 +5729,12 @@ static uint64_t q36_model_fingerprint(const q36_model *m, bool skip_draft) {
+@@ -5710,9 +5734,12 @@ static uint64_t q36_model_fingerprint(const q36_model *m, bool skip_draft) {
      for (uint64_t i = 0; i < m->n_tensors; i++) {
          const q36_tensor *t = &m->tensors[i];
          if (t->bytes < 32 || (skip_draft && q36_tensor_in_draft_layer(t))) continue;
@@ -68,7 +100,7 @@ index c5bee3b..0f2d176 100644
      }
      return hash;
  }
-@@ -6382,7 +6404,8 @@ static bool q36_vulkan_set_model_spans(const q36_engine *e) {
+@@ -6382,7 +6409,8 @@ static bool q36_vulkan_set_model_spans(const q36_engine *e) {
          offsets[count] = t->abs_offset;
          sizes[count] = t->bytes;
  #ifndef Q36_METAL
@@ -78,7 +110,7 @@ index c5bee3b..0f2d176 100644
              sizes[count] = q36_gpu_inkling_f32_weight_bytes(e->model.map + t->abs_offset, t->bytes);
  #endif
          if (sizes[count] > max_bytes) max_bytes = sizes[count];
-@@ -6445,11 +6468,15 @@ static bool q36_vulkan_prewarm_weights(const q36_engine *e) {
+@@ -6445,11 +6473,15 @@ static bool q36_vulkan_prewarm_weights(const q36_engine *e) {
      if (e->distributed.role == Q36_DISTRIBUTED_WORKER && getenv("Q36_RESIDENT_WEIGHT_FD"))
          input_fd = atoi(getenv("Q36_RESIDENT_WEIGHT_FD"));
  #endif
@@ -213,6 +245,59 @@ index 83772cb..4da1119 100644
      if (t->dim[0]!=x || (y ? t->ndim!=2 || t->dim[1]!=y || !matrix :
                                t->ndim!=1 || t->type!=Q36_TENSOR_F32)) {
          fprintf(stderr,"q36: invalid Muse tensor %s\n",key);
+diff --git a/q36_qwen4.inc b/q36_qwen4.inc
+index b0646c9..fa031ac 100644
+--- a/q36_qwen4.inc
++++ b/q36_qwen4.inc
+@@ -90,7 +90,48 @@ static void q36_q4_matvec(const q36_model *m, const q36_tensor *t, const float *
+     q36_q4_matvec_rows(m, t, 0, t->ndim >= 2 ? t->dim[1] : 1, x, out);
+ }
+ 
++typedef struct {
++    const q36_model *m;
++    const uint8_t *raw;
++    uint64_t bytes;
++    float *out;
++    uint32_t stride;
++    bool ok;
++} q36_q4_ngram_unpack;
++
++static void q36_q4_ngram_unpack_tokens(void *arg, uint64_t first, uint64_t end) {
++    q36_q4_ngram_unpack *u = arg;
++    const uint64_t width = u->m->ngram.dim[0];
++    for (uint64_t i = first * 16; i < end * 16; i++)
++        if (!q36_dequantize_row_from_ptr(u->m->ngram.type, u->raw + i * u->bytes, u->out + i / 16 * u->stride + i % 16 * width, width))
++            __atomic_store_n(&u->ok, false, __ATOMIC_RELAXED);
++}
++
++/* All 16 rows of each token at once: the drive answers many reads in the time of one. */
++static bool q36_q4_ngram_tokens(const q36_model *m, const uint32_t *rows, uint32_t tokens, float *out, uint32_t stride) {
++    uint64_t bytes, width = m->ngram.dim[0];
++    if (!m->ngram_table || !width || width > 160 || !tensor_nbytes(m->ngram.type, width, &bytes) || bytes > 640) return false;
++    const uint32_t count = tokens * 16;
++    uint64_t *offsets = xmalloc(count * sizeof(*offsets));
++    uint8_t *raw = xmalloc(count * bytes);
++    bool ok = true;
++    for (uint32_t i = 0; ok && i < count; i++) {
++        ok = rows[i] < m->ngram.dim[1];
++        offsets[i] = m->ngram.abs_offset + rows[i] * bytes;
++    }
++    ok = ok && nx_table_read(m->ngram_table, offsets, count, (uint32_t)bytes, raw);
++    if (ok) {
++        q36_q4_ngram_unpack u = {m, raw, bytes, out, stride, true};
++        q36_parallel_for_rows(tokens, 64, g_q36_q4_threads, q36_q4_ngram_unpack_tokens, &u);
++        ok = u.ok;
++    }
++    free(offsets);
++    free(raw);
++    return ok;
++}
++
+ static bool q36_q4_ngram_read(const q36_model *m, const uint32_t *rows, uint32_t count, float *out) {
++    if (m->ngram_table && count == 16) return q36_q4_ngram_tokens(m, rows, 1, out, 0);
+     uint64_t stride;
+     uint64_t width = m->ngram.dim[0];
+     if (!width || width > 160 || !tensor_nbytes(m->ngram.type, width, &stride) || stride > 640) return false;
 diff --git a/q36_qwen4_batch.inc b/q36_qwen4_batch.inc
 index 3eb2f72..f23c5ff 100644
 --- a/q36_qwen4_batch.inc
@@ -233,10 +318,49 @@ index 3eb2f72..f23c5ff 100644
              q36_route_observe(s,il,ids,Q36_N_EXPERT_USED);
              q36_route_prefetch(s,il,g->row[t][Q4_X],NULL);
 diff --git a/q36_qwen4_gpu.inc b/q36_qwen4_gpu.inc
-index a1de424..824f1ed 100644
+index a1de424..432ac88 100644
 --- a/q36_qwen4_gpu.inc
 +++ b/q36_qwen4_gpu.inc
-@@ -695,13 +695,14 @@ static bool q36_q4_gpu_moe(q36_q4_gpu *g, const q36_model *m, const q36_layer_we
+@@ -267,6 +267,11 @@ static void q36_q4_gather_rows(void *arg, uint64_t first, uint64_t end) {
+     }
+ }
+ 
++static void q36_q4_gather_tokens(q36_q4_gather *c, uint32_t tokens, int threads) {
++    if (c->m->ngram_table) memset(c->ok,q36_q4_ngram_tokens(c->m,c->rows,tokens,c->out,c->stride),tokens*16);
++    else q36_parallel_for_rows(tokens*16,1,threads,q36_q4_gather_rows,c);
++}
++
+ typedef struct q36_q4_ple_reader {
+     pthread_t thread;
+     pthread_mutex_t mu;
+@@ -283,7 +288,7 @@ static void *q36_q4_ple_reader_run(void *arg) {
+         if (reader->stop) break;
+         q36_q4_gather *job=reader->job;
+         pthread_mutex_unlock(&reader->mu);
+-        q36_parallel_for_rows(16,1,g_q36_q4_threads,q36_q4_gather_rows,job);
++        q36_q4_gather_tokens(job,1,g_q36_q4_threads);
+         pthread_mutex_lock(&reader->mu);
+         reader->job=NULL;
+         pthread_cond_signal(&reader->wake);
+@@ -330,7 +335,7 @@ typedef struct q36_q4_ple_prefetch {
+ 
+ static void *q36_q4_ple_prefetch_run(void *arg) {
+     q36_q4_ple_prefetch *p=arg;
+-    q36_parallel_for_rows(p->tokens*16,1,p->threads,q36_q4_gather_rows,&p->gather);
++    q36_q4_gather_tokens(&p->gather,p->tokens,p->threads);
+     return NULL;
+ }
+ 
+@@ -388,7 +393,7 @@ static bool q36_q4_gpu_gather(q36_q4_gpu *g, const q36_model *m, q36_q4_state *s
+         memcpy(prev,st->ple_prev,sizeof(prev));
+         for (uint32_t t=0;t<n;t++) q36_q4_ple_step(tokens[t],prev,rows+16*t);
+         q36_q4_gather c={.m=m,.rows=rows,.out=out,.stride=16384};
+-        q36_parallel_for_rows(n*16,1,g_q36_q4_threads,q36_q4_gather_rows,&c);
++        q36_q4_gather_tokens(&c,n,g_q36_q4_threads);
+         if (!q36_q4_gather_ok(&c,n)) return false;
+     }
+     memcpy(st->ple_prev,prev,sizeof(prev));
+@@ -695,13 +700,14 @@ static bool q36_q4_gpu_moe(q36_q4_gpu *g, const q36_model *m, const q36_layer_we
          l->ffn_up_exps->type==Q36_TENSOR_Q4_K && l->ffn_down_exps->type==Q36_TENSOR_Q4_K;
      bool fused=(fast_draft || q36_q4_gpu_experts_supported(l)) && g->resident && !s->engine->ssd_streaming &&
          q36_gpu_qwen4_native() && (!routed || strcmp(routed,"0"));
@@ -253,7 +377,7 @@ index a1de424..824f1ed 100644
              q36_route_observe(s,il,ids,K);
              q36_route_prefetch(s,il,g->v[Q4_X],NULL);
 diff --git a/q36_qwen4_model.inc b/q36_qwen4_model.inc
-index 8159928..c62bed3 100644
+index 8159928..6357f80 100644
 --- a/q36_qwen4_model.inc
 +++ b/q36_qwen4_model.inc
 @@ -317,7 +317,9 @@ static bool q36_q4_ngram_valid(const q36_tensor *t) {
@@ -266,6 +390,22 @@ index 8159928..c62bed3 100644
      q36_tensor *t = model_find_tensor(&other, "per_layer_token_embd.weight");
      bool ok = q36_q4_ngram_valid(t);
      if (ok) {
+@@ -325,6 +327,7 @@ static bool q36_q4_ngram_candidate(q36_model *m, const char *path) {
+         m->ngram = *t;
+         m->ngram.name = (q36_str){0};
+         q36_q4_ngram_fd(m,other.fd,path);
++        m->ngram_table = nx_table_open(path);
+         m->ngram_path = q36_strdup(path);
+         fprintf(stderr, "q36: disk-only n-grams: %s (%s)\n", path, tensor_type_name(t->type));
+     }
+@@ -345,6 +348,7 @@ static void q36_q4_open_ngrams(q36_model *m, const char *path) {
+         if (!q36_q4_ngram_valid(t)) q36_die("incompatible embedded n-gram tensor");
+         m->ngram = *t;
+         q36_q4_ngram_fd(m,m->fd,path);
++        m->ngram_table = nx_table_open(path);
+         return;
+     }
+     char resolved[PATH_MAX];
 diff --git a/q36_vulkan.c b/q36_vulkan.c
 index 11d5529..aaf62c6 100644
 --- a/q36_vulkan.c
