@@ -714,11 +714,12 @@ static int job_reads(int argc, char **argv) {
     const char *path = argv[1];
     if (vk_open()) return -1;
     struct stat st;
+    static char first[512];
+    const char *opened = path;
     int fd = open(path, O_RDONLY);
     if (fd < 0) { /* the name of a set of files: the first one gives the size */
-        char first[512];
         snprintf(first, sizeof first, "%s00", path);
-        fd = open(first, O_RDONLY);
+        fd = open(opened = first, O_RDONLY);
     }
     if (fd < 0 || fstat(fd, &st)) { printf("FAIL open %s: %s\n", path, strerror(errno)); return -1; }
     struct buf b;
@@ -759,7 +760,7 @@ static int job_reads(int argc, char **argv) {
         if (!strncmp(argv[a], "direct=", 7)) {
             open_flags = atoi(argv[a] + 7) ? O_RDONLY | O_DIRECT : O_RDONLY;
             close(fd);
-            fd = open(path, open_flags);
+            fd = open(opened, open_flags);
             printf("%s: %s\n", argv[a], fd < 0 ? strerror(errno) : "ok");
             if (fd < 0) return -1;
             continue;
