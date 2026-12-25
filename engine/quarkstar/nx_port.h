@@ -24,6 +24,10 @@ uint64_t nx_gguf_header_bytes(int fd);
 const uint8_t *nx_model_reserve(int fd, uint64_t size);
 void nx_model_release(const uint8_t *base);
 
+/* While on, a model opened on this thread gets addresses for its header only:
+ * enough for a table that is read from the file, whatever its size. */
+void nx_model_header_only(bool on);
+
 /* Loads [p, p + bytes) of a reserved model in place. Repeats cost nothing. */
 bool nx_model_need(const void *p, uint64_t bytes);
 

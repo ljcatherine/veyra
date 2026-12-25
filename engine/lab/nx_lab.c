@@ -624,6 +624,8 @@ static int job_spin(void) {
  * "sweep=N" moves each batch to the next N MiB of the file, as the layers of a
  * forward pass do; "files=N" to the next of N files, named FILE00, FILE01, ...;
  * "window=N" keeps each later run inside N MiB somewhere in the file;
+ * "pump=N:KIB:MIB" keeps N threads reading KIB at random within the file's first
+ * MIB from there on, to see whether other reads finish sooner in company;
  * "prio=N" sets this thread's priority (256 is the highest, 700 the default). */
 typedef struct { int64_t value; uint32_t state; } SceKernelAioResult;
 typedef struct { off_t offset; int64_t nbyte; void *buf; SceKernelAioResult *result; int32_t fd; } SceKernelAioRWRequest;
@@ -634,6 +636,22 @@ int scePthreadSetprio(pthread_t, int);
 
 static volatile bool stay_awake;
 static void *awake_main(void *arg) { while (stay_awake) _mm_pause(); return arg; }
+
+static struct { const char *path; size_t chunk; off_t bytes; volatile bool on; uint64_t reads; } pump;
+static void *pump_main(void *arg) {
+    int fd = open(pump.path, O_RDONLY);
+    void *to = NULL;
+    uint64_t x = (uint64_t)(uintptr_t)arg * 0x9e3779b97f4a7c15ull + 1;
+    if (fd < 0 || posix_memalign(&to, 1 << 16, pump.chunk)) return NULL;
+    while (pump.on) {
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        if (pread(fd, to, pump.chunk, (off_t)(x % (uint64_t)(pump.bytes / (off_t)pump.chunk)) * (off_t)pump.chunk) > 0)
+            __atomic_fetch_add(&pump.reads, 1, __ATOMIC_RELAXED);
+    }
+    free(to);
+    close(fd);
+    return NULL;
+}
 
 enum { READS = 4096, DEEPEST = 64 };
 struct random_reads { const char *path; int fd, own, files, *file; off_t base, bytes, size, sweep; size_t chunk, align; int *next; double *ms, stop; uint64_t seed; int failed; };
@@ -700,7 +718,8 @@ static int job_reads(int argc, char **argv) {
     static double ms[READS];
     uint64_t seed = (uint64_t)time(NULL);
     pthread_t busy[16];
-    int awake = 0;
+    int awake = 0, pumps = 0;
+    pthread_t pumping[32];
     off_t window = 0, sweep = 0;
     int files = 0, *file = NULL;
     for (int a = 2; a < argc; a++) {
@@ -714,6 +733,16 @@ static int job_reads(int argc, char **argv) {
                 if ((many[files] = open(name, O_RDONLY)) < 0) { printf("FAIL open %s: %s\n", name, strerror(errno)); return -1; }
             }
             file = many;
+            printf("%s\n", argv[a]);
+            continue;
+        }
+        if (!strncmp(argv[a], "pump=", 5)) {
+            unsigned n = 0, kib = 64, mib = 64;
+            sscanf(argv[a] + 5, "%u:%u:%u", &n, &kib, &mib);
+            pump.on = false;
+            while (pumps) pthread_join(pumping[--pumps], NULL);
+            pump.path = path, pump.chunk = (size_t)kib << 10, pump.bytes = (off_t)mib << 20, pump.on = true;
+            while (pumps < (int)n && pumps < 32) { pthread_create(&pumping[pumps], NULL, pump_main, (void *)(uintptr_t)(pumps + 1)); pumps++; }
             printf("%s\n", argv[a]);
             continue;
         }
@@ -742,6 +771,7 @@ static int job_reads(int argc, char **argv) {
             r.base = (off_t)(random_place(&r, 1 << 20) % (st.st_size - window)) & ~(off_t)((1 << 20) - 1);
             r.bytes = window;
         }
+        const uint64_t pumped = pump.reads;
         const bool poll = !strcmp(how, "poll"), gpu = poll || !strcmp(how, "gpu");
         if (gpu || !strcmp(how, "aio")) random_aio(&r, (int)depth, gpu ? b.p : heap, poll);
         else {
@@ -751,13 +781,15 @@ static int job_reads(int argc, char **argv) {
         }
         double s = now() - t0;
         int n = next < READS ? next : READS;
+        if (pumps) printf("[pump %.2f GB/s, %.0f/s] ", (double)(pump.reads - pumped) * pump.chunk / s / 1e9, (double)(pump.reads - pumped) / s);
         qsort(ms, (size_t)n, sizeof *ms, by_double);
         if (r.failed || !n) printf("%-18s FAIL 0x%x after %d reads\n", argv[a], (unsigned)r.failed, n);
         else printf("%-18s %.2f GB/s, %s p50 %.2f p95 %.2f max %.2f ms\n", argv[a], (double)r.chunk * n / s / 1e9,
                     gpu || !strcmp(how, "aio") ? "a batch" : "a read", ms[n / 2], ms[n * 95 / 100], ms[n - 1]);
     }
-    stay_awake = false;
+    stay_awake = pump.on = false;
     while (awake) pthread_join(busy[--awake], NULL);
+    while (pumps) pthread_join(pumping[--pumps], NULL);
     buf_free(&b);
     free(heap);
     close(fd);

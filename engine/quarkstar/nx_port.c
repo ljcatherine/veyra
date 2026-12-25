@@ -114,7 +114,14 @@ static bool commit(uint8_t *at, uint64_t bytes) {
 #endif
 }
 
+static _Thread_local bool header_only;
+void nx_model_header_only(bool on) { header_only = on; }
+
 const uint8_t *nx_model_reserve(int fd, uint64_t size) {
+    if (header_only) {
+        uint64_t header = nx_gguf_header_bytes(fd);
+        if (header && header < size) size = header;
+    }
     pthread_mutex_lock(&mu);
     struct model *m = NULL;
     for (int i = 0; i < MODELS && !m; i++) if (!models[i].base) m = &models[i];

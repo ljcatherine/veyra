@@ -252,6 +252,20 @@ index a1de424..824f1ed 100644
          if (!draft && q36_route_enabled(s)) {
              q36_route_observe(s,il,ids,K);
              q36_route_prefetch(s,il,g->v[Q4_X],NULL);
+diff --git a/q36_qwen4_model.inc b/q36_qwen4_model.inc
+index 8159928..c62bed3 100644
+--- a/q36_qwen4_model.inc
++++ b/q36_qwen4_model.inc
+@@ -317,7 +317,9 @@ static bool q36_q4_ngram_valid(const q36_tensor *t) {
+ 
+ static bool q36_q4_ngram_candidate(q36_model *m, const char *path) {
+     q36_model other;
++    nx_model_header_only(true);
+     model_open(&other, path, false);
++    nx_model_header_only(false);
+     q36_tensor *t = model_find_tensor(&other, "per_layer_token_embd.weight");
+     bool ok = q36_q4_ngram_valid(t);
+     if (ok) {
 diff --git a/q36_vulkan.c b/q36_vulkan.c
 index 11d5529..aaf62c6 100644
 --- a/q36_vulkan.c
