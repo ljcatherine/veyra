@@ -345,6 +345,52 @@ uint64_t nx_free_memory(uint64_t *largest) {
 }
 #endif
 
+static struct { uint32_t known, seen, before, made, quiet; bool asked; } kernels;
+
+static FILE *kernels_note(const char *mode) {
+    char path[512];
+    const char *folder = getenv("MESA_SHADER_CACHE_DIR");
+    if (!folder || !*folder || snprintf(path, sizeof path, "%s/mesa_shader_cache/nexus-kernels", folder) >= (int)sizeof path) return NULL;
+    if (mode) return fopen(path, mode);
+    remove(path);
+    return NULL;
+}
+
+uint32_t nx_kernels_known(void) {
+    char build[32] = "";
+    unsigned known = 0;
+    FILE *f = kernels_note("r");
+    if (f) {
+        if (fscanf(f, "%31[^\n]\n%x", build, &known) != 2 || strcmp(build, __DATE__ " " __TIME__)) known = 0;
+        fclose(f);
+    }
+    memset(&kernels, 0, sizeof kernels);
+    kernels.asked = true;
+    return kernels.known = known;
+}
+
+void nx_kernels_made(void) { kernels.made++; }
+
+void nx_kernels_ran(uint32_t rows) {
+    if (!kernels.asked) return;
+    kernels.quiet = kernels.made ? 0 : kernels.quiet + 1;
+    kernels.made = 0;
+    kernels.seen |= kernels.before;
+    kernels.before = rows <= 16 ? 1u << rows : rows >= 64;
+    if (kernels.quiet < 64 || !(kernels.seen & ~kernels.known)) return;
+    kernels.known |= kernels.seen;
+    FILE *f = kernels_note("w");
+    if (!f) return;
+    fprintf(f, "%s\n%x\n", __DATE__ " " __TIME__, (unsigned)kernels.known);
+    fclose(f);
+}
+
+void nx_kernels_forget(void) {
+    if (!kernels.asked) return; /* before there is a budget, larger pieces are tried first */
+    kernels_note(NULL);
+    kernels.known = kernels.seen = kernels.before = kernels.quiet = 0;
+}
+
 bool nx_route_tracing(void) {
     pthread_once(&trace_once, trace_open);
     return trace_file != NULL;

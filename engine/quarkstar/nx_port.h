@@ -51,6 +51,15 @@ void nx_model_io_stats(uint64_t *bytes, double *seconds);
  * piece (largest may be NULL). */
 uint64_t nx_free_memory(uint64_t *largest);
 
+/* Which steps ran with kernels that the driver now has in its cache: bit 0 for prompts, bit n for steps of n rows.
+ * The note lies in the driver's cache folder, so both are deleted together, and another build starts at 0. */
+uint32_t nx_kernels_known(void);
+/* A step of so many rows begins. The one before it counts once 64 steps in a row made no new kernel. */
+void nx_kernels_ran(uint32_t rows);
+void nx_kernels_made(void);
+/* Memory ran out: the next start keeps more back again. */
+void nx_kernels_forget(void);
+
 /* Barriers recorded for the GPU so far. */
 extern uint64_t nx_barriers;
 
