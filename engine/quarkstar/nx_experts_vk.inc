@@ -20,6 +20,7 @@ bool q36_gpu_nx_paged(void) { return nx_paged.pager != NULL; }
 
 static void nx_paged_free_unlocked(void) {
     nx_pager_stop(nx_paged.pager);
+    if (nx_paged.x) nx_experts_quiet(nx_paged.x); /* readers may still be busy for the next layer */
     for (uint32_t i = 0; i < NX_EXPERT_LAYERS; i++) if (nx_paged.pool[i]) q36_vk_tensor_free_unlocked(nx_paged.pool[i]);
     for (uint32_t i = 0; i < 2; i++) if (nx_paged.spare[i]) q36_vk_tensor_free_unlocked(nx_paged.spare[i]);
     if (nx_paged.mail) q36_vk_tensor_free_unlocked(nx_paged.mail);
@@ -36,7 +37,6 @@ void q36_gpu_nx_experts_stop(void) {
     if (!nx_paged.x) return;
     if (!q36_gpu_nx_experts_ok()) nx_pager_report(nx_paged.pager, stderr);
     q36_gpu_synchronize();
-    if (!q36_gpu_nx_experts_ok()) fprintf(stderr, "nexus: the GPU is done\n");
     pthread_mutex_lock(&q36_vk_mu);
     nx_paged_free_unlocked();
     pthread_mutex_unlock(&q36_vk_mu);

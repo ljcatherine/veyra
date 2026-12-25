@@ -66,6 +66,9 @@ uint64_t nx_experts_fit(struct nx_experts *, uint32_t layers, uint64_t budget);
 void nx_experts_place(struct nx_experts *, uint32_t layer, uint8_t *memory);
 void nx_experts_spare(struct nx_experts *, uint8_t *a, uint8_t *b, uint64_t bytes);
 
+/* Waits until nothing writes to that memory any more, so that it can go. */
+void nx_experts_quiet(struct nx_experts *);
+
 /* Fills every slot with the most used experts. */
 bool nx_experts_load(struct nx_experts *);
 

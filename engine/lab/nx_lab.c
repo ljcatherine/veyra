@@ -7,7 +7,7 @@
  *
  * Jobs here measure the console: caps, gpu, sync, cpu, event, spin,
  * io <file>, reads <file> <run>..., index <folder> <KiB>,
- * batch <folder> <threads>, copy <from> <to> <MiB> <KiB> <how>, df <path>.
+ * batch <folder> <threads>, stream <folder> <KiB:threads[:b]>..., copy <from> <to> <MiB> <KiB> <how>, df <path>.
  * The engine adds its own through nx_engine_job(); the title starts afresh after
  * each of those, so none inherits memory or a lost device from the one before.
  * Jobs named llama-* belong to /app0/llama.bin, the same lab with llama.cpp in
@@ -994,6 +994,58 @@ static void print_times(const char *what, double *ms, int n) {
            what, ms[n / 10], ms[n / 2], ms[n * 9 / 10], ms[n - 1], fast, once, twice, ms[0] < 0 ? " (ERROR)" : "");
 }
 
+/* Long stretches of a pack, read by several threads side by side as fast as
+ * they can: each run takes the next GiB in reads of KIB, or MIB megabytes of
+ * it. "b" goes through the file cache instead of past it. */
+struct stream { int *fd; off_t at, end; size_t chunk; double worst; uint64_t slow; bool failed; };
+
+static void *stream_main(void *arg) {
+    struct stream *r = arg;
+    void *to = NULL;
+    if (posix_memalign(&to, 1 << 16, r->chunk)) { r->failed = true; return NULL; }
+    for (off_t at; (at = __atomic_fetch_add(&r->at, (off_t)r->chunk, __ATOMIC_RELAXED)) < r->end;) {
+        const double t = now();
+        if (pread(r->fd[at >> 29], to, r->chunk, at & ((1 << 29) - 1)) != (ssize_t)r->chunk) r->failed = true;
+        const double took = now() - t;
+        double worst = r->worst;
+        while (took > worst && !__atomic_compare_exchange(&r->worst, &worst, &took, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+        if (took > 0.02) __atomic_fetch_add(&r->slow, 1, __ATOMIC_RELAXED);
+    }
+    free(to);
+    return NULL;
+}
+
+static int job_stream(int argc, char **argv) {
+    int past[64], through[64], files = 0;
+    char name[1024];
+    struct stat st;
+    for (; files < 64; files++) {
+        snprintf(name, sizeof name, "%s/part-%03d", argv[1], files);
+        if ((past[files] = open(name, O_RDONLY | O_DIRECT)) < 0) break;
+        if ((through[files] = open(name, O_RDONLY)) < 0 || fstat(past[files], &st) || st.st_size < (off_t)1 << 29) { close(past[files]); break; }
+    }
+    if (files < 4) { printf("FAIL %s has no pieces\n", argv[1]); return -1; }
+    off_t at = (off_t)(time(NULL) % files) << 29, step = (off_t)1 << 30;
+    for (int a = 2; a < argc; a++) {
+        unsigned kib = 0, threads = 0;
+        char cached = 0;
+        if (!strncmp(argv[a], "mib=", 4)) { step = (off_t)atoi(argv[a] + 4) << 20; continue; }
+        if (sscanf(argv[a], "%u:%u:%c", &kib, &threads, &cached) < 2 || !kib || !threads || threads > 64) { printf("FAIL what is %s?\n", argv[a]); return -1; }
+        if (at + step > (off_t)files << 29) at = 0;
+        struct stream r = {.fd = cached ? through : past, .at = at, .end = at + step, .chunk = (size_t)kib << 10};
+        pthread_t id[64];
+        const double t = now();
+        for (unsigned i = 0; i < threads; i++) pthread_create(&id[i], NULL, stream_main, &r);
+        for (unsigned i = 0; i < threads; i++) pthread_join(id[i], NULL);
+        const double s = now() - t;
+        printf("%5u KiB x %2u threads%s: %.2f GB/s, worst read %.1f ms, %llu of %llu over 20 ms%s\n", kib, threads, cached ? ", cached" : "", (double)step / s / 1e9,
+               r.worst * 1e3, (unsigned long long)r.slow, (unsigned long long)(step / (off_t)r.chunk), r.failed ? " (ERROR)" : "");
+        at += step;
+    }
+    for (int i = 0; i < files; i++) close(past[i]), close(through[i]);
+    return 0;
+}
+
 static int job_index(int argc, char **argv) {
     enum { TRIALS = 24, FILES = 64 };
     int fd[FILES], files = 0;
@@ -1253,6 +1305,7 @@ static int job(int argc, char **argv) {
     if (!strcmp(argv[0], "stale")) return job_stale();
     if (!strcmp(argv[0], "index") && argc > 1) return job_index(argc, argv);
     if (!strcmp(argv[0], "batch") && argc > 1) return job_batch(argc, argv);
+    if (!strcmp(argv[0], "stream") && argc > 1) return job_stream(argc, argv);
     return engine_job(argc, argv);
 }
 

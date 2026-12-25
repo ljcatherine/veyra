@@ -306,6 +306,14 @@ uint64_t nx_experts_fit(struct nx_experts *x, uint32_t layers, uint64_t budget) 
     return best;
 }
 
+void nx_experts_quiet(struct nx_experts *x) {
+    pthread_mutex_lock(&x->mu);
+    /* What nobody has started on need not be read any more. */
+    for (; x->head_at != x->tail; x->head_at++) atomic_fetch_sub(&x->queue[x->head_at % QUEUE].ticket->left, 1);
+    pthread_mutex_unlock(&x->mu);
+    for (int i = 0; i < 2; i++) finish(&x->spare[i].ticket), x->spare[i].layer = -1;
+}
+
 uint32_t nx_experts_slots(const struct nx_experts *x, uint32_t layer) { return x->pool[layer].slots; }
 void nx_experts_place(struct nx_experts *x, uint32_t layer, uint8_t *memory) { x->pool[layer].memory = memory; }
 

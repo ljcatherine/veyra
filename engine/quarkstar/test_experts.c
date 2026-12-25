@@ -221,6 +221,12 @@ static int random_test(void) {
     const struct nx_expert_stats s = nx_experts_stats(x, true);
     printf("ok: %llu asked, %llu missed, %llu read ahead, %llu moved\n", (unsigned long long)s.asked, (unsigned long long)s.missed,
            (unsigned long long)s.ahead, (unsigned long long)s.moved);
+    /* A model may close while a layer is read ahead (run this with -fsanitize=address). */
+    CHECK(nx_experts_after(x, 0, LAYERS, 512));
+    nx_experts_quiet(x);
+    for (int i = 0; i < 2; i++) free(spare[i]);
+    for (uint32_t l = 0; l < LAYERS; l++) free(memory[l]);
+    usleep(50000);
     nx_experts_close(x);
     return 0;
 }
