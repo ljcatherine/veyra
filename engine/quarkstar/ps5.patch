@@ -767,7 +767,7 @@ index 8159928..4960388 100644
      }
      char resolved[PATH_MAX];
 diff --git a/q36_vulkan.c b/q36_vulkan.c
-index 11d5529..1ad45b0 100644
+index 11d5529..f7f0f4b 100644
 --- a/q36_vulkan.c
 +++ b/q36_vulkan.c
 @@ -18,6 +18,7 @@
@@ -1012,12 +1012,22 @@ index 11d5529..1ad45b0 100644
      if (!tokens || tokens > Q36_GPU_QWEN4_BATCH_MAX || type >= 43 || !width || width > 16384 || !rows ||
          (rows > 16384 && tokens!=1 && !wide_pair) ||
          !q36_gpu_tensor_range_ok(x,(uint64_t)(tokens-1)*65536,(uint64_t)width*4) ||
-@@ -8342,7 +8394,11 @@ int q36_gpu_cached_matmul(q36_gpu_tensor *out, const q36_gpu_tensor *x,
+@@ -8280,7 +8332,8 @@ int q36_gpu_cached_matmul(q36_gpu_tensor *out, const q36_gpu_tensor *x,
+     if (!q36_vk.flash_batch_output) q36_vk.flash_batch_output = q36_gpu_tensor_alloc_uninitialized(batch_bytes);
+     if (!q36_vk.stream_input) q36_vk.stream_input = q36_gpu_tensor_alloc_uninitialized(131072);
+     if (!q36_vk.flash_batch_input || !q36_vk.flash_batch_output || !q36_vk.stream_input) return 0;
+-    bool paired=kquant && k_tile && cached->interleaved_rows && tokens%8==0 &&
++    const bool few=k_tile && !(rows%16) && cached->interleaved_rows && q36_gpu_nx_k_rows(type,width,tokens);
++    bool paired=kquant && k_tile && !few && cached->interleaved_rows && tokens%8==0 &&
+         (type==12 || type==14) && (uint64_t)(tokens/8)*(width/256)*1096*4<=q36_vk.flash_batch_output->bytes;
+     bool direct_pack=paired && prepared_q8;
+     uint32_t input_bytes = kquant || iq ? width/256*296 : q8 ? width/32*36 : width*4;
+@@ -8342,7 +8395,11 @@ int q36_gpu_cached_matmul(q36_gpu_tensor *out, const q36_gpu_tensor *x,
      else if (q8) ok = q36_vk_run_unlocked("flash_q8_batch",&q36_vk.flash_q8_batch[type == 8],b,push,20,(rows+1)/2,tokens,1);
      else if (kquant) {
          struct { uint32_t width,rows,tokens,blocks,stride,type; float scale; } p = {width,rows,tokens,width/256,row_bytes,type,1};
 -        if (k_tile && tokens==2 && !(rows%16) && cached->interleaved_rows) {
-+        if (k_tile && !(rows%16) && cached->interleaved_rows && q36_gpu_nx_k_rows(type,width,tokens)) {
++        if (few) {
 +            const q36_gpu_tensor *matrix[3]={&weights,b[1],out};
 +            uint32_t params[4]={width,rows,row_bytes,out_stride/4};
 +            ok=q36_vk_run_unlocked("nx_k_rows",&q36_vk.nx_k_rows[k_shape][tokens],matrix,params,16,rows/16,1,1);
@@ -1025,7 +1035,7 @@ index 11d5529..1ad45b0 100644
              const q36_gpu_tensor *matrix[5]={&weights,b[1],out,b[1],b[1]};
              uint32_t params[4]={width,rows,row_bytes,out_stride/4};
              unsigned group_rows=type==14 && width==4096 ? 8 : 16;
-@@ -11963,3 +12019,5 @@ int q36_gpu_moe_ffn_tensor(q36_gpu_tensor *out,
+@@ -11963,3 +12020,5 @@ int q36_gpu_moe_ffn_tensor(q36_gpu_tensor *out,
      q36_gpu_tensor_free(qx);
      return ok;
  }
