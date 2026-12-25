@@ -1267,6 +1267,13 @@ static bool finished(void) {
     return got && !strncmp(text, "done", 4);
 }
 
+/* The console slows a title down that writes files often: a report of a few
+ * hundred lines took minutes when each line was a write. */
+static void *flush_main(void *arg) {
+    for (;; sleep(1)) fflush(stdout), fflush(stderr);
+    return arg;
+}
+
 int main(void) {
     mkdir(DIR_LAB, 0777);
     sceSystemServiceHideSplashScreen();
@@ -1303,8 +1310,12 @@ int main(void) {
         snprintf(job_name, sizeof job_name, "%s", argv[0]);
         job_start = now();
         status("running %s", job_name); /* before the log: a new log with an old "done" would look finished */
-        if (freopen(DIR_LAB "/job.log", "w", stdout)) setvbuf(stdout, NULL, _IOLBF, 0);
-        if (freopen(DIR_LAB "/job.log", "a", stderr)) setvbuf(stderr, NULL, _IONBF, 0);
+        /* Emptied, then both append, or one would write over the other. */
+        if (freopen(DIR_LAB "/job.log", "w", stdout) && freopen(DIR_LAB "/job.log", "a", stdout)) setvbuf(stdout, NULL, _IOFBF, 1 << 16);
+        if (freopen(DIR_LAB "/job.log", "a", stderr)) setvbuf(stderr, NULL, _IOFBF, 1 << 16);
+        static bool flushing;
+        pthread_t flusher;
+        if (!flushing) flushing = !pthread_create(&flusher, NULL, flush_main, NULL);
         job_done(job(argc, argv));
     }
 }
