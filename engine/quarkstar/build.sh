@@ -36,7 +36,10 @@ prepare() {
 }
 
 shaders() {
-    printf 'include Makefile\nnx-shaders: $(VULKAN_SHADERS)\n' > "$out/shaders.mk"
+    # Upstream puts a slower or a different kernel in place of one that does not
+    # compile, and says nothing. Here the build must stop.
+    sed -E 's/ \|\| (cp vulkan|\$\(GLSLC\)).*//' "$src/Makefile" > "$out/shaders.mk"
+    printf '.DELETE_ON_ERROR:\nnx-shaders: $(VULKAN_SHADERS)\n' >> "$out/shaders.mk"
     make -C "$src" -f "$out/shaders.mk" -j"$jobs" GLSLC=glslc nx-shaders > "$out/shaders.log" 2>&1 || { tail -20 "$out/shaders.log" >&2; exit 1; }
     echo "kernels: $(find "$src/vulkan" -name '*.spv' | wc -l)"
 }
