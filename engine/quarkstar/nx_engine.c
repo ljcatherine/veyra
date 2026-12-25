@@ -3,11 +3,12 @@
  *
  *   bench -m MODEL [-p PROMPT.txt] [-s 32,512,2048] [-n TOKENS] [-r RUNS]
  *         [-c CTX] [-ctk TYPE] [-ctv TYPE] [-mtp DRAFT] [-b CHUNK] [-t THREADS]
- *         [-logits DIR] [-warm] [-cpu]
+ *         [-logits DIR] [-warm] [-cpu] [-draft DRAFT.gguf] [-margin M]
  *   q36-bench ...      Quarkstar's own benchmark, with its options
  *
  * bench prints one JSON object per line. Each size is a fresh prompt of
  * exactly that many tokens, then exactly TOKENS greedy tokens without EOS.
+ * -mtp uses the model's own draft head, or the one -draft names.
  * -logits saves the prompt's last logits and the generated ids for comparison.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include <math.h>
@@ -71,14 +72,15 @@ static char *read_text(const char *path) {
 }
 
 struct options {
-    const char *model, *prompt, *logits;
+    const char *model, *prompt, *logits, *draft;
+    float margin;
     int sizes[16], size_count, tokens, runs, ctx;
     bool warm;
     q36_engine_options engine;
 };
 
 static bool parse(struct options *o, int argc, char **argv) {
-    *o = (struct options){.tokens = 128, .runs = 1, .sizes = {32, 512, 2048}, .size_count = 3};
+    *o = (struct options){.tokens = 128, .runs = 1, .margin = 3.0f, .sizes = {32, 512, 2048}, .size_count = 3};
 #ifdef __PROSPERO__
     o->prompt = "/app0/prompt.txt";
 #endif
@@ -103,6 +105,8 @@ static bool parse(struct options *o, int argc, char **argv) {
         else if (!strcmp(a, "-t")) o->engine.n_threads = atoi(v);
         else if (!strcmp(a, "-b")) o->engine.prefill_chunk = (uint32_t)atoi(v);
         else if (!strcmp(a, "-mtp")) o->engine.mtp_draft_tokens = atoi(v);
+        else if (!strcmp(a, "-draft")) o->draft = v;
+        else if (!strcmp(a, "-margin")) o->margin = strtof(v, NULL);
         else if (!strcmp(a, "-ctk")) ctk = v;
         else if (!strcmp(a, "-ctv")) ctv = v;
         else if (!strcmp(a, "-s")) {
@@ -129,9 +133,9 @@ static bool parse(struct options *o, int argc, char **argv) {
         if (o->ctx < o->sizes[i] + o->tokens + 17) o->ctx = o->sizes[i] + o->tokens + 17;
     }
     o->engine.model_path = o->model;
-    if (o->engine.mtp_draft_tokens > 1) o->engine.mtp_path = o->model;
+    if (o->engine.mtp_draft_tokens > 1) o->engine.mtp_path = o->draft ? o->draft : o->model;
     o->engine.context_size = o->ctx;
-    o->engine.mtp_margin = 3.0f;
+    o->engine.mtp_margin = o->margin;
     return true;
 }
 
