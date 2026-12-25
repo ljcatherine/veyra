@@ -2,7 +2,10 @@
 # Builds the engine lab title into build/lab/<TITLE_ID>, from the toolchain
 # tools/ps5-build/local.sh makes. Only PS5_Vulkan's driver is needed, not the
 # OpenGL SDK. ENGINE_OBJECTS adds the engine's own object files or archives,
-# ENGINE_ASSETS a folder to copy into the title.
+# ENGINE_ASSETS a folder to copy into the title. LAB_EXECUTABLE=name builds only
+# another executable for the same title, in build/lab-name: engine/reference
+# makes llama.bin that way, with LAB_CFLAGS, LAB_PREPARE (a command that gets the
+# lab's object files) and CPP_RUNTIME (a start file that keeps C++ exceptions).
 #
 # The link follows PS5_Vulkan's tools/build-radv-title.sh (Mihawk-99, GPL-3.0).
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -17,7 +20,8 @@ archive=$radv/lib/libvulkan_radeon.ps5.a
 native=$vk/tooling/native
 tool=$vk/build/host/ps5-native-tool
 title=${TITLE_ID:-PPSA99746}
-out=$root/build/lab
+extra=${LAB_EXECUTABLE:-}
+out=$root/build/lab${extra:+-$extra}
 [[ $title =~ ^PPSA[0-9]{5}$ && $title != PPSA99581 && $title != PPSA99575 ]] || { echo "bad test title ID $title" >&2; exit 2; }
 export PATH=$W/shim:$W/mamba/envs/ps5/bin:/usr/bin:/bin LD_LIBRARY_PATH=$W/mamba/envs/ps5/lib PS5_PAYLOAD_SDK=$sdk
 [[ -f $archive ]] || { echo "no $archive: run tools/ps5-build/local.sh" >&2; exit 2; }
@@ -37,11 +41,13 @@ for mode in READ FMA32 FMA16 TINY; do
     glslangValidator -V --target-env vulkan1.2 -D$mode --vn "nx_probe_${mode,,}" "$here/probe.comp" -o "$out/obj/$mode.h" > /dev/null
     cat "$out/obj/$mode.h" >> "$out/obj/probe_shaders.h"
 done
-cc -std=gnu11 -O2 -Wall -Wextra -ffunction-sections -fdata-sections -I "$radv/include" -I "$out/obj" -c "$here/nx_lab.c" -o "$out/obj/nx_lab.o"
+cc -std=gnu11 -O2 -Wall -Wextra -ffunction-sections -fdata-sections ${LAB_CFLAGS:-} -I "$radv/include" -I "$out/obj" -c "$here/nx_lab.c" -o "$out/obj/nx_lab.o"
 cc -std=gnu11 -O2 -Wall -Wextra -I "$radv/include" -c "$here/nx_vk.c" -o "$out/obj/nx_vk.o"
-for f in app_crt app_cpp_runtime; do
-    cc -std=c++20 -O2 -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections -c "$native/$f.cpp" -o "$out/obj/$f.o"
-done
+cc -std=c++20 -O2 -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections -c "$native/app_crt.cpp" -o "$out/obj/app_crt.o"
+exceptions=(-fno-exceptions -fno-rtti)
+[[ -z ${CPP_RUNTIME:-} ]] || exceptions=(-fexceptions -fcxx-exceptions)
+cc -std=c++20 -O2 "${exceptions[@]}" -ffunction-sections -fdata-sections -c "${CPP_RUNTIME:-$native/app_cpp_runtime.cpp}" -o "$out/obj/app_cpp_runtime.o"
+[[ -z ${LAB_PREPARE:-} ]] || $LAB_PREPARE "$out/obj/nx_lab.o" "$out/obj/nx_vk.o"
 
 # AGC comes from system modules: these stubs only name the imports RADV makes.
 imports=$("$sdk/bin/llvm-nm" -u "$archive" 2>/dev/null | awk '{print $NF}' | grep -E '^sceAgc' | sort -u)
@@ -64,13 +70,24 @@ chmod +x "$out/clang/clang"
 source "$vk/tools/radv-link.sh"
 PS5_CLANG=$out/clang/clang radv_link_recipe "$vk" "$sdk" "$archive"
 read -r -a engine <<< "${ENGINE_OBJECTS:-}"
+if [[ -n $extra ]]; then # llama.cpp's support objects bring their own getaddrinfo
+    kept=()
+    for f in "${radv_link_flags[@]}"; do case $f in --defsym=getaddrinfo=*|--defsym=freeaddrinfo=*) ;; *) kept+=("$f") ;; esac; done
+    radv_link_flags=("${kept[@]}")
+fi
 "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" \
     --version-script "$native/app-symbols.map" --exclude-libs=ALL -e _start -o "$out/pie.elf" \
-    "$out/obj/app_crt.o" "$out/obj/app_cpp_runtime.o" "$out/obj/nx_lab.o" "$out/obj/nx_vk.o" "${engine[@]}" \
+    "$out/obj/app_crt.o" "$out/obj/app_cpp_runtime.o" "$out/obj/nx_lab.o" "$out/obj/nx_vk.o" --start-group "${engine[@]}" --end-group \
     "$out/stubs/libSceAgc.so" "$out/stubs/libSceAgcDriver.so" "${radv_link_inputs[@]}" --as-needed "$sdk"/target/lib/*.so
 "$tool" link --in "$out/pie.elf" --out "$out/eboot.elf" --stub-dir "$sdk/target/lib" --stub "$out/stubs/libSceAgc.so" \
     --stub "$out/stubs/libSceAgcDriver.so" --module-sdk 0x02000009 --companion-sdk 0x08050001 --file-name eboot.elf
 
+if [[ -n $extra ]]; then
+    "$tool" self --sign --in "$out/eboot.elf" --out "$out/$extra.bin" --magic 0x1D3D154F
+    "$tool" self --inspect --file "$out/$extra.bin" > /dev/null
+    echo "lab executable: $out/$extra.bin ($(stat -c %s "$out/$extra.bin") bytes)"
+    exit 0
+fi
 app=$out/$title
 rm -rf -- "$app"
 mkdir -p "$app/sce_sys" "$app/sce_module"
