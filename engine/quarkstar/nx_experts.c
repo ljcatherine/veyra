@@ -213,7 +213,7 @@ struct nx_experts *nx_experts_open(const char *folder, uint64_t model_bytes) {
                e->offset + (uint64_t)NX_EXPERTS * e->record <= x->size;
         for (uint32_t i = 0; good && i < NX_EXPERTS; i++) good = e->order[i] < NX_EXPERTS;
     }
-    if (!good || (model_bytes && x->head->model_bytes != model_bytes)) {
+    if (!good || (model_bytes && x->head->model_bytes != model_bytes && (uint64_t)x->head->rest * NX_EXPERT_ALIGN != model_bytes)) {
         fprintf(stderr, "nexus: the experts in %s are %s\n", folder, good ? "of another model" : "damaged");
         nx_experts_close(x);
         return NULL;

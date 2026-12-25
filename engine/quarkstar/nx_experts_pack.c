@@ -100,10 +100,12 @@ static void pack_rows(uint8_t *to, const uint8_t *from, unsigned type, unsigned 
 
 /* The parts of a GGUF this needs. */
 struct tensor { uint64_t offset, dim[4]; uint32_t type, dims; };
+struct place { uint64_t offset, bytes, field; bool expert; }; /* a tensor's data, and where the header says so */
 struct gguf {
     const uint8_t *data;
-    uint64_t size, at, base;
+    uint64_t size, at, base, alignment, places;
     bool bad;
+    struct place *place;
     struct tensor embedding, part[NX_EXPERT_LAYERS][3];
 };
 
@@ -147,6 +149,7 @@ static bool parse(struct gguf *g) {
         if (n == 17 && !memcmp(key, "general.alignment", 17) && type == 4) alignment = (uint32_t)take(g, 4);
         else skip(g, type);
     }
+    if (g->bad || tensors > g->size / 32 || !(g->place = calloc(tensors + 1, sizeof *g->place))) return false;
     while (tensors-- && !g->bad) {
         static const char *parts[] = {"gate", "up", "down"};
         char name[64], want[64];
@@ -157,16 +160,19 @@ static bool parse(struct gguf *g) {
         if (t.dims > 4) return false;
         for (uint32_t i = 0; i < t.dims; i++) t.dim[i] = take(g, 8);
         t.type = (uint32_t)take(g, 4);
-        t.offset = take(g, 8);
+        struct place *here = &g->place[g->places++];
+        here->field = g->at;
+        here->offset = t.offset = take(g, 8);
         if (!strcmp(name, "token_embd.weight")) g->embedding = t;
         unsigned layer;
         if (sscanf(name, "blk.%u.", &layer) != 1 || layer >= NX_EXPERT_LAYERS) continue;
         for (int i = 0; i < 3; i++) {
             snprintf(want, sizeof want, "blk.%u.ffn_%s_exps.weight", layer, parts[i]);
-            if (!strcmp(name, want)) g->part[layer][i] = t;
+            if (!strcmp(name, want)) g->part[layer][i] = t, here->expert = true;
         }
     }
     if (!alignment) return false;
+    g->alignment = alignment;
     g->base = (g->at + alignment - 1) / alignment * alignment;
     return !g->bad;
 }
@@ -187,6 +193,46 @@ static void put(struct output *o, const void *data, uint64_t bytes) {
         p += done, bytes -= (uint64_t)done, o->at += (uint64_t)done;
         if (o->at % NX_EXPERT_PIECE == 0) { o->ok = !close(o->fd); o->fd = -1; }
     }
+}
+
+static int by_offset(const void *a, const void *b) {
+    const uint64_t x = ((const struct place *)a)->offset, y = ((const struct place *)b)->offset;
+    return (x > y) - (x < y);
+}
+
+/* Everything but the experts, as a GGUF of its own: the header is the same, but
+ * says that the experts' data comes after the end of the file. Returns its size. */
+static uint64_t put_rest(struct gguf *g, const char *folder) {
+    char name[1024];
+    uint8_t *header = malloc(g->base);
+    uint64_t at = 0;
+    snprintf(name, sizeof name, "%s/model.gguf", folder);
+    FILE *f = fopen(name, "wb");
+    bool ok = f && header;
+    qsort(g->place, g->places, sizeof *g->place, by_offset);
+    for (uint64_t i = 0; i < g->places; i++)
+        g->place[i].bytes = (i + 1 < g->places ? g->place[i + 1].offset : g->size - g->base) - g->place[i].offset;
+    if (ok) memcpy(header, g->data, g->base);
+    if (ok) ok = fwrite(header, 1, g->base, f) == g->base;
+    for (int expert = 0; ok && expert < 2; expert++) {
+        for (uint64_t i = 0; ok && i < g->places; i++) {
+            const struct place *t = &g->place[i];
+            if (t->expert != (expert != 0)) continue;
+            memcpy(header + t->field, &at, 8);
+            if (!expert) ok = fwrite(g->data + g->base + t->offset, 1, t->bytes, f) == t->bytes;
+            at += t->bytes;
+            for (; ok && at % g->alignment; at++) if (!expert) ok = fputc(0, f) != EOF;
+        }
+        if (expert) break;
+        for (; ok && (g->base + at) % NX_EXPERT_ALIGN; at++) ok = fputc(0, f) != EOF;
+        at = (at + g->alignment - 1) / g->alignment * g->alignment;
+    }
+    const uint64_t bytes = ok ? (uint64_t)ftello(f) : 0;
+    if (ok) ok = !fseeko(f, 0, SEEK_SET) && fwrite(header, 1, g->base, f) == g->base;
+    if (f && fclose(f)) ok = false;
+    free(header);
+    if (!ok) printf("FAIL writing %s\n", name);
+    return ok ? bytes : 0;
 }
 
 struct work { const struct gguf *g; const struct nx_expert_layer *layer; const struct tensor *part; uint8_t *out; atomic_uint next; };
@@ -271,6 +317,11 @@ int nx_experts_pack(const char *model, const char *counts, const char *folder) {
     if (!head.layers) { printf("FAIL the model has no experts\n"); return 1; }
     if (mkdir(folder, 0755) && errno != EEXIST) { printf("FAIL making %s\n", folder); return 1; }
 
+    const uint64_t rest = put_rest(&g, folder);
+    if (!rest || rest % NX_EXPERT_ALIGN) return 1;
+    head.rest = (uint32_t)(rest / NX_EXPERT_ALIGN);
+    printf("model.gguf: %.2f GiB, everything but the experts\n", rest / 1073741824.0);
+
     struct output o = {.folder = folder, .fd = -1, .ok = true};
     put(&o, &head, sizeof head);
     put(&o, zeros, head.embedding - o.at);
@@ -298,6 +349,7 @@ int nx_experts_pack(const char *model, const char *counts, const char *folder) {
     }
     if (o.fd >= 0 && close(o.fd)) o.ok = false;
     munmap((void *)g.data, (size_t)g.size);
+    free(g.place);
     close(fd);
     if (o.ok) printf("%s: %.2f GiB in %d pieces\n", folder, o.at / 1073741824.0, (int)((o.at + NX_EXPERT_PIECE - 1) / NX_EXPERT_PIECE));
     return o.ok ? 0 : 1;

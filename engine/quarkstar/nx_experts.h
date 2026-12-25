@@ -4,7 +4,8 @@
  * most 512 MiB: gate, up and down of an expert together, in the layout the GPU
  * kernels read. The console answers random reads of such pieces in parallel,
  * which it does not for one large file (docs/ENGINE.md). The table of token
- * embeddings is there too, for the same reason.
+ * embeddings is there too, for the same reason. model.gguf in the same folder
+ * is the rest of the model, so the console does not need the original file.
  *
  * At run time each layer has a number of slots in GPU memory. The GPU asks for
  * the experts it chose, nx_experts_need() gives their slots, and reads those
@@ -33,7 +34,8 @@ struct nx_expert_header { /* the start of the first piece */
     uint32_t header_bytes, layers;
     uint64_t model_bytes; /* the size of the GGUF this was made from */
     uint64_t embedding;   /* where the token embeddings start, and their rows */
-    uint32_t embedding_type, embedding_row, embedding_rows, pad;
+    uint32_t embedding_type, embedding_row, embedding_rows;
+    uint32_t rest;        /* pages of 4096 bytes in model.gguf: the GGUF without its experts */
     struct nx_expert_layer layer[NX_EXPERT_LAYERS];
 };
 
