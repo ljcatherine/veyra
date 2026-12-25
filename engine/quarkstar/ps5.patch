@@ -1,5 +1,5 @@
 diff --git a/Makefile b/Makefile
-index edc6fe6..c748abe 100644
+index edc6fe6..74622f3 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -62,7 +62,7 @@ VULKAN_SHADERS := \
@@ -7,11 +7,11 @@ index edc6fe6..c748abe 100644
  	vulkan/qwen4_router.spv vulkan/qwen4_router_fma.spv vulkan/qwen4_router_proj.spv \
  	vulkan/flash_matvec_batch.spv \
 -	vulkan/qwen4_hc_quant.spv vulkan/qwen4_hc_up.spv vulkan/qwen4_iq_tile.spv vulkan/qwen4_expert_pack.spv vulkan/qwen4_k_pair.spv vulkan/qwen4_k_pair_i16.spv vulkan/qwen4_k_tile_i16.spv vulkan/qwen4_k_tile_q4.spv vulkan/qwen4_k_tile_q6.spv vulkan/qwen4_q8.spv vulkan/qwen4_q8_wide.spv vulkan/qwen4_q8_packed_batch.spv vulkan/qwen4_q8_packed_wide.spv vulkan/qwen4_q8_packed_decode64.spv vulkan/qwen4_q8_packed_decode256.spv vulkan/q8_residual_quant.spv vulkan/qwen4_q8_pair.spv vulkan/qwen4_q8_packed_pair.spv vulkan/qwen4_shared_q8.spv vulkan/qwen4_shared_q8_pair.spv vulkan/qwen4_q8_decode64.spv vulkan/qwen4_q8_decode256.spv vulkan/qwen4_gate_up.spv \
-+	vulkan/qwen4_hc_quant.spv vulkan/qwen4_hc_up.spv vulkan/qwen4_iq_tile.spv vulkan/qwen4_iq_tile_nx.spv vulkan/quant_matvec_nx.spv vulkan/nx_page.spv vulkan/nx_expert_18.spv vulkan/nx_expert_18w.spv vulkan/nx_expert_21.spv vulkan/nx_expert_23.spv vulkan/nx_expert_12.spv vulkan/nx_expert_18s.spv vulkan/nx_expert_21s.spv vulkan/nx_expert_23s.spv vulkan/nx_expert_12s.spv vulkan/nx_quant.spv vulkan/nx_read.spv vulkan/nx_k_rows.spv vulkan/qwen4_expert_pack.spv vulkan/qwen4_k_pair.spv vulkan/qwen4_k_pair_i16.spv vulkan/qwen4_k_tile_i16.spv vulkan/qwen4_k_tile_q4.spv vulkan/qwen4_k_tile_q6.spv vulkan/qwen4_q8.spv vulkan/qwen4_q8_wide.spv vulkan/qwen4_q8_packed_batch.spv vulkan/qwen4_q8_packed_wide.spv vulkan/qwen4_q8_packed_decode64.spv vulkan/qwen4_q8_packed_decode256.spv vulkan/q8_residual_quant.spv vulkan/qwen4_q8_pair.spv vulkan/qwen4_q8_packed_pair.spv vulkan/qwen4_shared_q8.spv vulkan/qwen4_shared_q8_pair.spv vulkan/qwen4_q8_decode64.spv vulkan/qwen4_q8_decode256.spv vulkan/qwen4_gate_up.spv \
++	vulkan/qwen4_hc_quant.spv vulkan/qwen4_hc_up.spv vulkan/qwen4_iq_tile.spv vulkan/qwen4_iq_tile_nx.spv vulkan/quant_matvec_nx.spv vulkan/nx_page.spv vulkan/nx_expert_18.spv vulkan/nx_expert_18w.spv vulkan/nx_expert_21.spv vulkan/nx_expert_23.spv vulkan/nx_expert_12.spv vulkan/nx_expert_18s.spv vulkan/nx_expert_21s.spv vulkan/nx_expert_23s.spv vulkan/nx_expert_12s.spv vulkan/nx_quant.spv vulkan/nx_read.spv vulkan/nx_hc_in.spv vulkan/nx_hc_out.spv vulkan/nx_q8_down.spv vulkan/nx_k_rows.spv vulkan/qwen4_expert_pack.spv vulkan/qwen4_k_pair.spv vulkan/qwen4_k_pair_i16.spv vulkan/qwen4_k_tile_i16.spv vulkan/qwen4_k_tile_q4.spv vulkan/qwen4_k_tile_q6.spv vulkan/qwen4_q8.spv vulkan/qwen4_q8_wide.spv vulkan/qwen4_q8_packed_batch.spv vulkan/qwen4_q8_packed_wide.spv vulkan/qwen4_q8_packed_decode64.spv vulkan/qwen4_q8_packed_decode256.spv vulkan/q8_residual_quant.spv vulkan/qwen4_q8_pair.spv vulkan/qwen4_q8_packed_pair.spv vulkan/qwen4_shared_q8.spv vulkan/qwen4_shared_q8_pair.spv vulkan/qwen4_q8_decode64.spv vulkan/qwen4_q8_decode256.spv vulkan/qwen4_gate_up.spv \
  	vulkan/qwen4_hc_precise_quant.spv vulkan/qwen4_hc_precise_up.spv vulkan/hc_batch_quant.spv vulkan/hc_batch_projection.spv \
  	vulkan/qwen4_hc_q8_quant.spv vulkan/qwen4_hc_q8_up.spv \
  	vulkan/qwen4_hc_q8_decode64.spv vulkan/qwen4_hc_q8_decode256.spv \
-@@ -1558,6 +1558,27 @@ vulkan/hc_batch_quant.spv vulkan/hc_batch_projection.spv: vulkan/%.spv: vulkan/%
+@@ -1558,6 +1558,33 @@ vulkan/hc_batch_quant.spv vulkan/hc_batch_projection.spv: vulkan/%.spv: vulkan/%
  vulkan/qwen4_iq_tile.spv: vulkan/quant_matvec.comp
  	$(GLSLC) -O --target-env=vulkan1.1 -DINK_DOT=1 -DINK_FMA=1 -DINK_IQ_TILE_I16=1 -DQ36_QWEN4_IQ_TILE=1 -o $@ $<
  
@@ -32,6 +32,12 @@ index edc6fe6..c748abe 100644
 +
 +vulkan/nx_quant.spv: vulkan/quantize_q8_k.comp vulkan/expf.glsl
 +	$(GLSLC) -O --target-env=vulkan1.1 -DQ36_QWEN4_FMA=1 -DQ36_QWEN4_HC=1 -DNX_WIDE=1 -o $@ $<
++
++vulkan/nx_hc_%.spv: vulkan/nx_hc_%.comp vulkan/nx_hc.glsl vulkan/expf.glsl vulkan/reference_math.glsl
++	$(GLSLC) -O --target-env=vulkan1.1 -DQ36_QWEN4_FMA=1 -o $@ $<
++
++vulkan/nx_q8_down.spv: vulkan/nx_q8_down.comp
++	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 +
 +vulkan/nx_read.spv: vulkan/nx_read.comp
 +	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
@@ -366,10 +372,10 @@ index 262c026..2de7cfb 100644
  #include <poll.h>
  #include <pthread.h>
 diff --git a/q36_gpu.h b/q36_gpu.h
-index c10bbf8..ae78f0b 100644
+index c10bbf8..9f354b0 100644
 --- a/q36_gpu.h
 +++ b/q36_gpu.h
-@@ -35,6 +35,17 @@ q36_gpu_tensor *q36_gpu_cached_tensor(const void *model_map, uint64_t model_size
+@@ -35,6 +35,23 @@ q36_gpu_tensor *q36_gpu_cached_tensor(const void *model_map, uint64_t model_size
  /* Resident Flash Next experts, using the existing query/gate scratch buffers. */
  int q36_gpu_qwen4_shared_q8(q36_gpu_tensor *out, q36_gpu_tensor *in, q36_gpu_tensor *packed,
      const void *map, uint64_t size, uint64_t gate, uint64_t up, uint32_t tokens);
@@ -382,6 +388,12 @@ index c10bbf8..ae78f0b 100644
 +int q36_gpu_nx_kernels(int argc, char **argv);
 +bool q36_gpu_nx_paged(void);
 +bool q36_gpu_nx_experts_ok(void);
++struct nx_hc {
++    q36_gpu_tensor *out, *inject, *normalized, *low, *packed;
++    const q36_gpu_tensor *residual;
++    uint64_t norm, down, up; /* where the weights are in the file */
++};
++int q36_gpu_nx_hc(const struct nx_hc *h, const void *map, uint64_t size, uint32_t tokens);
 +int q36_gpu_nx_quantize(q36_gpu_tensor *out, const q36_gpu_tensor *x, uint32_t layer, uint32_t tokens);
 +int q36_gpu_nx_experts(q36_gpu_tensor *const tensors[7], uint32_t layer, uint32_t tokens);
  bool q36_gpu_qwen4_experts_supported(uint32_t gate, uint32_t up, uint32_t down, uint32_t width);
@@ -615,7 +627,7 @@ index 3eb2f72..2734f09 100644
      if (tail && !d->index) {
          d->index=q36_gpu_tensor_alloc_uninitialized(Q36_N_LAYER/4*3*128*sizeof(float));
 diff --git a/q36_qwen4_gpu.inc b/q36_qwen4_gpu.inc
-index a1de424..041fc3a 100644
+index a1de424..6d7e773 100644
 --- a/q36_qwen4_gpu.inc
 +++ b/q36_qwen4_gpu.inc
 @@ -37,6 +37,7 @@ typedef struct {
@@ -646,7 +658,23 @@ index a1de424..041fc3a 100644
      while (cap<n) cap*=2;
      if (g->batch_cap>=n && cap>g->batch_cap) cap=g->batch_cap;
      q36_gpu_tensor *base[Q4_NBUF]={0}, *row[Q36_GPU_QWEN4_BATCH_MAX][Q4_NBUF]={0};
-@@ -227,7 +232,7 @@ static bool q36_q4_gpu_hc(q36_q4_gpu *g, const q36_model *m, const q36_tensor *n
+@@ -212,6 +217,15 @@ static bool q36_q4_gpu_prepare_input(q36_q4_gpu *g) {
+ static bool q36_q4_gpu_hc(q36_q4_gpu *g, const q36_model *m, const q36_tensor *norm,
+     const q36_tensor *down, const q36_tensor *up, const q36_tensor *inject) {
+     const uint32_t E = Q36_N_EMBD, rank = down->dim[1];
++    const bool joined=inject && down->parent && down->parent==inject->parent;
++    if (g->qwen4 && g->resident && joined && (!g->batch || g->verify.mode || up==g->final_hc_ffn_up) &&
++        E==2048 && rank==256 && inject->dim[1]==4 && up->dim[1]==8192 && norm->type==Q36_TENSOR_F32 &&
++        down->type==Q36_TENSOR_Q8_0 && up->type==Q36_TENSOR_Q8_0 && !(g->matmul_mode & Q36_GPU_MATMUL_HC_RESIDUAL)) {
++        q36_gpu_tensor **r=g->batch ? g->base : g->v;
++        const struct nx_hc h={r[Q4_X],r[Q4_INJ],r[Q4_XN],r[Q4_LO],r[Q4_Q],r[Q4_R],
++            norm->abs_offset,down->parent->abs_offset,up->abs_offset};
++        if (q36_gpu_nx_hc(&h,m->map,m->size,g->batch ? g->tokens : 1)) return true;
++    }
+     const char *setting=getenv("Q36_VK_FLASH_HC");
+     bool fused=g->resident && !g->batch && E==2560 && inject && down->type==Q36_TENSOR_BF16 &&
+         inject->type==Q36_TENSOR_BF16 && q36_gpu_qwen4_native() && (!setting || strcmp(setting,"0"));
+@@ -227,7 +241,7 @@ static bool q36_q4_gpu_hc(q36_q4_gpu *g, const q36_model *m, const q36_tensor *n
      /* Plain prefill crops the last FFN to one row. Use the same HC
       * quantization and reduction when MTP needs every row. */
      bool decode_math=!g->batch || g->verify.mode || up==g->final_hc_ffn_up;
@@ -655,7 +683,7 @@ index a1de424..041fc3a 100644
      bool refine=g->refine_hc && (decode_math || !g->prompt_kv) &&
          up->type==Q36_TENSOR_Q4_K && rank==256 && up->dim[1]==8192 &&
          (refine_attention || (q36_str_contains(up->name,"blk.") &&
-@@ -267,6 +272,11 @@ static void q36_q4_gather_rows(void *arg, uint64_t first, uint64_t end) {
+@@ -267,6 +281,11 @@ static void q36_q4_gather_rows(void *arg, uint64_t first, uint64_t end) {
      }
  }
  
@@ -667,7 +695,7 @@ index a1de424..041fc3a 100644
  typedef struct q36_q4_ple_reader {
      pthread_t thread;
      pthread_mutex_t mu;
-@@ -283,7 +293,7 @@ static void *q36_q4_ple_reader_run(void *arg) {
+@@ -283,7 +302,7 @@ static void *q36_q4_ple_reader_run(void *arg) {
          if (reader->stop) break;
          q36_q4_gather *job=reader->job;
          pthread_mutex_unlock(&reader->mu);
@@ -676,7 +704,7 @@ index a1de424..041fc3a 100644
          pthread_mutex_lock(&reader->mu);
          reader->job=NULL;
          pthread_cond_signal(&reader->wake);
-@@ -330,7 +340,7 @@ typedef struct q36_q4_ple_prefetch {
+@@ -330,7 +349,7 @@ typedef struct q36_q4_ple_prefetch {
  
  static void *q36_q4_ple_prefetch_run(void *arg) {
      q36_q4_ple_prefetch *p=arg;
@@ -685,7 +713,7 @@ index a1de424..041fc3a 100644
      return NULL;
  }
  
-@@ -388,7 +398,7 @@ static bool q36_q4_gpu_gather(q36_q4_gpu *g, const q36_model *m, q36_q4_state *s
+@@ -388,7 +407,7 @@ static bool q36_q4_gpu_gather(q36_q4_gpu *g, const q36_model *m, q36_q4_state *s
          memcpy(prev,st->ple_prev,sizeof(prev));
          for (uint32_t t=0;t<n;t++) q36_q4_ple_step(tokens[t],prev,rows+16*t);
          q36_q4_gather c={.m=m,.rows=rows,.out=out,.stride=16384};
@@ -694,7 +722,7 @@ index a1de424..041fc3a 100644
          if (!q36_q4_gather_ok(&c,n)) return false;
      }
      memcpy(st->ple_prev,prev,sizeof(prev));
-@@ -410,6 +420,10 @@ static bool q36_q4_gpu_ple_ahead(const q36_engine *e, uint32_t first, uint32_t l
+@@ -410,6 +429,10 @@ static bool q36_q4_gpu_ple_ahead(const q36_engine *e, uint32_t first, uint32_t l
          (first==1 || e->weights.layer[0].ssm_beta->parent);
  }
  
@@ -705,7 +733,7 @@ index a1de424..041fc3a 100644
  static bool q36_q4_gpu_ple(q36_q4_gpu *g, const q36_model *m, const q36_layer_weights *l,
                            q36_q4_state *st, int token, bool gathered) {
      const uint32_t E = Q36_N_EMBD;
-@@ -421,7 +435,7 @@ static bool q36_q4_gpu_ple(q36_q4_gpu *g, const q36_model *m, const q36_layer_we
+@@ -421,7 +444,7 @@ static bool q36_q4_gpu_ple(q36_q4_gpu *g, const q36_model *m, const q36_layer_we
          !Q4_OP(5,E,4,Q4_TMP,Q4_TMP2,Q4_TMP3,Q4_BLOCK,Q4_TMP,Q4_TMP) ||
          !q36_q4_gpu_norm(g,m,l->ple_norm_conv,g->v[Q4_XN],g->v[Q4_TMP],E,4,false) ||
          !q36_q4_gpu_weight(g,m,l->ple_conv)) return false;
@@ -714,7 +742,7 @@ index a1de424..041fc3a 100644
  }
  
  /* The 35B layout puts each pair in one matrix. Its consumers address the
-@@ -644,13 +658,14 @@ static void q36_q4_gpu_route(float *logits, uint32_t *ids, float *weights) {
+@@ -644,13 +667,14 @@ static void q36_q4_gpu_route(float *logits, uint32_t *ids, float *weights) {
  }
  
  static bool q36_q4_gpu_experts_supported(const q36_layer_weights *l) {
@@ -731,7 +759,7 @@ index a1de424..041fc3a 100644
      const q36_tensor *w[3]={l->ffn_gate_exps,l->ffn_up_exps,l->ffn_down_exps};
      uint64_t offsets[3], bytes[3]; uint32_t types[3];
      for (unsigned i=0;i<3;i++) {
-@@ -695,27 +710,29 @@ static bool q36_q4_gpu_moe(q36_q4_gpu *g, const q36_model *m, const q36_layer_we
+@@ -695,27 +719,29 @@ static bool q36_q4_gpu_moe(q36_q4_gpu *g, const q36_model *m, const q36_layer_we
          l->ffn_up_exps->type==Q36_TENSOR_Q4_K && l->ffn_down_exps->type==Q36_TENSOR_Q4_K;
      bool fused=(fast_draft || q36_q4_gpu_experts_supported(l)) && g->resident && !s->engine->ssd_streaming &&
          q36_gpu_qwen4_native() && (!routed || strcmp(routed,"0"));
@@ -764,7 +792,7 @@ index a1de424..041fc3a 100644
      } else {
          if (!Q4_OP(18,E,(E+255)/256,Q4_BLOCK,Q4_BLOCK,Q4_BLOCK,Q4_BLOCK,Q4_BLOCK,Q4_BLOCK)) return false;
          bool streaming=s->engine->variant==Q36_VARIANT_QWEN4_35B && s->engine->ssd_streaming &&
-@@ -840,7 +857,8 @@ static bool q36_q4_gpu_init(q36_q4_state *st, const q36_engine *e) {
+@@ -840,7 +866,8 @@ static bool q36_q4_gpu_init(q36_q4_state *st, const q36_engine *e) {
      g->resident = q36_q4_resident(e);
      bool q8_engram=e->model.ngram.type==Q36_TENSOR_Q8_0;
      bool iq4_engram=e->model.ngram.type==Q36_TENSOR_IQ4_NL;
@@ -774,7 +802,7 @@ index a1de424..041fc3a 100644
          (q8_engram || iq4_engram) && !q36_dist_enabled(&e->distributed);
      g->prompt_kv=quality && g->cache.v==Q36_KV_CACHE_Q4_0 && g->cache.k!=Q36_KV_CACHE_F16;
      q36_kv_cache_type ffn_cache=q8_engram ? Q36_KV_CACHE_F16 : Q36_KV_CACHE_Q8_0;
-@@ -975,6 +993,15 @@ static bool q36_q4_gpu_embed(q36_q4_gpu *g, const q36_model *m, const q36_tensor
+@@ -975,6 +1002,15 @@ static bool q36_q4_gpu_embed(q36_q4_gpu *g, const q36_model *m, const q36_tensor
      }
      float *dst=q36_gpu_tensor_contents_named(g->base[Q4_X],"flash_input_gather");
      if (!dst) return false;
@@ -790,7 +818,7 @@ index a1de424..041fc3a 100644
      q36_q4_embed_rows rows={m,t,tokens,dst};
      if (n>=16) q36_parallel_for_rows(n,1,g_q36_q4_threads,q36_q4_gpu_embed_rows,&rows);
      else q36_q4_gpu_embed_rows(&rows,0,n);
-@@ -1043,10 +1070,10 @@ static bool q36_q4_gpu_mtp_proposal(q36_session *s, int excluded, int *proposal)
+@@ -1043,10 +1079,10 @@ static bool q36_q4_gpu_mtp_proposal(q36_session *s, int excluded, int *proposal)
      if (!q36_q4_gpu_mm(g,&s->engine->model,s->engine->weights.output,0,rows,logits,g->v[Q4_X]) ||
          !q36_q4_gpu_top2(g->v[Q4_GATE],logits,rows,1,excluded,top)) return false;
      bool debug=s->engine->distributed.debug;
@@ -803,7 +831,7 @@ index a1de424..041fc3a 100644
          if (debug) fprintf(stderr,"q36: pipeline draft at %d margin=%.3f token=%d\n",s->checkpoint.len,margin,top[0]);
          if (s->engine->mtp_margin>0 && margin<s->engine->mtp_margin) top[0]=-1;
      }
-@@ -1078,11 +1105,11 @@ static bool q36_q4_gpu_logits(q36_q4_gpu *g,q36_session *s) {
+@@ -1078,11 +1114,11 @@ static bool q36_q4_gpu_logits(q36_q4_gpu *g,q36_session *s) {
      if (g->qwen4 && q36_gpu_top2_tensor(g->v[Q4_GATE],g->v[Q4_LOGITS],Q36_N_VOCAB)) {
          if (!q36_gpu_tensor_read(g->v[Q4_GATE],0,s->gpu_top2,sizeof(s->gpu_top2))) return false;
          s->gpu_top2_valid=s->gpu_top2[0]>=0 && s->gpu_top2[1]>=0;
@@ -866,7 +894,7 @@ index 8159928..4960388 100644
      }
      char resolved[PATH_MAX];
 diff --git a/q36_vulkan.c b/q36_vulkan.c
-index 11d5529..e23e185 100644
+index 11d5529..a8baf8a 100644
 --- a/q36_vulkan.c
 +++ b/q36_vulkan.c
 @@ -18,6 +18,7 @@
@@ -914,7 +942,13 @@ index 11d5529..e23e185 100644
  static uint32_t q36_vk_prof_query_count;
  static q36_vk_prof_kernel_row q36_vk_prof_kernel_rows[Q36_VK_PROF_KERNEL_CAP];
  static uint32_t q36_vk_prof_kernel_n;
-@@ -706,6 +712,7 @@ static void q36_vk_stream_profile_report(void);
+@@ -701,11 +707,13 @@ static uint64_t q36_vk_now_ns(void) {
+ }
+ 
+ static void q36_vk_prof_report(void);
++static void nx_fused_free(void);
+ static void q36_vk_stream_profile_report(void);
+ 
  static uint64_t q36_vk_weight_upload_bytes;
  
  static void q36_vk_prof_reset(void) {
@@ -922,7 +956,7 @@ index 11d5529..e23e185 100644
      q36_vk_weight_upload_bytes = 0;
      q36_vk_prof_dispatches = 0;
      q36_vk_prof_flushes = 0;
-@@ -911,7 +918,9 @@ static void q36_vk_prof_kernel_add(const char *path, uint64_t groups, uint64_t g
+@@ -911,7 +919,9 @@ static void q36_vk_prof_kernel_add(const char *path, uint64_t groups, uint64_t g
  static void q36_vk_prof_kernel_collect_unlocked(void) {
      if (!q36_vk.prof_kernel || !q36_vk.query_pool || q36_vk_prof_query_count == 0) return;
  
@@ -933,7 +967,7 @@ index 11d5529..e23e185 100644
      VkResult rc = vkGetQueryPoolResults(q36_vk.device,
                                          q36_vk.query_pool,
                                          0,
-@@ -919,8 +928,8 @@ static void q36_vk_prof_kernel_collect_unlocked(void) {
+@@ -919,8 +929,8 @@ static void q36_vk_prof_kernel_collect_unlocked(void) {
                                          sizeof(ticks[0]) * q36_vk_prof_query_count,
                                          ticks,
                                          sizeof(ticks[0]),
@@ -944,7 +978,7 @@ index 11d5529..e23e185 100644
          q36_vk_prof_query_count = 0;
          return;
      }
-@@ -929,9 +938,22 @@ static void q36_vk_prof_kernel_collect_unlocked(void) {
+@@ -929,9 +939,22 @@ static void q36_vk_prof_kernel_collect_unlocked(void) {
      if (q36_vk.timestamp_valid_bits > 0 && q36_vk.timestamp_valid_bits < 64) {
          mask = (1ull << q36_vk.timestamp_valid_bits) - 1ull;
      }
@@ -969,7 +1003,7 @@ index 11d5529..e23e185 100644
          uint64_t dt = (b >= a) ? (b - a) : ((mask - a) + b + 1u);
          uint64_t ns = (uint64_t)((double)dt * (double)q36_vk.props.limits.timestampPeriod);
          q36_vk_prof_kernel_add(q36_vk_prof_query_path[q / 2u], q36_vk_prof_query_groups[q / 2u], ns);
-@@ -1136,6 +1158,7 @@ static void q36_vk_hazard_barrier(VkCommandBuffer cmd) {
+@@ -1136,6 +1159,7 @@ static void q36_vk_hazard_barrier(VkCommandBuffer cmd) {
                           VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
      };
      vkCmdPipelineBarrier(cmd,stages,stages,0,1,&barrier,0,NULL,0,NULL);
@@ -977,7 +1011,7 @@ index 11d5529..e23e185 100644
      q36_vk_hazard_reset();
  }
  
-@@ -1253,6 +1276,12 @@ static bool q36_vk_use_mmq_fast(void) {
+@@ -1253,6 +1277,12 @@ static bool q36_vk_use_mmq_fast(void) {
      return env && env[0] && env[0] != '0';
  }
  
@@ -990,7 +1024,7 @@ index 11d5529..e23e185 100644
  static bool q36_vk_env_default_on(const char *name) {
      const char *env = getenv(name);
      return !env || !env[0] || env[0] != '0';
-@@ -1673,10 +1702,10 @@ static int q36_vk_kernel_init(q36_vk_kernel *k) {
+@@ -1673,10 +1703,10 @@ static int q36_vk_kernel_init(q36_vk_kernel *k) {
      bool ink_wave64=ink_flash || k==&q36_vk.tensor_ops[Q36_VK_INK_Q8_Q4][43];
      VkPipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup_size = {
          .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
@@ -1003,7 +1037,7 @@ index 11d5529..e23e185 100644
                             strstr(k->path,"qwen4_hc_q8_up") || k==&q36_vk.qwen4_kv_span[0] || k==&q36_vk.qwen4_kv_span[1] ||
                             (k->tokens%64!=12 && strstr(k->path,"qwen4_k_pair")) ||
                             (k->tokens>16 && strstr(k->path,"qwen4_router_proj")) || strstr(k->path,"quant_matvec") || strstr(k->path,"tensor_ops") ||
-@@ -1687,6 +1716,7 @@ static int q36_vk_kernel_init(q36_vk_kernel *k) {
+@@ -1687,6 +1717,7 @@ static int q36_vk_kernel_init(q36_vk_kernel *k) {
                             (k->tokens%64>=12 && k->tokens%64<=14 &&
                              (strstr(k->path,"quant_matmul_tile") || strstr(k->path,"qwen4_k_tile_"))))) ||
           (strstr(k->path, "dense_") && strstr(k->path, "_mmq.spv")) ||
@@ -1011,7 +1045,7 @@ index 11d5529..e23e185 100644
           strstr(k->path, "delta_net_cols.spv") ||
           strstr(k->path, "matmul_q8_0_mm_f16_wide.spv") ||
           strstr(k->path, "matmul_q8_0_mm_f16_wide128.spv") ||
-@@ -2059,6 +2089,15 @@ static int q36_vk_slot_wait_unlocked(q36_vk_cb_slot *s) {
+@@ -2059,6 +2090,15 @@ static int q36_vk_slot_wait_unlocked(q36_vk_cb_slot *s) {
          rc = vkGetFenceStatus(q36_vk.device, s->fence);
          if (rc != VK_NOT_READY) break;
      }
@@ -1027,7 +1061,7 @@ index 11d5529..e23e185 100644
      if (rc == VK_NOT_READY) rc = vkWaitForFences(q36_vk.device, 1, &s->fence, VK_TRUE, UINT64_MAX);
      vkResetFences(q36_vk.device, 1, &s->fence);
      if (s->pool) vkResetDescriptorPool(q36_vk.device, s->pool, 0);
-@@ -2541,11 +2580,20 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
+@@ -2541,11 +2581,20 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
      q36_vk_weight *found=q36_vk_weight_find_unlocked(source,bytes);
      if (found) return found->tensor;
  
@@ -1049,7 +1083,7 @@ index 11d5529..e23e185 100644
      {
          uint64_t offset=0;
          q36_gpu_tensor *root=q36_gpu_tensor_root(tensor,&offset);
-@@ -2556,6 +2604,8 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
+@@ -2556,6 +2605,8 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
              unsigned row_bytes=blocks*q36_vk_ink_block_bytes(type);
              q36_vk_ink_pack p={(uint32_t *)(root->data+offset),source,blocks,type,compact};
              q36_gpu_parallel_for_rows(bytes/((type==0 ? (blocks==1 ? 64 : 1) : 8)*row_bytes),8,q36_vk_ink_pack_rows,&p);
@@ -1058,7 +1092,7 @@ index 11d5529..e23e185 100644
          } else if (q36_vk_weight_copy_parallel) {
              q36_vk_weight_copy_ctx c = { root->data + offset, source, bytes };
              q36_gpu_parallel_for_rows((bytes + ((1u << 20) - 1)) >> 20, 8, q36_vk_weight_copy_rows, &c);
-@@ -2564,7 +2614,8 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
+@@ -2564,7 +2615,8 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
          }
      }
  
@@ -1068,7 +1102,7 @@ index 11d5529..e23e185 100644
      if (!w) {
          q36_vk_tensor_free_unlocked(tensor);
          return NULL;
-@@ -2572,7 +2623,7 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
+@@ -2572,7 +2624,7 @@ static q36_gpu_tensor *q36_vk_weight_load_unlocked(const void *source,uint64_t b
      tensor->interleaved_rows=panel || (blocks && ((type>=12 && type<=14) || type==16 || type==17 || type==18 || type==22));
      tensor->qwen4_q8_packed=blocks && type==8;
      q36_vk_weight_upload_bytes += tensor->bytes;
@@ -1077,7 +1111,7 @@ index 11d5529..e23e185 100644
      w->bytes = bytes;
      w->tensor = tensor;
      q36_vk_weight_insert_unlocked(w);
-@@ -3248,6 +3299,7 @@ static int q36_vk_run_unlocked(
+@@ -3248,6 +3300,7 @@ static int q36_vk_run_unlocked(
          access[i]=(q36_vk_access){q36_gpu_tensor_root(bindings[i],NULL),
              infos[i].offset,infos[i].offset+infos[i].range};
      }
@@ -1085,7 +1119,7 @@ index 11d5529..e23e185 100644
      {
          /* Barrier only on a real hazard against work recorded since the
           * last barrier - including work in earlier eager-submitted buffers,
-@@ -3261,6 +3313,7 @@ static int q36_vk_run_unlocked(
+@@ -3261,6 +3314,7 @@ static int q36_vk_run_unlocked(
                       q36_vk_hazard_in(q36_vk_hazard_read, q36_vk_hazard_read_n, access[i])) need_barrier = true;
          }
          if (need_barrier) q36_vk_hazard_barrier(cmd);
@@ -1093,7 +1127,7 @@ index 11d5529..e23e185 100644
      }
      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kernel->pipeline);
      if (q36_vk.push_descriptors)
-@@ -3274,6 +3327,7 @@ static int q36_vk_run_unlocked(
+@@ -3274,6 +3328,7 @@ static int q36_vk_run_unlocked(
          q36_vk_prof_query_path[query0 / 2u] = kernel->path;
          q36_vk_prof_query_op[query0 / 2u] = prof_op;
          q36_vk_prof_query_groups[query0 / 2u] = groups_total;
@@ -1101,7 +1135,7 @@ index 11d5529..e23e185 100644
          vkCmdResetQueryPool(cmd, q36_vk.query_pool, query0, 2);
          vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, q36_vk.query_pool, query0);
      }
-@@ -3320,7 +3374,9 @@ int q36_gpu_init(void) {
+@@ -3320,7 +3375,9 @@ int q36_gpu_init(void) {
      }
  
      memset(&q36_vk, 0, sizeof(q36_vk));
@@ -1112,7 +1146,7 @@ index 11d5529..e23e185 100644
          q36_vk.shader_root[0] = '\0';
      q36_vk.prof_ops = getenv("Q36_VK_PROF_OP") || getenv("Q36_VK_PROF") || getenv("Q36_VK_PROF_KERNEL");
      /* write_mask marks the bindings each shader writes; the lazy-flush
-@@ -3715,7 +3771,7 @@ int q36_gpu_init(void) {
+@@ -3715,7 +3772,7 @@ int q36_gpu_init(void) {
          if (candidate_props.apiVersion < VK_API_VERSION_1_1 ||
              !candidate_features.shaderFloat64 || !candidate_features.shaderInt64) continue;
  #ifdef Q36_VULKAN_REQUIRE_BC250
@@ -1121,7 +1155,7 @@ index 11d5529..e23e185 100644
  #endif
          uint32_t nq = 0;
          vkGetPhysicalDeviceQueueFamilyProperties(devs[di], &nq, NULL);
-@@ -3732,8 +3788,7 @@ int q36_gpu_init(void) {
+@@ -3732,8 +3789,7 @@ int q36_gpu_init(void) {
          }
          if (compute != UINT32_MAX) {
              const char *ace_env = getenv("Q36_VK_ACE");
@@ -1131,7 +1165,7 @@ index 11d5529..e23e185 100644
              bool use_ace = bc250 && ace != UINT32_MAX &&
                             (!ace_env || !ace_env[0] || ace_env[0] != '0');
              uint32_t qi = use_ace ? ace : compute;
-@@ -3779,7 +3834,7 @@ int q36_gpu_init(void) {
+@@ -3779,7 +3835,7 @@ int q36_gpu_init(void) {
          (subgroup.supportedOperations & VK_SUBGROUP_FEATURE_CLUSTERED_BIT) != 0;
      q36_vk.subgroup_shuffle =
          (subgroup.supportedOperations & VK_SUBGROUP_FEATURE_SHUFFLE_BIT) != 0;
@@ -1140,7 +1174,7 @@ index 11d5529..e23e185 100644
      if (q36_vk_env_default_on("Q36_VK_PUSH_DESCRIPTORS") &&
          q36_vk_has_extension(q36_vk.physical,VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) {
          VkPhysicalDevicePushDescriptorPropertiesKHR push = {
-@@ -4150,6 +4205,13 @@ int q36_gpu_init(void) {
+@@ -4150,6 +4206,13 @@ int q36_gpu_init(void) {
                  q36_vk.qwen4_k_pair_i16[i] : q36_vk.qwen4_k[1][i];
              q36_vk.qwen4_k_verify[i].tokens+=4*Q36_VK_INK_ALT_WEIGHT;
          }
@@ -1154,7 +1188,7 @@ index 11d5529..e23e185 100644
          q36_vk.qwen4_mtp_down=q36_vk.qwen4_k[0][1];
          q36_vk.qwen4_mtp_down.tokens=64*512+12;
          const unsigned pair_type[]={12,13,23,13,14};
-@@ -4626,6 +4688,7 @@ void q36_gpu_cleanup(void) {
+@@ -4626,6 +4689,7 @@ void q36_gpu_cleanup(void) {
      for (unsigned packed=0;packed<2;packed++) for (unsigned i=0;i<5;i++) q36_vk_kernel_destroy(&q36_vk.qwen4_k_routed_tile[packed][i]);
      for (unsigned packed=0;packed<2;packed++) for (unsigned i=0;i<5;i++) q36_vk_kernel_destroy(&q36_vk.qwen4_routed_pair[packed][i]);
      for (uint32_t i=0;i<5;i++) q36_vk_kernel_destroy(&q36_vk.qwen4_k_verify[i]);
@@ -1162,7 +1196,15 @@ index 11d5529..e23e185 100644
      q36_vk_kernel_destroy(&q36_vk.qwen4_mtp_down);
      q36_vk_kernel_destroy(&q36_vk.flash_hc_down);
      q36_vk_kernel_destroy(&q36_vk.flash_silu_q8);
-@@ -8147,6 +8210,12 @@ int q36_gpu_qwen4_hc_down(q36_gpu_tensor *out, q36_gpu_tensor *inject,
+@@ -4633,6 +4697,7 @@ void q36_gpu_cleanup(void) {
+     q36_vk_kernel_destroy(&q36_vk.qwen4_hc_quant);
+     for (unsigned i=0;i<7;i++) q36_vk_kernel_destroy(&q36_vk.qwen4_expert_raw[i]);
+     q36_vk_kernel_destroy(&q36_vk.qwen4_routed_quant);
++    nx_fused_free();
+     q36_vk_kernel_destroy(&q36_vk.qwen4_norm64);
+     q36_vk_kernel_destroy(&q36_vk.qwen4_hc_up);
+     q36_vk_kernel_destroy(&q36_vk.qwen4_hc_precise_up);
+@@ -8147,6 +8212,12 @@ int q36_gpu_qwen4_hc_down(q36_gpu_tensor *out, q36_gpu_tensor *inject,
      return ok;
  }
  
@@ -1175,7 +1217,7 @@ index 11d5529..e23e185 100644
  int q36_gpu_cached_matmul(q36_gpu_tensor *out, const q36_gpu_tensor *x,
      const void *map, uint64_t size, uint64_t offset, uint64_t bytes,
      uint64_t row_offset, uint32_t type, uint32_t width, uint32_t rows,
-@@ -8154,7 +8223,8 @@ int q36_gpu_cached_matmul(q36_gpu_tensor *out, const q36_gpu_tensor *x,
+@@ -8154,7 +8225,8 @@ int q36_gpu_cached_matmul(q36_gpu_tensor *out, const q36_gpu_tensor *x,
      bool qwen4=(mode & Q36_GPU_MATMUL_QWEN4)!=0;
      bool wide_q8_pair=qwen4 && tokens==2 && width==2048 && rows<=262140 &&
          q36_vk_qwen4_q8_shape(type,width)>=0;
@@ -1185,7 +1227,7 @@ index 11d5529..e23e185 100644
      if (!tokens || tokens > Q36_GPU_QWEN4_BATCH_MAX || type >= 43 || !width || width > 16384 || !rows ||
          (rows > 16384 && tokens!=1 && !wide_pair) ||
          !q36_gpu_tensor_range_ok(x,(uint64_t)(tokens-1)*65536,(uint64_t)width*4) ||
-@@ -8280,7 +8350,8 @@ int q36_gpu_cached_matmul(q36_gpu_tensor *out, const q36_gpu_tensor *x,
+@@ -8280,7 +8352,8 @@ int q36_gpu_cached_matmul(q36_gpu_tensor *out, const q36_gpu_tensor *x,
      if (!q36_vk.flash_batch_output) q36_vk.flash_batch_output = q36_gpu_tensor_alloc_uninitialized(batch_bytes);
      if (!q36_vk.stream_input) q36_vk.stream_input = q36_gpu_tensor_alloc_uninitialized(131072);
      if (!q36_vk.flash_batch_input || !q36_vk.flash_batch_output || !q36_vk.stream_input) return 0;
@@ -1195,7 +1237,7 @@ index 11d5529..e23e185 100644
          (type==12 || type==14) && (uint64_t)(tokens/8)*(width/256)*1096*4<=q36_vk.flash_batch_output->bytes;
      bool direct_pack=paired && prepared_q8;
      uint32_t input_bytes = kquant || iq ? width/256*296 : q8 ? width/32*36 : width*4;
-@@ -8342,7 +8413,11 @@ int q36_gpu_cached_matmul(q36_gpu_tensor *out, const q36_gpu_tensor *x,
+@@ -8342,7 +8415,11 @@ int q36_gpu_cached_matmul(q36_gpu_tensor *out, const q36_gpu_tensor *x,
      else if (q8) ok = q36_vk_run_unlocked("flash_q8_batch",&q36_vk.flash_q8_batch[type == 8],b,push,20,(rows+1)/2,tokens,1);
      else if (kquant) {
          struct { uint32_t width,rows,tokens,blocks,stride,type; float scale; } p = {width,rows,tokens,width/256,row_bytes,type,1};
@@ -1208,12 +1250,13 @@ index 11d5529..e23e185 100644
              const q36_gpu_tensor *matrix[5]={&weights,b[1],out,b[1],b[1]};
              uint32_t params[4]={width,rows,row_bytes,out_stride/4};
              unsigned group_rows=type==14 && width==4096 ? 8 : 16;
-@@ -11963,3 +12038,6 @@ int q36_gpu_moe_ffn_tensor(q36_gpu_tensor *out,
+@@ -11963,3 +12040,7 @@ int q36_gpu_moe_ffn_tensor(q36_gpu_tensor *out,
      q36_gpu_tensor_free(qx);
      return ok;
  }
 +
 +#include "nx_experts_vk.inc"
++#include "nx_fused_vk.inc"
 +#include "nx_kernels.inc"
 diff --git a/vulkan/nx_expert.comp b/vulkan/nx_expert.comp
 new file mode 100644
@@ -1507,6 +1550,262 @@ index 0000000..6ef9feb
 +    precise float v=(sum-less)*FACTOR;
 +    y[token*(p.route==2 ? 32768 : 16384)+rank*p.rows+row]=v;
 +}
+diff --git a/vulkan/nx_hc.glsl b/vulkan/nx_hc.glsl
+new file mode 100644
+index 0000000..5e0ae19
+--- /dev/null
++++ b/vulkan/nx_hc.glsl
+@@ -0,0 +1,88 @@
++// Shared by the hyper-connection kernels. The results are the ones of
++// reference_math.glsl and expf.glsl, mostly without 64-bit numbers.
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++// The float nearest to the root. The error of the hardware's root is at most
++// one step, and the fma shows on which side of the middle x lies.
++float nx_sqrt(float x) {
++    float r=sqrt(x);
++    float step=uintBitsToFloat((floatBitsToUint(r)&0x7f800000u)-(23u<<23));
++    precise float rest=q36_router_fma(-r,r,x), half_way=r*step;
++    if (rest>half_way) return uintBitsToFloat(floatBitsToUint(r)+1u);
++    // Below a power of two the steps are half as long.
++    const float below=uintBitsToFloat(floatBitsToUint(r)-1u);
++    precise float half_down=r*(r-below);
++    return rest<=-half_down ? below : r;
++}
++
++// q36_router_exp without its table of powers of 2^(1/32), which the compiler may
++// turn into a branch for each entry. The same float for every x (checked for all).
++float nx_exp(float x) {
++    if (x<-104.0) return 0;
++    if (x>89.0) return 1.0/0.0;
++    precise double z=double(x)*46.16624130844683LF;
++    const double kd=roundEven(z);
++    const int k=int(kd);
++    precise double r=z-kd;
++    precise double power=(k&16)!=0 ? 1.4142135623730951LF : 1.0LF;
++    power*=(k&8)!=0 ? 1.189207115002721LF : 1.0LF;
++    power*=(k&4)!=0 ? 1.0905077326652577LF : 1.0LF;
++    power*=(k&2)!=0 ? 1.0442737824274138LF : 1.0LF;
++    power*=(k&1)!=0 ? 1.0218971486541166LF : 1.0LF;
++    precise double a=fma(1.6938359250920212e-06LF,r,0.00023459809789509004LF);
++    precise double b=fma(0.021660849396613134LF,r,1.0LF);
++    precise double value=fma(a,r*r,b)*ldexp(power,k>>5);
++    return q36_router_round(value);
++}
++
++// A sum as a float and what it lost.
++vec2 nx_add(vec2 a,vec2 b) {
++    precise float s=a.x+b.x, t=s-a.x;
++    precise float lost=(a.x-(s-t))+(b.x-t);
++    precise float rest=a.y+b.y+lost;
++    return vec2(s,rest);
++}
++
++// x/(1+exp(-x)) for four numbers, as q36_router_vector_exp and q36_router_div
++// give it. Numbers beyond their fast ways are done again, one after the other.
++vec4 nx_silu(vec4 x) {
++    vec4 y;
++    [[unroll]] for (uint c=0;c<4;c++) {
++        const float v=-x[c];
++        precise float z=q36_router_fma(v,1.4426950216293335,12582912.0);
++        precise float n=z-12582912.0;
++        precise float r=q36_router_fma(-n,1.428606765330187e-6,q36_router_fma(-n,0.693145751953125,v));
++        const float scale=uintBitsToFloat((floatBitsToUint(z)<<23)+0x3f800000u);
++        precise float rr=r*r;
++        precise float a=q36_router_fma(0.0082473903894424438,r,0.041899766772985458);
++        precise float b=q36_router_fma(0.16668395698070526,r,0.49999126791954041);
++        precise float tail=0.99999940395355225*r;
++        precise float p=q36_router_fma(q36_router_fma(a,rr,b),rr,tail);
++        precise float den=1.0+q36_router_fma(p,scale,scale);
++        // The nearest float to x/den, for numbers of a normal size.
++        const float size=abs(x[c]);
++        const float inv=1.0/den;
++        precise float q=size*inv;
++        q=q36_router_fma(q36_router_fma(-q,den,size),inv,q);
++        const float rest=q36_router_fma(-q,den,size);
++        uint bits=floatBitsToUint(q);
++        const uint other=bits+(rest<0 ? ~0u : 1u);
++        precise float gap=abs(uintBitsToFloat(other)-q)*den, twice=2.0*abs(rest);
++        if (twice>gap || (twice==gap && (bits&1u)!=0)) bits=other;
++        y[c]=uintBitsToFloat(bits|(floatBitsToUint(x[c])&0x80000000u));
++    }
++#ifndef NX_STAT
++    // exp(40) is less than 2^60, the limit of the division.
++    const vec4 m=abs(x);
++    if (any(greaterThan(m,vec4(40.0))) || any(lessThan(m,vec4(8.673617379884035e-19))))
++        [[dont_unroll]] for (uint c=0;c<4;c++) {
++            const float v=x[c];
++            const float e=v>=-80.0 && v<=80.0 ? q36_router_vector_exp(-v) : nx_exp(-v);
++            precise float den=1.0+e;
++            y[c]=q36_router_div(v,den);
++        }
++#endif
++    return y;
++}
++
++uint nx_bytes(ivec4 q) { return (uint(q.x)&255u)|((uint(q.y)&255u)<<8)|((uint(q.z)&255u)<<16)|(uint(q.w)<<24); }
+diff --git a/vulkan/nx_hc_in.comp b/vulkan/nx_hc_in.comp
+new file mode 100644
+index 0000000..2c0162d
+--- /dev/null
++++ b/vulkan/nx_hc_in.comp
+@@ -0,0 +1,57 @@
++#version 460
++// The input of a hyper-connection: four residual streams of 2048 numbers, each
++// divided by its root mean square, times the norm's weights, and then quantized
++// in blocks of 32 for the matrix behind it. Does the work of q4_norm and
++// q4_quantize in qwen4_ops.comp, with the same bits, in one dispatch.
++// SPDX-License-Identifier: GPL-3.0-or-later
++#extension GL_GOOGLE_include_directive : require
++#extension GL_EXT_control_flow_attributes : require
++#extension GL_KHR_shader_subgroup_basic : require
++#extension GL_KHR_shader_subgroup_shuffle : require
++#include "reference_math.glsl"
++#include "expf.glsl"
++#include "nx_hc.glsl"
++layout(local_size_x=256) in;
++layout(binding=0) readonly buffer Residual { vec4 r[]; };
++layout(binding=1) readonly buffer NormWeight { vec4 w[]; };
++layout(binding=2) writeonly buffer Normalized { vec4 n[]; };
++layout(binding=3) writeonly buffer Quantized { uint q[]; };
++// Words between the rows of a block of tokens, in the numbers and in the bytes.
++layout(push_constant) uniform Push { uint stride, packed_stride; } p;
++shared vec2 part[8];
++
++void main() {
++    const uint lane=gl_LocalInvocationID.x, stream=gl_WorkGroupID.x, token=gl_WorkGroupID.y;
++    const uint from=token*p.stride/4+stream*512+lane;
++    // Two groups of four numbers in each lane: lane/8 is the block of 32.
++    vec4 v[2]={r[from],r[from+256]}, weight[2]={w[stream*512+lane],w[stream*512+lane+256]};
++    vec2 sum=vec2(0);
++    [[unroll]] for (uint k=0;k<2;k++) {
++        precise vec4 square=v[k]*v[k];
++        [[unroll]] for (uint c=0;c<4;c++) sum=nx_add(sum,vec2(square[c],0));
++    }
++    for (uint j=gl_SubgroupSize/2;j>0;j/=2) sum=nx_add(sum,subgroupShuffleXor(sum,j));
++    if (gl_SubgroupInvocationID==0) part[gl_SubgroupID]=sum;
++    barrier();
++    sum=part[0];
++    for (uint j=1;j<gl_NumSubgroups;j++) sum=nx_add(sum,part[j]);
++    // The mean as the nearest float, before the small number is added.
++    precise float total=sum.x+sum.y;
++    precise float mean=total*(1.0/2048.0)+1e-6;
++    const float scale=q36_router_div(1.0,nx_sqrt(mean));
++    vec2 most;
++    [[unroll]] for (uint k=0;k<2;k++) {
++        precise vec4 scaled=v[k]*scale;
++        v[k]=scaled*weight[k];
++        n[from+256*k]=v[k];
++        const vec4 a=abs(v[k]);
++        most[k]=max(max(a.x,a.y),max(a.z,a.w));
++    }
++    [[unroll]] for (uint j=4;j>0;j/=2) most=max(most,subgroupShuffleXor(most,j));
++    [[unroll]] for (uint k=0;k<2;k++) {
++        const uint at=token*p.packed_stride+(stream*64+k*32+lane/8)*9;
++        const float inverse=most[k]==0 ? 0 : q36_router_div(127.0,most[k]);
++        if (lane%8==0) q[at]=q36_half(q36_router_div(most[k],127.0));
++        q[at+1+lane%8]=nx_bytes(ivec4(roundEven(v[k]*inverse)));
++    }
++}
+diff --git a/vulkan/nx_hc_out.comp b/vulkan/nx_hc_out.comp
+new file mode 100644
+index 0000000..0de4551
+--- /dev/null
++++ b/vulkan/nx_hc_out.comp
+@@ -0,0 +1,93 @@
++#version 460
++// The output of a hyper-connection. Quantizes the 256 numbers of the matrix
++// before (q4_hc_quant), multiplies them with the 8192 rows of the matrix up, and
++// mixes the four normalized streams with what comes out (qwen4_hc_up). The same
++// steps in the same order as in those two kernels, so the same bits.
++//
++// One lane is one row of the matrix. A wave has 16 channels of all four
++// streams. Every wave quantizes the input for itself: that is little work, and
++// the result stays in registers which all lanes share.
++// SPDX-License-Identifier: GPL-3.0-or-later
++#extension GL_GOOGLE_include_directive : require
++#extension GL_EXT_control_flow_attributes : require
++#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
++#extension GL_KHR_shader_subgroup_basic : require
++#extension GL_KHR_shader_subgroup_shuffle : require
++#include "reference_math.glsl"
++#include "expf.glsl"
++#include "nx_hc.glsl"
++layout(local_size_x=64) in; // made for waves of 64, smaller ones share memory
++layout(binding=0) readonly buffer Weight { uint w[]; };
++layout(binding=1) readonly buffer Low { vec4 x[]; };
++layout(binding=2) writeonly buffer Mixed { float y[]; };
++layout(binding=3) readonly buffer Normalized { float n[]; };
++layout(binding=4) writeonly buffer Gates { float gates[]; };
++layout(push_constant) uniform Push { uint inject; } p;
++
++shared uint all_evens[64], all_odds[64];
++shared float all_scales[8], terms[64];
++#define whole (gl_SubgroupSize>=64)
++
++i16vec2 even(uint v) { return (i16vec2(unpackUint2x16(v))<<int16_t(8))>>int16_t(8); }
++i16vec2 odd(uint v) { return i16vec2(unpackUint2x16(v))>>int16_t(8); }
++
++void main() {
++    const uint lane=gl_LocalInvocationID.x, row_at=gl_WorkGroupID.y*16384;
++    const uint channel=gl_WorkGroupID.x*16+lane%16, stream=lane/16, row=stream*2048+channel;
++    const uint at=row/8*544+row%8*8;
++    uvec4 lo[8], hi[8];
++    uint scale[8];
++    [[unroll]] for (uint b=0;b<8;b++) {
++        const uint i=at+68*b;
++        lo[b]=uvec4(w[i],w[i+1],w[i+2],w[i+3]);
++        hi[b]=uvec4(w[i+4],w[i+5],w[i+6],w[i+7]);
++        scale[b]=w[row/8*544+68*b+64+row%8/2];
++    }
++    const float normalized=n[row_at+row];
++
++    const vec4 v=x[row_at/4+lane]*0.25;
++    const vec4 a=nx_silu(v);
++    const vec4 m=abs(a);
++    float most=max(max(m.x,m.y),max(m.z,m.w));
++    [[unroll]] for (uint j=4;j>0;j/=2) most=max(most,subgroupShuffleXor(most,j));
++    const float dx=unpackHalf2x16(q36_half(q36_router_div(most,127.0))).x;
++    const float inverse=most==0 ? 0 : q36_router_div(127.0,most);
++    const uint word=nx_bytes(ivec4(roundEven(a*inverse)));
++    const uint evens=packUint2x16(u16vec2(even(word))), odds=packUint2x16(u16vec2(odd(word)));
++
++    if (!whole) {
++        all_evens[lane]=evens;
++        all_odds[lane]=odds;
++        if (lane%8==0) all_scales[lane/8]=dx;
++        barrier();
++    }
++
++    // Eight chains of sums for each row, as eight lanes had them.
++    float chain[8]={0,0,0,0,0,0,0,0};
++    [[unroll]] for (uint b=0;b<8;b++) {
++        const float d=unpackHalf2x16(scale[b]>>(16*(row%2))).x*(whole ? subgroupShuffle(dx,8*b) : all_scales[b]);
++        [[unroll]] for (uint k=0;k<8;k++) {
++            const uint weight=k<4 ? lo[b][k] : hi[b][k-4];
++            // Two products of at most 127 * 127 fit in 16 bits.
++            i16vec2 s=even(weight)*i16vec2(unpackUint2x16(whole ? subgroupShuffle(evens,8*b+k) : all_evens[8*b+k]));
++            s+=odd(weight)*i16vec2(unpackUint2x16(whole ? subgroupShuffle(odds,8*b+k) : all_odds[8*b+k]));
++            chain[k]=q36_router_fma(d,float(int(s.x)+int(s.y)),chain[k]);
++        }
++    }
++    precise float s0=chain[0]+chain[4], s1=chain[1]+chain[5], s2=chain[2]+chain[6], s3=chain[3]+chain[7];
++    precise float t0=s0+s2, t1=s1+s3;
++    precise float gate=t0+t1;
++    precise float den=1.0+nx_exp(-gate);
++    precise float term=normalized*q36_router_div(1.0,den);
++    if (!whole) { terms[lane]=term; barrier(); }
++    const uint first=lane%16;
++    precise float mix=whole ? term+subgroupShuffle(term,first+16) : terms[first]+terms[first+16];
++    mix+=whole ? subgroupShuffle(term,first+32) : terms[first+32];
++    mix+=whole ? subgroupShuffle(term,first+48) : terms[first+48];
++    if (lane<16) y[row_at+channel]=mix*0.25;
++
++    if (p.inject!=0 && gl_WorkGroupID.x==0 && lane<4) {
++        precise float g=1.0+nx_exp(-x[row_at/4+64][lane]*0.25);
++        gates[row_at+lane]=2.0*q36_router_div(1.0,g);
++    }
++}
 diff --git a/vulkan/nx_k_rows.comp b/vulkan/nx_k_rows.comp
 new file mode 100755
 index 0000000..709261c
@@ -1679,6 +1978,79 @@ index 0000000..6c57e05
 +        for (uint i=lane;i<256;i+=64) mail[p.at+i]=min(counts[i],65535u)|(p.number<<16);
 +    } else {
 +        for (uint i=lane;i<256;i+=64) ids[i]=answer(i);
++    }
++}
+diff --git a/vulkan/nx_q8_down.comp b/vulkan/nx_q8_down.comp
+new file mode 100644
+index 0000000..355bab4
+--- /dev/null
++++ b/vulkan/nx_q8_down.comp
+@@ -0,0 +1,67 @@
++#version 460
++// A Q8_0 matrix with few and long rows times 1 to 8 inputs: a wave for each row,
++// four of the row's 256 blocks for each lane, and every read at the start. The
++// products inside a block are whole numbers and exact. Then each lane adds its
++// blocks in order, and the lanes are added in pairs. This order is not the one of
++// q8_matmul.comp, so the last bits differ, but not between 1 and 8 inputs.
++// SPDX-License-Identifier: GPL-3.0-or-later
++#extension GL_EXT_control_flow_attributes : require
++#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
++#extension GL_KHR_shader_subgroup_basic : require
++#extension GL_KHR_shader_subgroup_shuffle : require
++#extension GL_EXT_spirv_intrinsics : require
++spirv_instruction(extensions=["SPV_KHR_fma"],capabilities=[6030],id=4427)
++float exact_fma(float a,float b,float c);
++layout(local_size_x=64) in; // made for waves of 64, smaller ones share memory
++layout(constant_id=0) const uint N=1;
++layout(binding=0) readonly buffer Weight { uint w[]; };
++layout(binding=1) readonly buffer Input { uint x[]; };
++layout(binding=2) writeonly buffer Output { float y[]; };
++// stride: from one output to the next, input_stride: the same for the inputs, in words
++layout(push_constant) uniform Push { uint width, rows, row_bytes, stride, input_stride; } p;
++
++shared float upper[N][32];
++
++i16vec2 even(uint v) { return (i16vec2(unpackUint2x16(v))<<int16_t(8))>>int16_t(8); }
++i16vec2 odd(uint v) { return i16vec2(unpackUint2x16(v))>>int16_t(8); }
++
++void main() {
++    const uint lane=gl_LocalInvocationID.x, row=gl_WorkGroupID.x;
++    // A block is a 16-bit scale and 32 bytes. Every second one starts inside a word.
++    const uint shift=16*(1-lane%2);
++    uint weight[4][9];
++    [[unroll]] for (uint k=0;k<4;k++) {
++        const uint at=(row*p.row_bytes+(64*k+lane)*34)/4;
++        const uvec4 a=uvec4(w[at],w[at+1],w[at+2],w[at+3]), b=uvec4(w[at+4],w[at+5],w[at+6],w[at+7]);
++        weight[k]=uint[9](a.x,a.y,a.z,a.w,b.x,b.y,b.z,b.w,w[at+8]);
++    }
++    float sum[N];
++    [[unroll]] for (uint t=0;t<N;t++) sum[t]=0;
++    [[unroll]] for (uint k=0;k<4;k++) {
++        const float d=unpackHalf2x16(weight[k][0]>>(16*(lane%2))).x;
++        [[unroll]] for (uint t=0;t<N;t++) {
++            const uint at=t*p.input_stride+(64*k+lane)*9;
++            const uvec4 a=uvec4(x[at+1],x[at+2],x[at+3],x[at+4]), b=uvec4(x[at+5],x[at+6],x[at+7],x[at+8]);
++            int acc=0;
++            [[unroll]] for (uint j=0;j<8;j++) {
++                // Odd blocks have their bytes at the start of a word.
++                const uint v=lane%2==0 ? (weight[k][j]>>16)|(weight[k][j+1]<<16) : weight[k][j+1];
++                const uint u=j<4 ? a[j] : b[j-4];
++                const i16vec2 s=even(v)*even(u)+odd(v)*odd(u);
++                acc+=int(s.x)+int(s.y);
++            }
++            sum[t]=exact_fma(d*unpackHalf2x16(x[at]).x,float(acc),sum[t]);
++        }
++    }
++    [[unroll]] for (uint t=0;t<N;t++) {
++        precise float v=sum[t];
++        if (gl_SubgroupSize>=64) v+=subgroupShuffleXor(v,32);
++        else {
++            if (lane>=32) upper[t][lane-32]=v;
++            barrier();
++            if (lane<32) v+=upper[t][lane];
++        }
++        [[unroll]] for (uint j=16;j>0;j/=2) v+=subgroupShuffleXor(v,j);
++        if (lane==0) y[t*p.stride+row]=v;
 +    }
 +}
 diff --git a/vulkan/nx_read.comp b/vulkan/nx_read.comp
