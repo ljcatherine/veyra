@@ -325,13 +325,24 @@ static void trace_open(void) {
 #ifdef __PROSPERO__
 int sceKernelAvailableDirectMemorySize(int64_t start, int64_t end, size_t alignment, int64_t *address, size_t *size);
 /* The pool is one block until something fragments it. */
-uint64_t nx_free_memory(void) {
+static uint64_t free_between(int64_t from, int64_t to, uint64_t *largest) {
+    /* The system only tells the largest free block of a range, so look on both sides of it. */
     int64_t at = 0;
     size_t size = 0;
-    return sceKernelAvailableDirectMemorySize(0, sceKernelGetDirectMemorySize(), 1u << 16, &at, &size) ? 0 : size;
+    if (to - from < 1 << 20 || sceKernelAvailableDirectMemorySize(from, to, 1u << 16, &at, &size) || !size) return 0;
+    if (largest && size > *largest) *largest = size;
+    return size + free_between(from, at, NULL) + free_between(at + (int64_t)size, to, NULL);
+}
+
+uint64_t nx_free_memory(uint64_t *largest) {
+    if (largest) *largest = 0;
+    return free_between(0, (int64_t)sceKernelGetDirectMemorySize(), largest);
 }
 #else
-uint64_t nx_free_memory(void) { return 0; }
+uint64_t nx_free_memory(uint64_t *largest) {
+    if (largest) *largest = 0;
+    return 0;
+}
 #endif
 
 bool nx_route_tracing(void) {

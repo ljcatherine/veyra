@@ -27,6 +27,7 @@ struct nx_table {
     int fd[PIECES], pieces, threads;
     uint64_t piece, size;
     pthread_t thread[THREADS_MAX];
+    void *stacks;
     pthread_mutex_t mu;
     pthread_cond_t wake, done;
     int asked, busy; /* threads to take part in this call, and those not done with it */
@@ -148,19 +149,23 @@ struct nx_table *nx_table_open(const char *path) {
         t->size += (uint64_t)st.st_size;
     }
     const char *want = getenv("NX_TABLE_THREADS");
-    int threads = want ? atoi(want) : 64;
+    int threads = want ? atoi(want) : getenv("NX_EXPERTS") ? 24 : 64; /* a title cannot have many more than 64 in all */
     if (threads < 1) threads = 1;
     if (threads > THREADS_MAX) threads = THREADS_MAX;
     pthread_mutex_init(&t->mu, NULL);
     pthread_cond_init(&t->wake, NULL);
     pthread_cond_init(&t->done, NULL);
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, STACK);
-    int error = 0;
-    while (t->pieces && t->piece >= BLOCK && t->threads < threads && !(error = pthread_create(&t->thread[t->threads], &attr, thread_main, t))) t->threads++;
+    /* Stacks of their own, or the console gives every thread 2 MiB. */
+    int error = posix_memalign(&t->stacks, 1 << 14, (size_t)threads * STACK);
+    if (error) t->stacks = NULL;
+    for (; t->pieces && t->piece >= BLOCK && t->threads < threads && !error; t->threads += !error) {
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        error = pthread_attr_setstack(&attr, (uint8_t *)t->stacks + (size_t)t->threads * STACK, STACK);
+        if (!error) error = pthread_create(&t->thread[t->threads], &attr, thread_main, t);
+        pthread_attr_destroy(&attr);
+    }
     if (error) fprintf(stderr, "nexus: %d of %d threads for the table: %s\n", t->threads, threads, strerror(error));
-    pthread_attr_destroy(&attr);
     if (!t->threads) { nx_table_close(t); return NULL; }
     return last = t;
 }
@@ -176,6 +181,7 @@ void nx_table_close(struct nx_table *t) {
         for (int i = 0; i < t->threads; i++) pthread_join(t->thread[i], NULL);
     }
     for (int i = 0; i < t->pieces; i++) close(t->fd[i]);
+    free(t->stacks);
     free(t->order);
     free(t->job);
     free(t->key);

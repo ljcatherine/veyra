@@ -37,8 +37,14 @@ static double now(void) {
 }
 
 static double free_gib(void) {
-    const uint64_t left = nx_free_memory();
+    const uint64_t left = nx_free_memory(NULL);
     return left ? left / 1073741824.0 : -1;
+}
+
+static double free_piece_gib(void) {
+    uint64_t largest;
+    nx_free_memory(&largest);
+    return largest / 1073741824.0;
 }
 
 static int by_value(const void *a, const void *b) {
@@ -259,9 +265,9 @@ static int run(q36_engine *e, q36_session *s, const struct options *o, const q36
     qsort(itl, (size_t)steps, sizeof *itl, by_value);
     max = itl[steps - 1];
     printf("{\"prompt\":%d,\"run\":%d,\"pp_tps\":%.2f,\"ttft_ms\":%.2f,\"tokens\":%d,\"tg_tps\":%.2f,\"steps\":%d,"
-           "\"step_ms_p50\":%.3f,\"step_ms_p95\":%.3f,\"step_ms_p99\":%.3f,\"step_ms_max\":%.3f,\"kv_mib\":%.1f,\"free_gib\":%.3f}\n",
+           "\"step_ms_p50\":%.3f,\"step_ms_p95\":%.3f,\"step_ms_p99\":%.3f,\"step_ms_max\":%.3f,\"kv_mib\":%.1f,\"free_gib\":%.3f,\"free_piece_gib\":%.3f}\n",
            size, number, size / (first - t0), (first - t0) * 1e3, made, made / (last - begin), steps,
-           itl[steps / 2], itl[steps * 95 / 100], itl[steps * 99 / 100], max, q36_session_kv_bytes(s) / 1048576.0, free_gib());
+           itl[steps / 2], itl[steps * 95 / 100], itl[steps * 99 / 100], max, q36_session_kv_bytes(s) / 1048576.0, free_gib(), free_piece_gib());
     return 0;
 }
 
@@ -278,10 +284,10 @@ static int bench(int argc, char **argv) {
     double io_seconds;
     nx_model_io_stats(&io_bytes, &io_seconds);
     printf("{\"model\":\"%s\",\"backend\":\"%s\",\"ctx\":%d,\"ctk\":\"%s\",\"ctv\":\"%s\",\"mtp\":%d,\"load_s\":%.2f,\"session_s\":%.2f,"
-           "\"read_gib\":%.3f,\"read_s\":%.2f,\"free_gib_before\":%.3f,\"free_gib_after\":%.3f}\n",
+           "\"read_gib\":%.3f,\"read_s\":%.2f,\"free_gib_before\":%.3f,\"free_gib_after\":%.3f,\"free_piece_gib\":%.3f}\n",
            q36_engine_model_name(e), q36_backend_name(o.engine.backend), o.ctx, q36_kv_cache_type_name(o.engine.cache_type_k),
            q36_kv_cache_type_name(o.engine.cache_type_v), q36_engine_mtp_draft_tokens(e), opened - t0, now() - opened,
-           io_bytes / 1073741824.0, io_seconds, before, free_gib());
+           io_bytes / 1073741824.0, io_seconds, before, free_gib(), free_piece_gib());
 
     char *text = read_text(o.prompt);
     q36_tokens prompt = {0};

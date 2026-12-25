@@ -47,8 +47,9 @@ bool nx_model_copy(void *dst, const void *src, uint64_t bytes);
 /* Bytes read and seconds spent in nx_model_copy and nx_model_need so far. */
 void nx_model_io_stats(uint64_t *bytes, double *seconds);
 
-/* Bytes the GPU can still get in one piece, 0 if the system does not say. */
-uint64_t nx_free_memory(void);
+/* Bytes the GPU can still get in all, 0 if the system does not say, and in one
+ * piece (largest may be NULL). */
+uint64_t nx_free_memory(uint64_t *largest);
 
 /* Barriers recorded for the GPU so far. */
 extern uint64_t nx_barriers;
