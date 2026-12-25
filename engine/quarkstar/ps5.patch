@@ -377,10 +377,18 @@ index a1de424..432ac88 100644
              q36_route_observe(s,il,ids,K);
              q36_route_prefetch(s,il,g->v[Q4_X],NULL);
 diff --git a/q36_qwen4_model.inc b/q36_qwen4_model.inc
-index 8159928..6357f80 100644
+index 8159928..0d7ae82 100644
 --- a/q36_qwen4_model.inc
 +++ b/q36_qwen4_model.inc
-@@ -317,7 +317,9 @@ static bool q36_q4_ngram_valid(const q36_tensor *t) {
+@@ -294,6 +294,7 @@ static void q36_q4_bind(q36_weights *w, q36_model *m, q36_q4_mtp_weights *mtp) {
+  * discard newly fetched pages without evicting ones another reader uses. */
+ static void q36_q4_ngram_fd(q36_model *m, int fd, const char *path) {
+     m->ngram_fd = fcntl(fd,F_DUPFD_CLOEXEC,3);
++    if (m->ngram_fd < 0) m->ngram_fd = dup(fd); /* a PS5 title may not use F_DUPFD_CLOEXEC */
+     if (m->ngram_fd < 0) q36_die_errno("cannot open n-grams",path);
+ #ifdef POSIX_FADV_RANDOM
+     if (fd != m->fd) posix_fadvise(m->ngram_fd,0,0,POSIX_FADV_RANDOM);
+@@ -317,7 +318,9 @@ static bool q36_q4_ngram_valid(const q36_tensor *t) {
  
  static bool q36_q4_ngram_candidate(q36_model *m, const char *path) {
      q36_model other;
@@ -390,7 +398,7 @@ index 8159928..6357f80 100644
      q36_tensor *t = model_find_tensor(&other, "per_layer_token_embd.weight");
      bool ok = q36_q4_ngram_valid(t);
      if (ok) {
-@@ -325,6 +327,7 @@ static bool q36_q4_ngram_candidate(q36_model *m, const char *path) {
+@@ -325,6 +328,7 @@ static bool q36_q4_ngram_candidate(q36_model *m, const char *path) {
          m->ngram = *t;
          m->ngram.name = (q36_str){0};
          q36_q4_ngram_fd(m,other.fd,path);
@@ -398,7 +406,7 @@ index 8159928..6357f80 100644
          m->ngram_path = q36_strdup(path);
          fprintf(stderr, "q36: disk-only n-grams: %s (%s)\n", path, tensor_type_name(t->type));
      }
-@@ -345,6 +348,7 @@ static void q36_q4_open_ngrams(q36_model *m, const char *path) {
+@@ -345,6 +349,7 @@ static void q36_q4_open_ngrams(q36_model *m, const char *path) {
          if (!q36_q4_ngram_valid(t)) q36_die("incompatible embedded n-gram tensor");
          m->ngram = *t;
          q36_q4_ngram_fd(m,m->fd,path);
