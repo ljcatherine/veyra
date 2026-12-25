@@ -26,9 +26,10 @@ export MAMBA_ROOT_PREFIX=$NEXUS_WORK/mamba
 packages=(python=3.12 pip mako markupsafe pyyaml packaging meson ninja cmake make bison flex
     clang=22 clangxx=22 clangdev=22 llvmdev=22 llvm-tools=22 lld=22 compiler-rt=22 libclc=22 libllvmspirv=22
     glslang spirv-tools shaderc libvulkan-headers spirv-headers pkg-config
-    git curl wget unzip zip tar xz rsync ccache socat patch perl)
+    git curl wget unzip zip tar xz rsync ccache socat patch perl nodejs=22)
 stamp=$NEXUS_WORK/.env-$(printf '%s\n' "${packages[@]}" | sha256sum | cut -c1-12)
 if [[ ! -e $stamp ]]; then
+    # nodejs builds llama.cpp's web UI from the pinned source; without it the build downloads whichever is latest.
     "$mamba" create -y -q -n ps5 -c conda-forge "${packages[@]}"
     touch "$stamp"
 fi
