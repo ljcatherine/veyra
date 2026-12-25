@@ -28,5 +28,6 @@ bool nx_table_read(struct nx_table *t, const uint64_t *offsets, uint32_t count, 
 /* What nx_table_read has done so far. */
 struct nx_table_stats { uint64_t rows, cached, reads; double seconds; };
 struct nx_table_stats nx_table_stats(const struct nx_table *t);
+struct nx_table_stats nx_table_last(void); /* of the table opened last */
 
 #endif

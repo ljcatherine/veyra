@@ -50,6 +50,16 @@ void nx_model_io_stats(uint64_t *bytes, double *seconds);
 /* Bytes the GPU can still get in one piece, 0 if the system does not say. */
 uint64_t nx_free_memory(void);
 
+/* Barriers recorded for the GPU so far. */
+extern uint64_t nx_barriers;
+
+/* Drafts that are known to be right, to time how much a longer draft costs:
+ * tokens of an earlier run from place `from` on. `wrong` spoils the token at
+ * that place of each draft, 0 none. No tokens turns it off. */
+void nx_oracle_set(const int *token, int count, int from, int draft, int wrong);
+/* Fills tokens[1..] after tokens[0] at place pos. Returns the draft's length, at least 2, or 0. */
+int nx_oracle_draft(int pos, int *tokens, int room);
+
 /* With NX_ROUTE_TRACE=FILE, appends which experts each token used: one byte
  * for the layer, then one per expert. The tokens of a batch follow in order. */
 bool nx_route_tracing(void);

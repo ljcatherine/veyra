@@ -20,6 +20,9 @@
 #define O_DIRECT 0
 #endif
 
+/* The drive reads one long piece best with few readers: 12 load 9 GiB in 4 s,
+ * 32 take 18 s. Experts from all over it are faster with more. */
+enum { FEW = 12 };
 enum { BLOCK = 4096, PIECES = 128, THREADS_MAX = 96, QUEUE = 1 << 15, PART = 512 << 10, ROWS = 8192, NONE = 0xffff };
 
 /* A use counts for this much less with every token after it. */
@@ -46,7 +49,7 @@ struct spare { /* experts of one layer on their way through a batch */
 
 struct nx_experts {
     struct nx_expert_header *head;
-    int fd[PIECES], pieces, threads;
+    int fd[PIECES], pieces, threads, want;
     uint64_t size, spare_bytes;
     struct pool pool[NX_EXPERT_LAYERS];
     struct spare spare[2];
@@ -158,6 +161,16 @@ static bool finish(struct ticket *t) {
     return !atomic_exchange(&t->failed, false);
 }
 
+static void more_threads(struct nx_experts *x, int threads) {
+    pthread_attr_t attr;
+    int error = 0;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 128 << 10);
+    while (x->threads < threads && !(error = pthread_create(&x->thread[x->threads], &attr, thread_main, x))) x->threads++;
+    pthread_attr_destroy(&attr);
+    if (error) fprintf(stderr, "nexus: %d of %d threads for experts: %s\n", x->threads, threads, strerror(error));
+}
+
 struct nx_experts *nx_experts_open(const char *folder, uint64_t model_bytes) {
     struct nx_experts *x = calloc(1, sizeof *x);
     struct stat st;
@@ -209,11 +222,8 @@ struct nx_experts *nx_experts_open(const char *folder, uint64_t model_bytes) {
     int threads = want ? atoi(want) : 32;
     if (threads < 1) threads = 1;
     if (threads > THREADS_MAX) threads = THREADS_MAX;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 128 << 10);
-    while (x->threads < threads && !pthread_create(&x->thread[x->threads], &attr, thread_main, x)) x->threads++;
-    pthread_attr_destroy(&attr);
+    x->want = threads;
+    more_threads(x, threads < FEW ? threads : FEW);
     if (!x->threads) { nx_experts_close(x); return NULL; }
     return x;
 }
@@ -314,7 +324,9 @@ bool nx_experts_load(struct nx_experts *x) {
         for (uint32_t i = 0; i < p->slots; i++) p->expert[i] = e->order[i], p->slot[e->order[i]] = (uint16_t)i;
         submit(x, &t, e->offset, NULL, p->memory, (uint64_t)p->slots * e->record);
     }
-    return finish(&t);
+    const bool ok = finish(&t);
+    more_threads(x, x->want);
+    return ok;
 }
 
 static void age(struct pool *p, uint32_t tokens) {
@@ -553,7 +565,12 @@ struct nx_pager *nx_pager_start(struct nx_experts *x, volatile uint32_t *mail, u
     for (uint32_t i = 0; i < NX_MAIL_WORDS; i++) mail[i] = 0;
     pthread_mutex_init(&p->mu, NULL);
     pthread_cond_init(&p->wake, NULL);
-    if (pthread_create(&p->thread, NULL, pager_main, p)) { free(p); return NULL; }
+    const int error = pthread_create(&p->thread, NULL, pager_main, p);
+    if (error) {
+        fprintf(stderr, "nexus: no thread for the experts: %s\n", strerror(error));
+        free(p);
+        return NULL;
+    }
     return p;
 }
 

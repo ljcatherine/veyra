@@ -22,6 +22,7 @@
 #include <time.h>
 
 #include "nx_experts.h"
+#include "nx_table.h"
 #include "q36.h"
 #ifndef Q36_NO_GPU
 #include "q36_gpu.h"
@@ -190,6 +191,8 @@ static int predict(q36_session *s, const struct options *o, const q36_tokens *te
     return !ok;
 }
 
+static int known[4096];
+
 static int run(q36_engine *e, q36_session *s, const struct options *o, const q36_tokens *prompt, int size, int number, double *itl, int *ids) {
     char err[256] = "";
     int eos = q36_token_eos(e), vocab = 0;
@@ -213,6 +216,12 @@ static int run(q36_engine *e, q36_session *s, const struct options *o, const q36
 #endif
 
     if (o->nll && number >= 0) return predict(s, o, prompt, size);
+    /* Run 0 finds the tokens. Run k then gets drafts that make k + 1 rows. */
+    const char *spoil = getenv("NX_ORACLE");
+    if (spoil && number < 1) nx_oracle_set(NULL, 0, 0, 0, 0);
+    if (spoil && number > 0) nx_oracle_set(known, o->tokens, size, number + 1, atoi(spoil));
+    const uint64_t barriers = nx_barriers;
+    const struct nx_table_stats rows = nx_table_last();
     paged(e, "prompt", size, number >= 0);
     bool spec = q36_engine_mtp_draft_tokens(e) > 1;
     int made = 0, steps = 0;
@@ -236,6 +245,16 @@ static int run(q36_engine *e, q36_session *s, const struct options *o, const q36
 #endif
     if (o->logits && number == 0 && !save(o->logits, "tokens", size, ids, made * sizeof *ids)) return 1;
     paged(e, "generated", made, true);
+    if (spoil && number == 0) memcpy(known, ids, (size_t)made * sizeof *ids);
+    if (spoil && number > 0 && memcmp(known, ids, (size_t)made * sizeof *ids)) {
+        int at = 0;
+        while (known[at] == ids[at]) at++;
+        printf("{\"differs_from_run_0_at\":%d}\n", at);
+    }
+    const struct nx_table_stats read = nx_table_last();
+    printf("{\"rows\":%.2f,\"barriers_per_step\":%.1f,\"table_ms_per_step\":%.3f,\"table_rows_per_step\":%.1f,\"table_cached\":%.3f}\n",
+           (double)made / steps, (double)(nx_barriers - barriers) / steps, (read.seconds - rows.seconds) * 1e3 / steps,
+           (double)(read.rows - rows.rows) / steps, read.rows > rows.rows ? (double)(read.cached - rows.cached) / (read.rows - rows.rows) : 0.0);
     double max = 0;
     qsort(itl, (size_t)steps, sizeof *itl, by_value);
     max = itl[steps - 1];

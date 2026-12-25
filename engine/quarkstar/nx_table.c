@@ -123,6 +123,8 @@ static void *thread_main(void *arg) {
     return NULL;
 }
 
+static struct nx_table *last;
+
 struct nx_table *nx_table_open(const char *path) {
     struct nx_table *t = calloc(1, sizeof *t);
     struct stat st;
@@ -155,14 +157,17 @@ struct nx_table *nx_table_open(const char *path) {
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, STACK);
-    while (t->pieces && t->piece >= BLOCK && t->threads < threads && !pthread_create(&t->thread[t->threads], &attr, thread_main, t)) t->threads++;
+    int error = 0;
+    while (t->pieces && t->piece >= BLOCK && t->threads < threads && !(error = pthread_create(&t->thread[t->threads], &attr, thread_main, t))) t->threads++;
+    if (error) fprintf(stderr, "nexus: %d of %d threads for the table: %s\n", t->threads, threads, strerror(error));
     pthread_attr_destroy(&attr);
     if (!t->threads) { nx_table_close(t); return NULL; }
-    return t;
+    return last = t;
 }
 
 void nx_table_close(struct nx_table *t) {
     if (!t) return;
+    if (last == t) last = NULL;
     if (t->threads) {
         pthread_mutex_lock(&t->mu);
         t->stop = true;
@@ -253,3 +258,4 @@ bool nx_table_read(struct nx_table *t, const uint64_t *offsets, uint32_t count, 
 }
 
 struct nx_table_stats nx_table_stats(const struct nx_table *t) { return t->stats; }
+struct nx_table_stats nx_table_last(void) { return last ? last->stats : (struct nx_table_stats){0}; }

@@ -344,3 +344,23 @@ void nx_route_trace(unsigned layer, const uint32_t *ids, unsigned n) {
     for (unsigned i = 0; i < n; i++) fputc((int)ids[i], trace_file);
     if (layer == 0) fflush(trace_file);
 }
+
+uint64_t nx_barriers;
+
+static struct { int token[4096], count, from, draft, wrong; } oracle;
+
+void nx_oracle_set(const int *token, int count, int from, int draft, int wrong) {
+    oracle.count = count < 4096 ? count : 4096;
+    if (oracle.count > 0) memcpy(oracle.token, token, (size_t)oracle.count * sizeof *token);
+    oracle.from = from, oracle.draft = draft, oracle.wrong = wrong;
+}
+
+int nx_oracle_draft(int pos, int *tokens, int room) {
+    const int at = pos - oracle.from, left = oracle.count - at;
+    int n = oracle.draft < room ? oracle.draft : room;
+    if (n > left) n = left;
+    if (oracle.count < 1 || at < 0 || n < 2 || oracle.token[at] != tokens[0]) return 0;
+    for (int i = 1; i < n; i++) tokens[i] = oracle.token[at + i];
+    if (oracle.wrong > 0 && oracle.wrong < n) tokens[oracle.wrong] ^= 1;
+    return n;
+}
