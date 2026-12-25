@@ -5,7 +5,7 @@
  * it. A file named quit ends the title. It never exits by itself: a title that
  * returns from main is a crash to the console, so it leaves through LoadExec.
  *
- * Jobs here measure the console: caps, gpu, sync, cpu, event,
+ * Jobs here measure the console: caps, gpu, sync, cpu, event, spin,
  * io <file>, random <file>, df <path>.
  * The engine adds its own through nx_engine_job(); the title starts afresh after
  * each of those, so none inherits memory or a lost device from the one before.
@@ -537,6 +537,84 @@ static int job_event(void) {
     return 0;
 }
 
+/* The same conversation, but the GPU waits inside a shader that reads memory,
+ * so its queue is never put to sleep, and the CPU watches the number itself. */
+static int job_spin(void) {
+    enum { N = 40, ANSWER = 4096, LINES = 16384, FRESH = 4096 };
+    if (vk_open()) return -1;
+    struct buf src, dst;
+    struct pipe echo, spin;
+    if (buf_make(&src, 1 << 16, SHARED) || buf_make(&dst, (uint64_t)(LINES + N * FRESH * 32) * 4, SHARED) ||
+        pipe_make(&echo, nx_probe_echo, sizeof nx_probe_echo, 32, &src, &dst) ||
+        pipe_make(&spin, nx_probe_spin, sizeof nx_probe_spin, 32, &src, &dst)) return -1;
+    volatile uint32_t *in = src.p, *out = dst.p;
+    static const char *names[] = {"one word", "atomics", "fresh lines"};
+    static const int delays[] = {0, 0, 100, 1000};
+    for (uint32_t how = 0; how < 3; how++) for (unsigned d = 0; d < sizeof delays / sizeof *delays; d++) {
+        memset(dst.p, 0, dst.bytes);
+        memset(src.p, 0, src.bytes);
+        in[0] = 1000;
+        VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = g.pool, .commandBufferCount = 1};
+        VkCommandBuffer cb;
+        VK(vkAllocateCommandBuffers(g.device, &ai, &cb));
+        VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        VK(vkBeginCommandBuffer(cb, &bi));
+        vkCmdResetQueryPool(cb, g.queries, 0, 2);
+        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, g.queries, 0);
+        VkMemoryBarrier both = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT,
+                                .dstAccessMask = VK_ACCESS_HOST_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
+        for (uint32_t i = 0; i < N; i++) for (int part = 0; part < 2; part++) {
+            struct pipe *p = part ? &spin : &echo;
+            uint32_t push[2] = {i, how};
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->p);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pl, 0, 1, &p->set, 0, NULL);
+            vkCmdPushConstants(cb, p->pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, push);
+            vkCmdDispatch(cb, 1, 1, 1);
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &both, 0, NULL, 0, NULL);
+        }
+        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, g.queries, 1);
+        VK(vkEndCommandBuffer(cb));
+        VkFence fence;
+        VkFenceCreateInfo fc = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        VK(vkCreateFence(g.device, &fc, NULL, &fence));
+        VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
+        VK(vkQueueSubmit(g.queue, 1, &si, fence));
+        double gap[N], last = now();
+        for (uint32_t i = 0; i < N; i++) {
+            while (!out[i] && now() - last < 3) _mm_pause();
+            double t = now();
+            gap[i] = (t - last) * 1e6;
+            while (delays[d] && (now() - t) * 1e6 < delays[d]) _mm_pause();
+            if (i + 1 < N) in[4 * (i + 1)] = 1001 + i;
+            _mm_sfence();
+            last = now();
+            if (how < 2) out[ANSWER + i * 32] = 7 + i;
+            else for (uint32_t k = 0; k < FRESH; k++) out[LINES + (i * FRESH + k) * 32] = 7 + i;
+            _mm_sfence();
+        }
+        VK(vkWaitForFences(g.device, 1, &fence, VK_TRUE, 5000000000ull));
+        int wrong = 0, gave_up = 0;
+        double polls = 0;
+        for (uint32_t i = 0; i < N; i++) {
+            wrong += out[i] != 1001 + i;
+            gave_up += out[2048 + i] != 7 + i;
+            polls += out[1024 + i];
+        }
+        uint64_t ts[2];
+        VK(vkGetQueryPoolResults(g.device, g.queries, 0, 2, sizeof ts, ts, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
+        double each = (double)(ts[1] - ts[0]) * g.tick_ns / N / 1e3;
+        qsort(gap, N, sizeof *gap, by_double);
+        printf("%-11s answered after %4d us: %.2f us each, answer to next question p50 %.1f p95 %.1f max %.1f us, %.0f polls, %d gave up, %d wrong\n",
+               names[how], delays[d], each, gap[N / 2], gap[N * 95 / 100], gap[N - 1], polls / N, gave_up, wrong);
+        vkDestroyFence(g.device, fence, NULL);
+        vkFreeCommandBuffers(g.device, g.pool, 1, &cb);
+    }
+    buf_free(&src);
+    buf_free(&dst);
+    return 0;
+}
+
 /* Reads the size of one expert, or of one of its three parts, from all over a
  * file, as many at a time as there are threads, and copies them to GPU memory. */
 struct random_reads { int fd; off_t bytes; size_t chunk; int count; char *heap, *gpu; int *next; double *ms; uint64_t seed; int failed; };
@@ -674,6 +752,7 @@ static int job(int argc, char **argv) {
     if (!strcmp(argv[0], "random") && argc > 1) return job_random(argv[1]);
     if (!strcmp(argv[0], "df") && argc > 1) return job_df(argv[1]);
     if (!strcmp(argv[0], "event")) return job_event();
+    if (!strcmp(argv[0], "spin")) return job_spin();
     return engine_job(argc, argv);
 }
 

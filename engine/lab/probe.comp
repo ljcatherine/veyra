@@ -1,6 +1,7 @@
 // What the GPU does at best: read bandwidth, FP32 and FP16 multiply-add rate,
-// a dispatch small enough to time synchronisation with, and one that answers
-// the CPU. One source, one mode per build (-DREAD, -DFMA32, -DFMA16, -DTINY, -DECHO).
+// a dispatch small enough to time synchronisation with, one that answers the
+// CPU and one that waits for it. One source, one mode per build (-DREAD, -DFMA32,
+// -DFMA16, -DTINY, -DECHO, -DSPIN).
 // SPDX-License-Identifier: GPL-3.0-or-later
 #version 450
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -8,7 +9,11 @@
 
 layout(local_size_x = 64) in;
 layout(std430, binding = 0) readonly buffer Src { uvec4 src[]; };
+#ifdef SPIN
+layout(std430, binding = 1) coherent volatile buffer Dst { uint dst[]; };
+#else
 layout(std430, binding = 1) buffer Dst { uint dst[]; };
+#endif
 layout(push_constant) uniform P { uint loops; uint span; } p;
 
 void main() {
@@ -39,6 +44,21 @@ void main() {
     if (float(s.x + s.y + s.z + s.w) == 12345.0) dst[id & 1023u] = 1u;
 #elif defined(ECHO)
     if (id == 0u) dst[p.loops] = src[p.loops].x + 1u;
+#elif defined(SPIN)
+    // Step p.loops waits for its answer, a word that stops being zero, by
+    // reading one word again and again (span 0), by atomics on it (1), or by
+    // reading a cache line it has not read before each time (2). It gives up
+    // in the end: a GPU that waits for ever takes the console with it.
+    if (id == 0u) {
+        uint n = 0u, v = 0u, limit = p.span == 2u ? 4096u : 20000u;
+        for (; n < limit && v == 0u; n++) {
+            if (p.span == 0u) v = dst[4096u + p.loops * 32u];
+            else if (p.span == 1u) v = atomicAdd(dst[4096u + p.loops * 32u], 0u);
+            else v = dst[16384u + (p.loops * 4096u + n) * 32u];
+        }
+        dst[1024u + p.loops] = n;
+        dst[2048u + p.loops] = v;
+    }
 #else
     dst[id & 1023u] += 1u;
 #endif
