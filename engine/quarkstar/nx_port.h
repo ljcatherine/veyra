@@ -27,6 +27,11 @@ void nx_model_release(const uint8_t *base);
 /* Loads [p, p + bytes) of a reserved model in place. Repeats cost nothing. */
 bool nx_model_need(const void *p, uint64_t bytes);
 
+/* Copies one row of a table too large to keep, such as Muse's 2.5 GiB of
+ * embeddings: from memory if the row is there, else from the file. The last
+ * rows used stay in a small cache. */
+bool nx_model_row(void *dst, const void *src, uint64_t bytes);
+
 /* Whether p is in a reserved model, so its bytes may be only in the file. */
 bool nx_model_owns(const void *p);
 

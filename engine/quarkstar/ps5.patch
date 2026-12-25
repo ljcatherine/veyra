@@ -1,16 +1,20 @@
 diff --git a/q36.c b/q36.c
-index c5bee3b..9ec880b 100644
+index c5bee3b..0f2d176 100644
 --- a/q36.c
 +++ b/q36.c
-@@ -2943,6 +2943,7 @@ static bool q36_tensor_row_to_float(const q36_model *m, const q36_tensor *t, uin
+@@ -2943,6 +2943,11 @@ static bool q36_tensor_row_to_float(const q36_model *m, const q36_tensor *t, uin
      row_count = t->elements / t->dim[0];
      if (row >= row_count || !tensor_nbytes(t->type, t->dim[0], &row_bytes)) return false;
      src = m->map + t->abs_offset + row * row_bytes;
-+    if (!nx_model_need(src, row_bytes)) return false;
++    if (nx_model_owns(src)) {
++        uint8_t copy[32768];
++        if (row_bytes > sizeof(copy) ? !nx_model_need(src, row_bytes) : !nx_model_row(copy, src, row_bytes)) return false;
++        return q36_dequantize_row_from_ptr(t->type, row_bytes > sizeof(copy) ? src : copy, dst, n);
++    }
      return q36_dequantize_row_from_ptr(t->type, src, dst, n);
  }
  
-@@ -2953,6 +2954,7 @@ static bool q36_tensor_row_ptr(const q36_model *m, const q36_tensor *t, uint64_t
+@@ -2953,6 +2958,7 @@ static bool q36_tensor_row_ptr(const q36_model *m, const q36_tensor *t, uint64_t
      row_count = t->elements / t->dim[0];
      if (row >= row_count || !tensor_nbytes(t->type, t->dim[0], &got_row_bytes)) return false;
      *src = m->map + t->abs_offset + row * got_row_bytes;
@@ -18,13 +22,13 @@ index c5bee3b..9ec880b 100644
      if (row_bytes) *row_bytes = got_row_bytes;
      return true;
  }
-@@ -4465,8 +4467,15 @@ static void model_open(q36_model *m, const char *path, bool graph_mapping) {
+@@ -4465,8 +4471,15 @@ static void model_open(q36_model *m, const char *path, bool graph_mapping) {
      if (fstat(fd, &st) == -1) q36_die_errno("cannot stat model", path);
      if (st.st_size < 32) q36_die("model file is too small to be GGUF");
      if ((uintmax_t)st.st_size > SIZE_MAX) q36_die("model file is too large to map");
 -    map = mmap(NULL, (size_t)st.st_size, PROT_READ, graph_mapping ? MAP_SHARED : MAP_PRIVATE, fd, 0);
 -    if (map == MAP_FAILED) q36_die_errno("cannot mmap model", path);
-+    if (graph_mapping && nx_model_reserved_mode()) {
++    if (nx_model_reserved_mode()) {
 +        /* Weights go from the file to the GPU; only the header is loaded here. */
 +        uint64_t header = nx_gguf_header_bytes(fd);
 +        map = header ? (void *)nx_model_reserve(fd, (uint64_t)st.st_size) : NULL;
@@ -36,7 +40,7 @@ index c5bee3b..9ec880b 100644
      m->fd = fd;
      m->map = map;
      m->size = (uint64_t)st.st_size;
-@@ -4479,6 +4488,12 @@ static void model_open(q36_model *m, const char *path, bool graph_mapping) {
+@@ -4479,6 +4492,12 @@ static void model_open(q36_model *m, const char *path, bool graph_mapping) {
      if (m->version != 3) q36_die("only GGUF v3 is supported");
      parse_metadata(m, &c);
      parse_tensors(m, &c);
@@ -49,7 +53,7 @@ index c5bee3b..9ec880b 100644
  }
  
  static q36_tensor *model_find_tensor(const q36_model *m, const char *name) {
-@@ -5710,9 +5725,12 @@ static uint64_t q36_model_fingerprint(const q36_model *m, bool skip_draft) {
+@@ -5710,9 +5729,12 @@ static uint64_t q36_model_fingerprint(const q36_model *m, bool skip_draft) {
      for (uint64_t i = 0; i < m->n_tensors; i++) {
          const q36_tensor *t = &m->tensors[i];
          if (t->bytes < 32 || (skip_draft && q36_tensor_in_draft_layer(t))) continue;
@@ -64,7 +68,7 @@ index c5bee3b..9ec880b 100644
      }
      return hash;
  }
-@@ -6382,7 +6400,8 @@ static bool q36_vulkan_set_model_spans(const q36_engine *e) {
+@@ -6382,7 +6404,8 @@ static bool q36_vulkan_set_model_spans(const q36_engine *e) {
          offsets[count] = t->abs_offset;
          sizes[count] = t->bytes;
  #ifndef Q36_METAL
@@ -74,7 +78,7 @@ index c5bee3b..9ec880b 100644
              sizes[count] = q36_gpu_inkling_f32_weight_bytes(e->model.map + t->abs_offset, t->bytes);
  #endif
          if (sizes[count] > max_bytes) max_bytes = sizes[count];
-@@ -6445,11 +6464,14 @@ static bool q36_vulkan_prewarm_weights(const q36_engine *e) {
+@@ -6445,11 +6468,15 @@ static bool q36_vulkan_prewarm_weights(const q36_engine *e) {
      if (e->distributed.role == Q36_DISTRIBUTED_WORKER && getenv("Q36_RESIDENT_WEIGHT_FD"))
          input_fd = atoi(getenv("Q36_RESIDENT_WEIGHT_FD"));
  #endif
@@ -85,7 +89,8 @@ index c5bee3b..9ec880b 100644
          const q36_tensor *t = &e->model.tensors[i];
 -        if (q36_vulkan_prewarm_skip_tensor(e, t)) continue;
 +        if (q36_vulkan_prewarm_skip_tensor(e, t)) {
-+            if (t == e->weights.token_embd && !nx_model_need(e->model.map + t->abs_offset, t->bytes)) complete = false;
++            /* Muse's table is too large to keep: its rows are read from the file. */
++            if (t == e->weights.token_embd && e->variant != Q36_VARIANT_MUSE && !nx_model_need(e->model.map + t->abs_offset, t->bytes)) complete = false;
 +            continue;
 +        }
          bool cached;
@@ -103,6 +108,100 @@ index 262c026..2de7cfb 100644
  #include <netinet/tcp.h>
  #include <poll.h>
  #include <pthread.h>
+diff --git a/q36_muse_gpu.inc b/q36_muse_gpu.inc
+index 5684d7a..cc13a0c 100644
+--- a/q36_muse_gpu.inc
++++ b/q36_muse_gpu.inc
+@@ -168,6 +168,15 @@ static bool muse_gpu_residual(muse_gpu *g,const q36_model *m,const q36_tensor *w
+            q36_gpu_quantize_q8_k_tensor(g->packed,g->tmp,MUSE_D,n);
+ }
+ 
++/* Most types multiply the packed activations; Q8_0 and Q2_0 take x itself. */
++static bool muse_gpu_matmul(muse_gpu *g,const q36_model *m,const q36_tensor *w,
++                            q36_gpu_tensor *x,q36_gpu_tensor *out,unsigned n) {
++    if (w->type==Q36_TENSOR_Q2_0) return df_mm(m,w,out,x,n);
++    if (w->type==Q36_TENSOR_Q8_0)
++        return q36_gpu_tensor_matmul_scaled(m,w,x,out,w->dim[0],w->dim[1],n,1);
++    return q36_gpu_tensor_matmul_q8_scaled(m,w,g->packed,out,w->dim[0],w->dim[1],n,1);
++}
++
+ /* Both branches contribute their post-normalized output to the residual. */
+ static bool muse_gpu_branch(q36_session *s,unsigned i,unsigned n,bool ffn) {
+     muse_gpu *g=s->runtime;
+@@ -203,7 +212,7 @@ static bool muse_gpu_forward_input(q36_session *s,const int *ids,const float *im
+     s->logits_host_valid=s->gpu_top2_valid=false;
+     if (!q36_gpu_rms_norm_plain_rows_tensor(g->x,g->x,MUSE_D,n,MUSE_EPS)) return false;
+ #define NORM(dst,x,w,d,rows,eps) q36_gpu_rms_norm_weight_rows_tensor(dst,x,m->map,m->size,(w)->abs_offset,d,rows,eps)
+-#define MM(w,dst,rows) q36_gpu_tensor_matmul_q8_scaled(m,w,g->packed,dst,(w)->dim[0],(w)->dim[1],rows,1)
++#define MM(w,x,dst,rows) muse_gpu_matmul(g,m,w,x,dst,rows)
+     if (!NORM(g->norm,g->x,e->weights.layer[0].attn_norm,MUSE_D,n,MUSE_EPS) ||
+         !q36_gpu_quantize_q8_k_tensor(g->packed,g->norm,MUSE_D,n)) return false;
+     for (int i=0;i<MUSE_LAYERS;i++) {
+@@ -217,23 +226,24 @@ static bool muse_gpu_forward_input(q36_session *s,const int *ids,const float *im
+              !q36_dump_activation_gpu(s,Q36_DUMP_ATTN_NORM,i,i ? g->tmp : g->norm))) return false;
+         if (g->draft && i%12==2 && !q36_gpu_dflash_op(g->draft->taps,g->x,NULL,NULL,
+                 (uint32_t[8]){0,0,0,i/12},MUSE_D/64,1,n)) return false;
+-        if (!MM(l->attn_q,g->q,n) || !MM(l->attn_k,g->key,n) ||
+-            !MM(l->attn_v,g->value,n) || !MM(l->attn_gate,g->gate,n) ||
++        q36_gpu_tensor *in=i ? g->tmp : g->norm;
++        if (!MM(l->attn_q,in,g->q,n) || !MM(l->attn_k,in,g->key,n) ||
++            !MM(l->attn_v,in,g->value,n) || !MM(l->attn_gate,in,g->gate,n) ||
+             !NORM(g->q,g->q,l->attn_q_norm,MUSE_HD,n*MUSE_H,MUSE_EPS) ||
+             !NORM(g->key,g->key,l->attn_k_norm,MUSE_HD,n*MUSE_KH,MUSE_EPS) ||
+             !muse_gpu_attention(g,e,i,pos,n) ||
+             !q36_gpu_quantize_q8_k_tensor(g->packed,g->up,MUSE_Q,n) ||
+-            !MM(l->attn_output,g->tmp,n) ||
++            !MM(l->attn_output,g->up,g->tmp,n) ||
+             !NORM(g->norm,g->tmp,l->post_attention_norm,MUSE_D,n,MUSE_POST_EPS) ||
+             !muse_gpu_branch(s,i,n,false) ||
+             !muse_gpu_residual(g,m,l->ffn_norm,n) ||
+             !q36_dump_activation_gpu(s,Q36_DUMP_RESIDUAL_ATTN,i,g->x) ||
+             !q36_dump_activation_gpu(s,Q36_DUMP_FFN_NORM,i,g->tmp) ||
+-            !MM(l->ffn_gate_shexp,g->gate,n) || !MM(l->ffn_up_shexp,g->up,n)) return false;
++            !MM(l->ffn_gate_shexp,g->tmp,g->gate,n) || !MM(l->ffn_up_shexp,g->tmp,g->up,n)) return false;
+         if (!q36_gpu_swiglu_q8_k_tensor(g->mid,g->packed,g->gate,g->up,MUSE_F,n,0,1) &&
+             (!q36_gpu_swiglu_tensor(g->mid,g->gate,g->up,n*MUSE_F,0,1) ||
+              !q36_gpu_quantize_q8_k_tensor(g->packed,g->mid,MUSE_F,n))) return false;
+-        if (!MM(l->ffn_down_shexp,g->tmp,n) ||
++        if (!MM(l->ffn_down_shexp,g->mid,g->tmp,n) ||
+             !NORM(g->norm,g->tmp,l->post_ffn_norm,MUSE_D,n,MUSE_POST_EPS) ||
+             !muse_gpu_branch(s,i,n,true)) return false;
+     }
+@@ -255,7 +265,7 @@ static bool muse_gpu_forward_input(q36_session *s,const int *ids,const float *im
+         uint32_t p[8]={3,0,0,0,0,0,0,n*MUSE_VOCAB};
+         return NORM(g->norm,g->x,e->weights.output_norm,MUSE_D,n,MUSE_EPS) &&
+                q36_gpu_quantize_q8_k_tensor(g->packed,g->norm,MUSE_D,n) &&
+-               MM(e->weights.output,g->logits,n) &&
++               MM(e->weights.output,g->norm,g->logits,n) &&
+                q36_gpu_muse_op(g->logits,NULL,NULL,NULL,NULL,p,(n*MUSE_VOCAB+127)/128,1,1);
+     }
+     q36_gpu_tensor *last=q36_gpu_tensor_view(g->x,(n-1)*MUSE_D*4,MUSE_D*4);
+@@ -263,7 +273,7 @@ static bool muse_gpu_forward_input(q36_session *s,const int *ids,const float *im
+     q36_gpu_tensor_free(last);
+     uint32_t p[8]={3,0,0,0,0,0,0,MUSE_VOCAB};
+     if (!ok || !q36_gpu_quantize_q8_k_tensor(g->packed,g->norm,MUSE_D,1) ||
+-        !MM(e->weights.output,g->logits,1) ||
++        !MM(e->weights.output,g->norm,g->logits,1) ||
+         !q36_gpu_muse_op(g->logits,NULL,NULL,NULL,NULL,p,(MUSE_VOCAB+127)/128,1,1) ||
+         !q36_gpu_tensor_read(g->logits,0,s->logits,MUSE_VOCAB*4)) return false;
+ #undef NORM
+diff --git a/q36_muse_model.inc b/q36_muse_model.inc
+index 83772cb..91a88b4 100644
+--- a/q36_muse_model.inc
++++ b/q36_muse_model.inc
+@@ -44,6 +44,12 @@ static q36_tensor *muse_tensor(q36_model *m,int il,const char *name,unsigned x,u
+     bool matrix=t->type==Q36_TENSOR_Q4_K || t->type==Q36_TENSOR_Q5_K ||
+                 t->type==Q36_TENSOR_IQ3_S || t->type==Q36_TENSOR_IQ2_S ||
+                 t->type==Q36_TENSOR_IQ3_XXS;
++    /* The GSQ-RCO files choose a type for every tensor, keep keys and values
++     * at Q8_0 and the embeddings, which are only looked up, at BF16. */
++    matrix=matrix || t->type==Q36_TENSOR_IQ1_S || t->type==Q36_TENSOR_IQ1_M ||
++           t->type==Q36_TENSOR_IQ2_XXS || t->type==Q36_TENSOR_IQ2_XS || t->type==Q36_TENSOR_Q2_0 ||
++           t->type==Q36_TENSOR_Q2_K || t->type==Q36_TENSOR_Q3_K || t->type==Q36_TENSOR_IQ4_XS ||
++           t->type==Q36_TENSOR_Q8_0 || (il<0 && t->type==Q36_TENSOR_BF16 && !strcmp(name,"token_embd"));
+     if (t->dim[0]!=x || (y ? t->ndim!=2 || t->dim[1]!=y || !matrix :
+                               t->ndim!=1 || t->type!=Q36_TENSOR_F32)) {
+         fprintf(stderr,"q36: invalid Muse tensor %s\n",key);
 diff --git a/q36_vulkan.c b/q36_vulkan.c
 index 11d5529..aaf62c6 100644
 --- a/q36_vulkan.c

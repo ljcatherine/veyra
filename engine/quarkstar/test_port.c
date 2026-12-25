@@ -56,10 +56,19 @@ int main(int argc, char **argv) {
         CHECK(nx_model_copy(dst + shift, m + at, bytes) && same_as_file(fd, dst + shift, bytes, at));
         for (int k = 0; k < 16; k++) CHECK(dst[shift + bytes + k] == 0xa5);
     }
+    const uint64_t row = 13312, rows = size / row; /* one row of Muse's embeddings */
+    for (int i = 0; i < 3000; i++) {
+        uint64_t at = next() % (i % 2 ? 50 : rows) * row;
+        CHECK(nx_model_row(dst, m + at, row) && same_as_file(fd, dst, row, at));
+    }
+    nx_model_io_stats(&before, &seconds);
+    CHECK(nx_model_row(dst, m + 7 * row, row) && nx_model_row(dst, m + 7 * row, row));
+    nx_model_io_stats(&after, &seconds);
+    CHECK(after - before <= row);
     CHECK(nx_model_copy(dst, m + size - 100, 100) && same_as_file(fd, dst, 100, size - 100));
     CHECK(nx_model_copy(dst, "ordinary", 8) && !memcmp(dst, "ordinary", 8));
     nx_model_release(m);
     CHECK(!nx_model_owns(m));
-    printf("ok: header of %llu bytes, 400 ranges in place, 60 copies\n", (unsigned long long)header);
+    printf("ok: header of %llu bytes, 400 ranges in place, 60 copies, 3000 rows\n", (unsigned long long)header);
     return 0;
 }

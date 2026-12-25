@@ -25,6 +25,8 @@ static struct model {
 } models[MODELS];
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t io_bytes;
+enum { ROWS = 2048, ROW_BYTES = 16384 };
+static struct { const uint8_t *key[ROWS]; uint8_t *data; } rows; /* see nx_model_row */
 static double io_seconds;
 
 static double now(void) {
@@ -128,6 +130,7 @@ const uint8_t *nx_model_reserve(int fd, uint64_t size) {
 void nx_model_release(const uint8_t *base) {
     pthread_mutex_lock(&mu);
     struct model *m = base ? model_of(base) : NULL;
+    memset(rows.key, 0, sizeof rows.key); /* another model may get the same addresses */
     if (m) {
         const uint64_t span = (m->size + PAGE - 1) & ~(uint64_t)(PAGE - 1);
         free(m->loaded);
@@ -187,6 +190,32 @@ bool nx_model_need(const void *p, uint64_t bytes) {
         io_bytes += have, io_seconds += now() - t;
         for (; ok && i < end; i++) __atomic_fetch_or(&m->loaded[i / 8], (uint8_t)(1u << (i % 8)), __ATOMIC_RELEASE);
     }
+    pthread_mutex_unlock(&mu);
+    return ok;
+}
+
+/* ------------------------------------------------------------------- rows */
+
+bool nx_model_row(void *dst, const void *src, uint64_t bytes) {
+    struct model *m = model_of(src);
+    if (!m) { memcpy(dst, src, bytes); return true; }
+    uint64_t off = (uint64_t)((const uint8_t *)src - m->base), first = off / PAGE, last = (off + bytes - 1) / PAGE;
+    while (first <= last && __atomic_load_n(&m->loaded[first / 8], __ATOMIC_ACQUIRE) >> (first % 8) & 1) first++;
+    if (first > last) { memcpy(dst, src, bytes); return true; }
+    if (bytes > ROW_BYTES) return read_all(m->fd, dst, bytes, off);
+    pthread_mutex_lock(&mu);
+    if (!rows.data) rows.data = malloc((size_t)ROWS * ROW_BYTES);
+    uint64_t slot = off / bytes * 0x9e3779b97f4a7c15ull >> 53;
+    uint8_t *at = rows.data ? rows.data + slot * ROW_BYTES : dst;
+    bool ok = rows.data && rows.key[slot] == src;
+    if (!ok) {
+        double t = now();
+        rows.key[slot] = NULL;
+        ok = read_all(m->fd, at, bytes, off);
+        if (ok && rows.data) rows.key[slot] = src;
+        io_bytes += bytes, io_seconds += now() - t;
+    }
+    if (ok && at != dst) memcpy(dst, at, bytes);
     pthread_mutex_unlock(&mu);
     return ok;
 }
