@@ -17,6 +17,7 @@ NexusAI is the inference backend of the [Nexus](https://github.com/ljcatherine/N
 [Control API](#control-api) ·
 [Security](#security) ·
 [Testing](docs/TESTING.md) ·
+[Native engine](docs/ENGINE.md) ·
 [Setup guide](https://nexus.liamjc.dev/docs/backend/nexusai/) ·
 [Credits](#credits-and-licence)
 
