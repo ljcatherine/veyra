@@ -40,7 +40,7 @@ index edc6fe6..c748abe 100644
  	$(GLSLC) -O --target-env=vulkan1.1 -DINK_DOT=1 -DINK_FMA=1 -DQ36_QWEN4_K_PAIR=1 -o $@ $<
  
 diff --git a/q36.c b/q36.c
-index c5bee3b..360cd88 100644
+index c5bee3b..89664fe 100644
 --- a/q36.c
 +++ b/q36.c
 @@ -37,6 +37,8 @@
@@ -76,7 +76,28 @@ index c5bee3b..360cd88 100644
      struct ink_dspark_weights *dspark;
      struct muse_dflash *dflash;
      struct q36_q4_mtp_weights *q4_mtp;
-@@ -2943,6 +2948,11 @@ static bool q36_tensor_row_to_float(const q36_model *m, const q36_tensor *t, uin
+@@ -935,10 +940,18 @@ static void q36_mtp_stats_report(void) {
+             q36_mtp_stat_depth[2], q36_mtp_stat_depth[3], q36_mtp_stat_depth[4]);
+ }
+ 
++static float nx_draft_margin; /* of the last proposal of a draft layer, NX_DRAFTS */
++
++/* Checks, drafts offered and right, and the same for those copied from the context. */
++void nx_draft_stats(uint64_t v[6]) {
++    v[0]=q36_mtp_stat_calls, v[1]=q36_mtp_stat_drafted, v[2]=q36_mtp_stat_accepted;
++    v[3]=q36_mtp_stat_lookup, v[4]=q36_mtp_stat_lookup_drafted, v[5]=q36_mtp_stat_lookup_accepted;
++}
++
+ static void q36_mtp_stats_add(int drafted, int accepted, bool full, int depth, int lookup_start) {
+-    if (!getenv("Q36_MTP_STATS")) return;
++    if (!lookup_start && drafted==1 && getenv("NX_DRAFTS")) fprintf(stderr,"nxd %.3f %d\n",nx_draft_margin,accepted);
+     pthread_mutex_lock(&q36_mtp_stat_mu);
+-    if (!q36_mtp_stat_registered) {
++    if (!q36_mtp_stat_registered && getenv("Q36_MTP_STATS")) {
+         atexit(q36_mtp_stats_report);
+         q36_mtp_stat_registered = true;
+     }
+@@ -2943,6 +2956,11 @@ static bool q36_tensor_row_to_float(const q36_model *m, const q36_tensor *t, uin
      row_count = t->elements / t->dim[0];
      if (row >= row_count || !tensor_nbytes(t->type, t->dim[0], &row_bytes)) return false;
      src = m->map + t->abs_offset + row * row_bytes;
@@ -88,7 +109,7 @@ index c5bee3b..360cd88 100644
      return q36_dequantize_row_from_ptr(t->type, src, dst, n);
  }
  
-@@ -2953,6 +2963,7 @@ static bool q36_tensor_row_ptr(const q36_model *m, const q36_tensor *t, uint64_t
+@@ -2953,6 +2971,7 @@ static bool q36_tensor_row_ptr(const q36_model *m, const q36_tensor *t, uint64_t
      row_count = t->elements / t->dim[0];
      if (row >= row_count || !tensor_nbytes(t->type, t->dim[0], &got_row_bytes)) return false;
      *src = m->map + t->abs_offset + row * got_row_bytes;
@@ -96,7 +117,7 @@ index c5bee3b..360cd88 100644
      if (row_bytes) *row_bytes = got_row_bytes;
      return true;
  }
-@@ -4384,6 +4395,7 @@ static bool model_get_array(const q36_model *m, const char *key, q36_array_ref *
+@@ -4384,6 +4403,7 @@ static bool model_get_array(const q36_model *m, const char *key, q36_array_ref *
  static void model_close(q36_model *m) {
      if (!m) return;
      free(m->ngram_path);
@@ -104,7 +125,7 @@ index c5bee3b..360cd88 100644
      free(m->projection_views);
      free(m->kv);
      free(m->tensors);
-@@ -4445,7 +4457,12 @@ static void parse_tensors(q36_model *m, q36_cursor *c) {
+@@ -4445,7 +4465,12 @@ static void parse_tensors(q36_model *m, q36_cursor *c) {
          if (t->rel_offset > UINT64_MAX - m->tensor_data_pos) q36_die("tensor offset overflow");
          t->abs_offset = m->tensor_data_pos + t->rel_offset;
          if (t->bytes != 0 && (t->abs_offset > m->size || t->bytes > m->size - t->abs_offset)) {
@@ -118,7 +139,7 @@ index c5bee3b..360cd88 100644
          }
          if (t->bytes > m->max_tensor_bytes) m->max_tensor_bytes = t->bytes;
      }
-@@ -4460,13 +4477,22 @@ static void model_open(q36_model *m, const char *path, bool graph_mapping) {
+@@ -4460,13 +4485,22 @@ static void model_open(q36_model *m, const char *path, bool graph_mapping) {
      memset(m, 0, sizeof(*m));
      m->fd = -1;
      m->ngram_fd = -1;
@@ -144,7 +165,7 @@ index c5bee3b..360cd88 100644
      m->fd = fd;
      m->map = map;
      m->size = (uint64_t)st.st_size;
-@@ -4479,6 +4505,12 @@ static void model_open(q36_model *m, const char *path, bool graph_mapping) {
+@@ -4479,6 +4513,12 @@ static void model_open(q36_model *m, const char *path, bool graph_mapping) {
      if (m->version != 3) q36_die("only GGUF v3 is supported");
      parse_metadata(m, &c);
      parse_tensors(m, &c);
@@ -157,7 +178,7 @@ index c5bee3b..360cd88 100644
  }
  
  static q36_tensor *model_find_tensor(const q36_model *m, const char *name) {
-@@ -5710,9 +5742,12 @@ static uint64_t q36_model_fingerprint(const q36_model *m, bool skip_draft) {
+@@ -5710,9 +5750,12 @@ static uint64_t q36_model_fingerprint(const q36_model *m, bool skip_draft) {
      for (uint64_t i = 0; i < m->n_tensors; i++) {
          const q36_tensor *t = &m->tensors[i];
          if (t->bytes < 32 || (skip_draft && q36_tensor_in_draft_layer(t))) continue;
@@ -172,7 +193,7 @@ index c5bee3b..360cd88 100644
      }
      return hash;
  }
-@@ -6279,6 +6314,8 @@ static bool q36_vulkan_prewarm_skip_tensor(const q36_engine *e, const q36_tensor
+@@ -6279,6 +6322,8 @@ static bool q36_vulkan_prewarm_skip_tensor(const q36_engine *e, const q36_tensor
      if (q36_metal_q5_output_cache_candidate(e, t)) return true;
  #endif
      int il = q36_weights_tensor_routed_layer(&e->weights, t);
@@ -181,7 +202,7 @@ index c5bee3b..360cd88 100644
      return e->ssd_streaming && il >= 0 && (uint32_t)il >= e->ssd_streaming_full_layers;
  }
  
-@@ -6370,6 +6407,10 @@ static bool q36_vulkan_set_model_spans(const q36_engine *e) {
+@@ -6370,6 +6415,10 @@ static bool q36_vulkan_set_model_spans(const q36_engine *e) {
      uint64_t max_bytes = 0;
      uint32_t count = 0;
      bool ok;
@@ -192,7 +213,7 @@ index c5bee3b..360cd88 100644
  
      if (!offsets || !sizes) {
          free(sizes);
-@@ -6382,14 +6423,24 @@ static bool q36_vulkan_set_model_spans(const q36_engine *e) {
+@@ -6382,14 +6431,24 @@ static bool q36_vulkan_set_model_spans(const q36_engine *e) {
          offsets[count] = t->abs_offset;
          sizes[count] = t->bytes;
  #ifndef Q36_METAL
@@ -219,7 +240,7 @@ index c5bee3b..360cd88 100644
      free(sizes);
      free(offsets);
      return ok;
-@@ -6445,11 +6496,15 @@ static bool q36_vulkan_prewarm_weights(const q36_engine *e) {
+@@ -6445,11 +6504,15 @@ static bool q36_vulkan_prewarm_weights(const q36_engine *e) {
      if (e->distributed.role == Q36_DISTRIBUTED_WORKER && getenv("Q36_RESIDENT_WEIGHT_FD"))
          input_fd = atoi(getenv("Q36_RESIDENT_WEIGHT_FD"));
  #endif
@@ -237,7 +258,7 @@ index c5bee3b..360cd88 100644
          bool cached;
          uint64_t staged_bytes=t->bytes;
  #ifndef Q36_METAL
-@@ -12161,6 +12216,19 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
+@@ -12161,6 +12224,19 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
          vocab_load(&e->vocab, &e->model);
          q36_q4_bind(&e->weights, &e->model, e->q4_mtp);
          if (e->layer_start == 0) q36_q4_open_ngrams(&e->model, opt->model_path);
@@ -257,7 +278,7 @@ index c5bee3b..360cd88 100644
          e->routed_quant_bits = q36_quant_bits_from_type(e->weights.layer[0].ffn_gate_exps->type);
          e->expert_weights_scale = 1.0f;
          g_q36_q4_threads = e->n_threads;
-@@ -12172,6 +12240,22 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
+@@ -12172,6 +12248,22 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
              q36_engine_close(e);
              return 1;
          }
@@ -280,7 +301,7 @@ index c5bee3b..360cd88 100644
  #endif
          if (q36_dist_enabled(&e->distributed)) {
              q36_dist_model_info info;
-@@ -12320,8 +12404,10 @@ void q36_engine_close(q36_engine *e) {
+@@ -12320,8 +12412,10 @@ void q36_engine_close(q36_engine *e) {
  #ifndef Q36_NO_GPU
      q36_gpu_tensor_free(e->activation_dump_gpu);
      q36_gpu_tensor_free(e->session_batch_logits);
@@ -291,7 +312,7 @@ index c5bee3b..360cd88 100644
      free(e->dspark);
      free(e->dflash);
      free(e->ink);
-@@ -13895,8 +13981,9 @@ static int q36_q4_mtp_step(q36_session *s, int first, int budget, int eos, int e
+@@ -13895,8 +13989,9 @@ static int q36_q4_mtp_step(q36_session *s, int first, int budget, int eos, int e
  
      /* A matching passage supplies the entire draft. On fresh text the
       * embedded predictor proposes just one token for the pair verifier. */
@@ -303,7 +324,7 @@ index c5bee3b..360cd88 100644
          int cap=s->dist ? q36_dist_session_verify_cap(s->dist) : (int)g->batch_cap;
          if (count>cap) count=cap;
          if (count>2) copied=q36_mtp_lookup(s->checkpoint.v,pos,first,tokens,count);
-@@ -14632,6 +14719,8 @@ int q36_session_ctx(q36_session *s) {
+@@ -14632,6 +14727,8 @@ int q36_session_ctx(q36_session *s) {
      return s ? s->ctx_size : 0;
  }
  
@@ -313,7 +334,7 @@ index c5bee3b..360cd88 100644
      return e ? e->routed_quant_bits : 0;
  }
 diff --git a/q36.h b/q36.h
-index 3860bab..fa8076c 100644
+index 3860bab..e76a8ac 100644
 --- a/q36.h
 +++ b/q36.h
 @@ -411,6 +411,7 @@ int q36_session_ctx(q36_session *s);
@@ -324,6 +345,14 @@ index 3860bab..fa8076c 100644
  bool q36_engine_has_mtp(q36_engine *e);
  int q36_engine_mtp_draft_tokens(q36_engine *e);
  const q36_tokens *q36_session_tokens(q36_session *s);
+@@ -455,4 +456,7 @@ int q36_compare_prefill_layers(q36_engine *q36_e,
+                                char *err,
+                                size_t errlen);
+ 
++/* Since the start: checks, drafts offered and right, and the same for copied ones. */
++void nx_draft_stats(uint64_t v[6]);
++
+ #endif
 diff --git a/q36_distributed.c b/q36_distributed.c
 index 262c026..2de7cfb 100644
 --- a/q36_distributed.c
@@ -586,7 +615,7 @@ index 3eb2f72..2734f09 100644
      if (tail && !d->index) {
          d->index=q36_gpu_tensor_alloc_uninitialized(Q36_N_LAYER/4*3*128*sizeof(float));
 diff --git a/q36_qwen4_gpu.inc b/q36_qwen4_gpu.inc
-index a1de424..979ecd1 100644
+index a1de424..041fc3a 100644
 --- a/q36_qwen4_gpu.inc
 +++ b/q36_qwen4_gpu.inc
 @@ -37,6 +37,7 @@ typedef struct {
@@ -761,6 +790,19 @@ index a1de424..979ecd1 100644
      q36_q4_embed_rows rows={m,t,tokens,dst};
      if (n>=16) q36_parallel_for_rows(n,1,g_q36_q4_threads,q36_q4_gpu_embed_rows,&rows);
      else q36_q4_gpu_embed_rows(&rows,0,n);
+@@ -1043,10 +1070,10 @@ static bool q36_q4_gpu_mtp_proposal(q36_session *s, int excluded, int *proposal)
+     if (!q36_q4_gpu_mm(g,&s->engine->model,s->engine->weights.output,0,rows,logits,g->v[Q4_X]) ||
+         !q36_q4_gpu_top2(g->v[Q4_GATE],logits,rows,1,excluded,top)) return false;
+     bool debug=s->engine->distributed.debug;
+-    if ((debug || s->engine->mtp_margin>0) && top[1]>=0) {
++    if ((debug || s->engine->mtp_margin>0 || getenv("NX_DRAFTS")) && top[1]>=0) {
+         const float *values=q36_gpu_tensor_contents_named(logits,"qwen4_mtp_margin");
+         if (!values) return false;
+-        float margin=values[top[0]]-values[top[1]];
++        float margin=nx_draft_margin=values[top[0]]-values[top[1]];
+         if (debug) fprintf(stderr,"q36: pipeline draft at %d margin=%.3f token=%d\n",s->checkpoint.len,margin,top[0]);
+         if (s->engine->mtp_margin>0 && margin<s->engine->mtp_margin) top[0]=-1;
+     }
 @@ -1078,11 +1105,11 @@ static bool q36_q4_gpu_logits(q36_q4_gpu *g,q36_session *s) {
      if (g->qwen4 && q36_gpu_top2_tensor(g->v[Q4_GATE],g->v[Q4_LOGITS],Q36_N_VOCAB)) {
          if (!q36_gpu_tensor_read(g->v[Q4_GATE],0,s->gpu_top2,sizeof(s->gpu_top2))) return false;
