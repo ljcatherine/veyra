@@ -21,10 +21,11 @@ A standalone AI engine that runs large language models on hardware you own, with
 
 - **Runs models larger than memory.** Of a mixture-of-experts model, the experts in use stay in memory and the others are
   read from the drive when needed. Qwen4-35B-A3B at 3 bits and more, 16.3 GiB, runs on a PS5 with 12 GiB.
-- **Is fast there.** 52 to 68 tokens per second through the API in the app, up to 83 in the engine's own benchmark.
+- **Is fast there.** 53 to 69 tokens per second through the API in the app, up to 83 in the engine's own benchmark.
   [How that was measured](docs/BENCHMARKS.md).
-- **Holds long texts.** Up to 524,288 tokens of context with Qwen4. The memory for it grows with the text; long ones
-  write slower. Tried with 149,000 tokens so far.
+- **Holds long texts.** Up to 524,288 tokens of context with Qwen4 and Muse. The memory for it grows with the text; long
+  ones write slower. Qwen4 read 522,246 tokens on the PS5 in 72 minutes, found a fact hidden in them, and answered the next
+  question after 2 seconds.
 - **Speaks what your tools speak.** OpenAI chat, completions and responses, and Anthropic messages.
 - **Drafts ahead without changing the text.** A guessed token stays only if it is the one the model picks itself.
 
@@ -39,7 +40,7 @@ A standalone AI engine that runs large language models on hardware you own, with
 | Engine on Linux with a Vulkan card | Builds; not tested on a card by us. Quarkstar's authors use theirs on a BC-250 |
 | Engine on Windows with a Vulkan card | Loads a model on an RTX 3070; not tested further |
 | Qwen4 mixture-of-experts files | Main target, tested |
-| Muse Glimmer 1.5 30B with its drafter | On the PS5 with Veyra's engine, up to 512k of context |
+| Muse Glimmer 1.5 30B with its drafter | On the PS5 with Veyra's engine, room for 512k of context; the longest real text so far had 29,000 tokens |
 | Qwen3.6, Inkling | Inherited from Quarkstar, tested less |
 | Any other GGUF | On the PS5, through llama.cpp |
 

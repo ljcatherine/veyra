@@ -12,25 +12,29 @@ The file is 16.3 GiB as a pack. A title has 12.2 GiB, so about two thirds of the
 | Title | Memory for experts | prose | C++ | agent |
 | --- | ---: | ---: | ---: | ---: |
 | Without a screen (lab) | 8.67 GiB | 54 | 58 | 71 |
-| **The app** | 8.57 GiB | **52** | **55** | **68** |
+| **Veyra Engine** | 8.57 GiB | **54** | **58** | **71** |
+| **The app** | 8.57 GiB | **53** | **56** | **69** |
 | Lab, held to less memory | 7.65 GiB | 47 | 48 | 59.6 |
 
 These are repeats; the first time after loading, the app wrote 49, 53 and 66. First token after 0.8 to 1.1 s.
-Memory decides: about 7 tokens per second for each GiB. The app is 2 to 3 tokens per second behind the lab, which has no
-screen.
+Memory decides: about 7 tokens per second for each GiB. The app is 1 to 2 tokens per second behind Veyra Engine, which has
+no screen.
 
 **Long contexts.** The cache takes memory from the experts, so writing gets slower as the text grows:
 
 | Prompt | Where | Reading | Writing | Experts in memory |
 | ---: | --- | ---: | ---: | ---: |
 | 71,169 tokens | app | 277 | 31, then 48 | 7.60 GiB |
+| **522,246 tokens** | app | 121 | 15, then 20 | 3.49 GiB |
 | 149,245 tokens | app, an earlier memory layout | 258 | 30, then 44 | |
 | 130,000 tokens | lab, an earlier memory layout | 289 | 57 | |
 
 "Then" is a second question about the same text; its first token came after 0.8 s. In the app, a fact hidden in the text
-was found both times. After the 71,169 tokens, a short text got the memory back (8.45 GiB) and wrote 51, 54 and 66. **A
-prompt that fills all 524,288 tokens has not been run to its end**; at 250 to 290 tokens per second it would need at least half an
-hour to read.
+was found both times. After the 71,169 tokens, a short text got the memory back (8.45 GiB) and wrote 51, 54 and 66.
+
+The 522,246 tokens took 72 minutes to read: 284 tokens per second up to 67,000 tokens, 155 at 244,000, about 75 after
+394,000, where batches are smaller and most experts come from the drive. The fact in the text was found, the next question
+about it was answered after 1.8 s, and a short text after that wrote at 56 again.
 
 **The engine alone** (`veyra job bench` in the lab), 1,024 tokens of prompt, 128 written, first / repeat:
 
