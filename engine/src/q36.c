@@ -37,8 +37,8 @@
 #endif
 #include <unistd.h>
 
-#include "nx_table.h"
-#include "nx_experts.h"
+#include "vy_table.h"
+#include "vy_experts.h"
 #include "q36.h"
 #include "q36_distributed.h"
 #include "q36_mtp.h"
@@ -363,7 +363,7 @@ typedef struct {
     int ngram_fd;
     bool ngram_dontcache;
     char *ngram_path;
-    struct nx_table *ngram_table; /* reads n-gram rows with many threads */
+    struct vy_table *ngram_table; /* reads n-gram rows with many threads */
     q36_tensor ngram;
     q36_tensor (*projection_views)[8];
     const uint8_t *map;
@@ -372,7 +372,7 @@ typedef struct {
     uint64_t n_kv;
     uint64_t n_tensors;
     uint64_t alignment;
-    bool without_experts; /* they are in the folder NX_EXPERTS names */
+    bool without_experts; /* they are in the folder VEYRA_EXPERTS names */
     uint64_t tensor_data_pos;
     uint64_t max_tensor_bytes;
     q36_kv *kv;
@@ -624,7 +624,7 @@ static const char *q36_dump_names[Q36_DUMP_COUNT] = {
 
 struct q36_engine {
     struct ink_weights *ink;
-    struct nx_experts *experts; /* on the drive, with NX_EXPERTS=FOLDER */
+    struct vy_experts *experts; /* on the drive, with VEYRA_EXPERTS=FOLDER */
     struct ink_dspark_weights *dspark;
     struct muse_dflash *dflash;
     struct q36_q4_mtp_weights *q4_mtp;
@@ -940,16 +940,16 @@ static void q36_mtp_stats_report(void) {
             q36_mtp_stat_depth[2], q36_mtp_stat_depth[3], q36_mtp_stat_depth[4]);
 }
 
-static float nx_draft_margin; /* of the last proposal of a draft layer, NX_DRAFTS */
+static float vy_draft_margin; /* of the last proposal of a draft layer, VEYRA_DRAFTS */
 
 /* Checks, drafts offered and right, and the same for those copied from the context. */
-void nx_draft_stats(uint64_t v[6]) {
+void vy_draft_stats(uint64_t v[6]) {
     v[0]=q36_mtp_stat_calls, v[1]=q36_mtp_stat_drafted, v[2]=q36_mtp_stat_accepted;
     v[3]=q36_mtp_stat_lookup, v[4]=q36_mtp_stat_lookup_drafted, v[5]=q36_mtp_stat_lookup_accepted;
 }
 
 static void q36_mtp_stats_add(int drafted, int accepted, bool full, int depth, int lookup_start) {
-    if (!lookup_start && drafted==1 && getenv("NX_DRAFTS")) fprintf(stderr,"nxd %.3f %d\n",nx_draft_margin,accepted);
+    if (!lookup_start && drafted==1 && getenv("VEYRA_DRAFTS")) fprintf(stderr,"nxd %.3f %d\n",vy_draft_margin,accepted);
     pthread_mutex_lock(&q36_mtp_stat_mu);
     if (!q36_mtp_stat_registered && getenv("Q36_MTP_STATS")) {
         atexit(q36_mtp_stats_report);
@@ -2956,9 +2956,9 @@ static bool q36_tensor_row_to_float(const q36_model *m, const q36_tensor *t, uin
     row_count = t->elements / t->dim[0];
     if (row >= row_count || !tensor_nbytes(t->type, t->dim[0], &row_bytes)) return false;
     src = m->map + t->abs_offset + row * row_bytes;
-    if (nx_model_owns(src)) {
+    if (vy_model_owns(src)) {
         uint8_t copy[32768];
-        if (row_bytes > sizeof(copy) ? !nx_model_need(src, row_bytes) : !nx_model_row(copy, src, row_bytes)) return false;
+        if (row_bytes > sizeof(copy) ? !vy_model_need(src, row_bytes) : !vy_model_row(copy, src, row_bytes)) return false;
         return q36_dequantize_row_from_ptr(t->type, row_bytes > sizeof(copy) ? src : copy, dst, n);
     }
     return q36_dequantize_row_from_ptr(t->type, src, dst, n);
@@ -2971,7 +2971,7 @@ static bool q36_tensor_row_ptr(const q36_model *m, const q36_tensor *t, uint64_t
     row_count = t->elements / t->dim[0];
     if (row >= row_count || !tensor_nbytes(t->type, t->dim[0], &got_row_bytes)) return false;
     *src = m->map + t->abs_offset + row * got_row_bytes;
-    if (!nx_model_need(*src, got_row_bytes)) return false;
+    if (!vy_model_need(*src, got_row_bytes)) return false;
     if (row_bytes) *row_bytes = got_row_bytes;
     return true;
 }
@@ -4403,7 +4403,7 @@ static bool model_get_array(const q36_model *m, const char *key, q36_array_ref *
 static void model_close(q36_model *m) {
     if (!m) return;
     free(m->ngram_path);
-    nx_table_close(m->ngram_table);
+    vy_table_close(m->ngram_table);
     free(m->projection_views);
     free(m->kv);
     free(m->tensors);
@@ -4465,7 +4465,7 @@ static void parse_tensors(q36_model *m, q36_cursor *c) {
         if (t->rel_offset > UINT64_MAX - m->tensor_data_pos) q36_die("tensor offset overflow");
         t->abs_offset = m->tensor_data_pos + t->rel_offset;
         if (t->bytes != 0 && (t->abs_offset > m->size || t->bytes > m->size - t->abs_offset)) {
-            /* nx_experts_pack() leaves the experts out of its model.gguf. */
+            /* vy_experts_pack() leaves the experts out of its model.gguf. */
             static const char expert[] = "_exps.weight";
             const size_t n = sizeof(expert) - 1;
             if (t->abs_offset < m->size || t->name.len < n || memcmp(t->name.ptr + t->name.len - n, expert, n))
@@ -4486,17 +4486,17 @@ static void model_open(q36_model *m, const char *path, bool graph_mapping) {
     m->fd = -1;
     m->ngram_fd = -1;
     uint64_t whole = 0;
-    fd = nx_pieces_open(path, &whole);
+    fd = vy_pieces_open(path, &whole);
     if (fd == -1) q36_die_errno("cannot open model", path);
     if (fstat(fd, &st) == -1) q36_die_errno("cannot stat model", path);
     st.st_size = (off_t)whole;
     if (st.st_size < 32) q36_die("model file is too small to be GGUF");
     if ((uintmax_t)st.st_size > SIZE_MAX) q36_die("model file is too large to map");
-    if (nx_model_reserved_mode()) {
+    if (vy_model_reserved_mode()) {
         /* Weights go from the file to the GPU; only the header is loaded here. */
-        uint64_t header = nx_gguf_header_bytes(fd);
-        map = header ? (void *)nx_model_reserve(fd, (uint64_t)st.st_size) : NULL;
-        if (!map || !nx_model_need(map, header)) q36_die("cannot load the model's header");
+        uint64_t header = vy_gguf_header_bytes(fd);
+        map = header ? (void *)vy_model_reserve(fd, (uint64_t)st.st_size) : NULL;
+        if (!map || !vy_model_need(map, header)) q36_die("cannot load the model's header");
     } else {
         map = mmap(NULL, (size_t)st.st_size, PROT_READ, graph_mapping ? MAP_SHARED : MAP_PRIVATE, fd, 0);
         if (map == MAP_FAILED) q36_die_errno("cannot mmap model", path);
@@ -4514,9 +4514,9 @@ static void model_open(q36_model *m, const char *path, bool graph_mapping) {
     parse_metadata(m, &c);
     parse_tensors(m, &c);
     /* The CPU reads norms and controls through the map: all of them are small. */
-    for (uint64_t i = 0; i < m->n_tensors && nx_model_owns(m->map); i++) {
+    for (uint64_t i = 0; i < m->n_tensors && vy_model_owns(m->map); i++) {
         const q36_tensor *t = &m->tensors[i];
-        if (t->bytes <= (256u << 10) && !nx_model_need(m->map + t->abs_offset, t->bytes))
+        if (t->bytes <= (256u << 10) && !vy_model_need(m->map + t->abs_offset, t->bytes))
             q36_die("cannot load the model's small tensors");
     }
 }
@@ -5751,8 +5751,8 @@ static uint64_t q36_model_fingerprint(const q36_model *m, bool skip_draft) {
         const q36_tensor *t = &m->tensors[i];
         if (t->bytes < 32 || (skip_draft && q36_tensor_in_draft_layer(t))) continue;
         uint8_t sample[2][32];
-        nx_model_copy(sample[0], m->map + t->abs_offset, 32);
-        nx_model_copy(sample[1], m->map + t->abs_offset + t->bytes - 32, 32);
+        vy_model_copy(sample[0], m->map + t->abs_offset, 32);
+        vy_model_copy(sample[1], m->map + t->abs_offset + t->bytes - 32, 32);
         hash ^= hash_bytes(sample[0], 32);
         hash *= UINT64_C(1099511628211);
         hash ^= hash_bytes(sample[1], 32);
@@ -6373,8 +6373,8 @@ static bool q36_vulkan_pack_weight(const q36_engine *e, const q36_tensor *t) {
         q36_gpu_qwen4_q8_pack_supported(t->dim[0])) {
         if (t->dim[0]==512 && t->dim[1]==2048 && q36_str_contains(t->name,".ffn_down_shexp.weight"))
             return true;
-        /* q36_gpu_nx_hc() reads the packed layout, on a single console too. */
-        const char *joined=getenv("NX_HC");
+        /* q36_gpu_vy_hc() reads the packed layout, on a single console too. */
+        const char *joined=getenv("VEYRA_HC");
         if ((!joined || atoi(joined)>0) && t->dim[0]==256 && t->dim[1]==8192 && q36_str_contains(t->name,".hc_"))
             return true;
         /* The two-pass HC kernel for the FP16 pipeline reads GGUF blocks directly. */
@@ -6441,7 +6441,7 @@ static bool q36_vulkan_set_model_spans(const q36_engine *e) {
                 look = malloc(t->bytes);
                 looked = look ? t->bytes : 0;
             }
-            if (look && nx_model_copy(look, e->model.map + t->abs_offset, t->bytes))
+            if (look && vy_model_copy(look, e->model.map + t->abs_offset, t->bytes))
                 sizes[count] = q36_gpu_inkling_f32_weight_bytes(look, t->bytes);
         }
 #endif
@@ -6508,13 +6508,13 @@ static bool q36_vulkan_prewarm_weights(const q36_engine *e) {
     if (e->distributed.role == Q36_DISTRIBUTED_WORKER && getenv("Q36_RESIDENT_WEIGHT_FD"))
         input_fd = atoi(getenv("Q36_RESIDENT_WEIGHT_FD"));
 #endif
-    bool threaded = input_fd < 0 && e->model.fd >= 0 && !nx_model_owns(e->model.map) &&
+    bool threaded = input_fd < 0 && e->model.fd >= 0 && !vy_model_owns(e->model.map) &&
                     pthread_create(&reader_thread, NULL, q36_prewarm_reader_main, &reader) == 0;
     for (uint64_t i = 0; i < e->model.n_tensors; i++) {
         const q36_tensor *t = &e->model.tensors[i];
         if (q36_vulkan_prewarm_skip_tensor(e, t)) {
             /* Muse's table is too large to keep: its rows are read from the file. */
-            if (t == e->weights.token_embd && e->variant != Q36_VARIANT_MUSE && !e->experts && !nx_model_need(e->model.map + t->abs_offset, t->bytes)) complete = false;
+            if (t == e->weights.token_embd && e->variant != Q36_VARIANT_MUSE && !e->experts && !vy_model_need(e->model.map + t->abs_offset, t->bytes)) complete = false;
             continue;
         }
         bool cached;
@@ -11954,7 +11954,7 @@ static bool q36_gpu_prepare_model_weights(q36_engine *e) {
 #endif
 
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
-/* What everything after the experts takes, with the cache for the whole context. known: nx_kernels_known(). */
+/* What everything after the experts takes, with the cache for the whole context. known: vy_kernels_known(). */
 static uint64_t q36_q4_paged_reserve(const q36_engine *e, const q36_engine_options *opt, uint32_t known) {
     const uint64_t mib = 1u << 20;
     const uint32_t cap = q36_q4_gpu_prefill_cap(e), ctx = opt->context_size > 0 ? (uint32_t)opt->context_size : 4096;
@@ -12248,16 +12248,16 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
         vocab_load(&e->vocab, &e->model);
         q36_q4_bind(&e->weights, &e->model, e->q4_mtp);
         if (e->layer_start == 0) q36_q4_open_ngrams(&e->model, opt->model_path);
-        const char *experts = getenv("NX_EXPERTS");
+        const char *experts = getenv("VEYRA_EXPERTS");
         if (experts && experts[0] && e->backend == Q36_BACKEND_VULKAN && e->variant == Q36_VARIANT_QWEN4_35B && !e->ssd_streaming &&
-            !(e->experts = nx_experts_open(experts, e->model.size))) {
+            !(e->experts = vy_experts_open(experts, e->model.size))) {
             q36_engine_close(e);
             return 1;
         }
-        const bool draft_missing = e->experts && e->q4_mtp && nx_experts_header(e->experts)->layers <= Q36_N_LAYER;
+        const bool draft_missing = e->experts && e->q4_mtp && vy_experts_header(e->experts)->layers <= Q36_N_LAYER;
         if ((e->model.without_experts && !e->experts) || draft_missing) {
-            fprintf(stderr,draft_missing ? "nexus: the experts on the drive lack those of the draft layer\n" :
-                                           "nexus: this model file has no experts, NX_EXPERTS must name their folder\n");
+            fprintf(stderr,draft_missing ? "veyra: the experts on the drive lack those of the draft layer\n" :
+                                           "veyra: this model file has no experts, VEYRA_EXPERTS must name their folder\n");
             q36_engine_close(e);
             return 1;
         }
@@ -12274,20 +12274,20 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
         }
         if (e->experts) {
             /* Experts get what the cache and the buffers of a batch leave. */
-            const char *fixed = getenv("NX_EXPERT_MIB"), *keep = getenv("NX_EXPERT_RESERVE_MIB");
-            const uint32_t known = nx_kernels_known();
+            const char *fixed = getenv("VEYRA_EXPERT_MIB"), *keep = getenv("VEYRA_EXPERT_RESERVE_MIB");
+            const uint32_t known = vy_kernels_known();
             const uint64_t row = q36_kv_cache_row_bytes(opt->cache_type_k,512) + q36_kv_cache_row_bytes(opt->cache_type_v,512);
             uint64_t largest;
             /* A setting is without the cache, which has 12 rows a token. */
-            const uint64_t left = nx_free_memory(&largest), reserve = !keep ? q36_q4_paged_reserve(e,opt,known) :
+            const uint64_t left = vy_free_memory(&largest), reserve = !keep ? q36_q4_paged_reserve(e,opt,known) :
                 (strtoull(keep,NULL,10) << 20) + (uint64_t)(opt->context_size > 0 ? opt->context_size : 4096) * 12 * row;
-            fprintf(stderr,"nexus: %.0f MiB free, %.0f of it kept back, steps with known kernels: %x\n",left/1048576.0,reserve/1048576.0,known);
+            fprintf(stderr,"veyra: %.0f MiB free, %.0f of it kept back, steps with known kernels: %x\n",left/1048576.0,reserve/1048576.0,known);
             /* Experts need a few large pieces. The rest finds room in the smaller holes. */
             uint64_t budget = fixed ? strtoull(fixed,NULL,10) << 20 : left > reserve ? left - reserve : 0;
             if (!fixed && largest && budget > largest - (16u << 20)) budget = largest - (16u << 20);
-            const char *draft = getenv("NX_DRAFT_SLOTS");
-            if (e->q4_mtp) nx_experts_alone(e->experts, Q36_N_LAYER, draft ? (uint32_t)atoi(draft) : 128);
-            if (!q36_gpu_nx_experts_start(e->experts, Q36_N_LAYER + (e->q4_mtp != NULL), budget, q36_q4_gpu_prefill_cap(e))) {
+            const char *draft = getenv("VEYRA_DRAFT_SLOTS");
+            if (e->q4_mtp) vy_experts_alone(e->experts, Q36_N_LAYER, draft ? (uint32_t)atoi(draft) : 128);
+            if (!q36_gpu_vy_experts_start(e->experts, Q36_N_LAYER + (e->q4_mtp != NULL), budget, q36_q4_gpu_prefill_cap(e))) {
                 q36_engine_close(e);
                 return 1;
             }
@@ -12440,10 +12440,10 @@ void q36_engine_close(q36_engine *e) {
 #ifndef Q36_NO_GPU
     q36_gpu_tensor_free(e->activation_dump_gpu);
     q36_gpu_tensor_free(e->session_batch_logits);
-    q36_gpu_nx_experts_stop();
+    q36_gpu_vy_experts_stop();
     if (q36_backend_uses_graph(e->backend)) q36_gpu_cleanup();
 #endif
-    nx_experts_close(e->experts);
+    vy_experts_close(e->experts);
     free(e->dspark);
     free(e->dflash);
     free(e->ink);
@@ -13999,53 +13999,53 @@ static void q36_mtp_commit_tokens(q36_session *s,const int *tokens,int count,int
 #endif
 
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
-/* NX_SECOND=N: asks for N more drafts too, does not check them, and prints how sure all were and whether they and all
- * before them turned out right: nxs MARGIN.. RIGHT.. (1 + N each). And what a copy from the context would have been:
- * nxc MARGIN MATCHED RIGHT COPIED COPIED_RIGHT, for the first draft and the tokens behind it. */
-enum { NX_SHADOW=5 };
-static struct nx_shadow { uint32_t pos; int n, copied, match, token[NX_SHADOW], copy[NX_SHADOW]; float margin[NX_SHADOW]; } nx_shadow[NX_SHADOW+3];
+/* VEYRA_SECOND=N: asks for N more drafts too, does not check them, and prints how sure all were and whether they and all
+ * before them turned out right: vys MARGIN.. RIGHT.. (1 + N each). And what a copy from the context would have been:
+ * vyc MARGIN MATCHED RIGHT COPIED COPIED_RIGHT, for the first draft and the tokens behind it. */
+enum { VY_SHADOW=5 };
+static struct vy_shadow { uint32_t pos; int n, copied, match, token[VY_SHADOW], copy[VY_SHADOW]; float margin[VY_SHADOW]; } vy_shadow[VY_SHADOW+3];
 
 /* The text is known up to pos, first comes there. */
-static void nx_shadow_print(const q36_session *s, uint32_t pos, int first) {
-    for (unsigned i=0; i<sizeof(nx_shadow)/sizeof(*nx_shadow); i++) {
-        struct nx_shadow *e=nx_shadow+i;
+static void vy_shadow_print(const q36_session *s, uint32_t pos, int first) {
+    for (unsigned i=0; i<sizeof(vy_shadow)/sizeof(*vy_shadow); i++) {
+        struct vy_shadow *e=vy_shadow+i;
         if (e->n && pos<=e->pos) e->n=0; /* another run */
         const int last=e->copied+1>e->n ? e->copied+1 : e->n;
         if (!e->n || e->pos+last>pos) continue;
-        #define NX_TEXT(k) (e->pos+(k)==pos ? first : s->checkpoint.v[e->pos+(k)])
+        #define VY_TEXT(k) (e->pos+(k)==pos ? first : s->checkpoint.v[e->pos+(k)])
         int right=0, copied=0;
-        while (right<e->n && e->token[right]==NX_TEXT(right+1)) right++;
-        while (right && copied<e->copied && e->copy[copied]==NX_TEXT(copied+2)) copied++;
-        #undef NX_TEXT
+        while (right<e->n && e->token[right]==VY_TEXT(right+1)) right++;
+        while (right && copied<e->copied && e->copy[copied]==VY_TEXT(copied+2)) copied++;
+        #undef VY_TEXT
         fprintf(stderr,"nxs");
         for (int k=0; k<e->n; k++) fprintf(stderr," %.3f",e->margin[k]);
         for (int k=0; k<e->n; k++) fprintf(stderr," %d",k<right);
         fprintf(stderr,"\n");
-        if (e->copied) fprintf(stderr,"nxc %.3f %d %d %d %d\n",e->margin[0],e->match,right>0,e->copied,copied);
+        if (e->copied) fprintf(stderr,"vyc %.3f %d %d %d %d\n",e->margin[0],e->match,right>0,e->copied,copied);
         e->n=0;
     }
 }
 
-static void nx_shadow_ask(q36_session *s, const int *tokens, uint32_t pos, int eos, int excluded, int more) {
-    struct nx_shadow *e=nx_shadow;
-    while (e<nx_shadow+sizeof(nx_shadow)/sizeof(*nx_shadow) && e->n) e++;
-    if (e==nx_shadow+sizeof(nx_shadow)/sizeof(*nx_shadow)) return;
-    int made[2+NX_SHADOW]={tokens[0],tokens[1]};
-    if (more>NX_SHADOW-1) more=NX_SHADOW-1;
+static void vy_shadow_ask(q36_session *s, const int *tokens, uint32_t pos, int eos, int excluded, int more) {
+    struct vy_shadow *e=vy_shadow;
+    while (e<vy_shadow+sizeof(vy_shadow)/sizeof(*vy_shadow) && e->n) e++;
+    if (e==vy_shadow+sizeof(vy_shadow)/sizeof(*vy_shadow)) return;
+    int made[2+VY_SHADOW]={tokens[0],tokens[1]};
+    if (more>VY_SHADOW-1) more=VY_SHADOW-1;
     if (tokens[1]==eos || !q36_session_reserve_kv(s,pos+2+more,pos)) return;
-    e->margin[0]=nx_draft_margin;
+    e->margin[0]=vy_draft_margin;
     const int n=q36_q4_gpu_mtp_more(s,made,2,2+more,pos,eos,excluded,NULL,e->margin);
     if (n<2+more) return; /* the end of the text was drafted */
-    e->copied=q36_mtp_extend(s->checkpoint.v,(int)pos,made,2,e->copy,NX_SHADOW,&e->match);
+    e->copied=q36_mtp_extend(s->checkpoint.v,(int)pos,made,2,e->copy,VY_SHADOW,&e->match);
     memcpy(e->token,made+1,(size_t)(n-1)*sizeof(int));
     e->pos=pos, e->n=n-1;
 }
 
-/* How far ahead of the next best token each draft has to be: NX_SURE=FIRST,SECOND,.. The first one is checked in any case, its limit
+/* How far ahead of the next best token each draft has to be: VEYRA_SURE=FIRST,SECOND,.. The first one is checked in any case, its limit
  * says when a second is worth asking for. Further ones need theirs to be checked. The last limit given holds for the rest. */
-static void nx_sure(float *limit, int n) {
+static void vy_sure(float *limit, int n) {
     static const float usual[]={1,1,2,2,2};
-    const char *set=getenv("NX_SURE");
+    const char *set=getenv("VEYRA_SURE");
     char *end;
     for (int i=0; i<n; i++) {
         limit[i]=usual[i<4 ? i : 4];
@@ -14057,10 +14057,10 @@ static void nx_sure(float *limit, int n) {
     }
 }
 
-/* From how many matched tokens on a copy is taken without asking the draft layer again, and behind its last draft: NX_COPY=ALONE,BEHIND.
+/* From how many matched tokens on a copy is taken without asking the draft layer again, and behind its last draft: VEYRA_COPY=ALONE,BEHIND.
  * After 16 the next token was right in 83-88 % of the cases, after 8 in 71-81 (agent output and code, copy_rule.py). 0,0: no copies. */
-static void nx_copy(int from[2]) {
-    const char *set=getenv("NX_COPY");
+static void vy_copy(int from[2]) {
+    const char *set=getenv("VEYRA_COPY");
     from[0]=16, from[1]=8;
     if (set) sscanf(set,"%d,%d",from,from+1);
 }
@@ -14070,8 +14070,8 @@ static int q36_q4_mtp_step(q36_session *s, int first, int budget, int eos, int e
                            void *ud, char *err, size_t errlen) {
     uint32_t pos=s->checkpoint.len;
     q36_q4_gpu *g=((q36_q4_state *)s->runtime)->gpu;
-    const char *shadow=getenv("NX_SECOND");
-    if (shadow) nx_shadow_print(s,pos,first);
+    const char *shadow=getenv("VEYRA_SECOND");
+    if (shadow) vy_shadow_print(s,pos,first);
     uint32_t out_type=s->engine->weights.output->type;
     /* The pipeline negotiates its own verifier, including Q8_0 output heads. */
     bool batched=s->dist || (g->batch_cap>=2 && q36_gpu_inkling_tiled(0) &&
@@ -14086,7 +14086,7 @@ static int q36_q4_mtp_step(q36_session *s, int first, int budget, int eos, int e
 
     /* The embedded predictor drafts first. The context or more of its own
      * drafts follow. A pipeline takes a matching passage as the entire draft. */
-    int copied=batched ? nx_oracle_draft((int)pos,tokens,count<(int)g->batch_cap ? count : (int)g->batch_cap) : 0;
+    int copied=batched ? vy_oracle_draft((int)pos,tokens,count<(int)g->batch_cap ? count : (int)g->batch_cap) : 0;
     int context=0, made=2; /* the first token copied from it, and tokens from the target and the draft layer */
     float asked=0; /* ms for more drafts of the draft layer */
     const double begin=q36_now_sec();
@@ -14114,16 +14114,16 @@ static int q36_q4_mtp_step(q36_session *s, int first, int budget, int eos, int e
             return -1;
         }
         if (tokens[1]<0) goto single;
-        if (shadow && batched && !s->dist) nx_shadow_ask(s,tokens,pos,eos,excluded,atoi(shadow));
+        if (shadow && batched && !s->dist) vy_shadow_ask(s,tokens,pos,eos,excluded,atoi(shadow));
         int more=0;
         if (batched && !s->dist && count>(int)g->batch_cap) count=g->batch_cap;
         /* A trial leaves the draft layer at another place. */
         if (count>2 && !shadow && batched && !s->dist && tokens[1]!=eos && q36_session_reserve_kv(s,pos+count,pos)) {
-            float sure[Q36_MTP_VERIFY_MAX], margin[Q36_MTP_VERIFY_MAX+1]={nx_draft_margin};
+            float sure[Q36_MTP_VERIFY_MAX], margin[Q36_MTP_VERIFY_MAX+1]={vy_draft_margin};
             int from[2], match=0;
-            nx_sure(sure,Q36_MTP_VERIFY_MAX);
-            nx_copy(from);
-            const bool always=getenv("NX_WORTH") && !atoi(getenv("NX_WORTH")); /* NX_WORTH=0: ask whether it pays or not */
+            vy_sure(sure,Q36_MTP_VERIFY_MAX);
+            vy_copy(from);
+            const bool always=getenv("VEYRA_WORTH") && !atoi(getenv("VEYRA_WORTH")); /* VEYRA_WORTH=0: ask whether it pays or not */
             if (getenv("Q36_MTP_LOOKUP_OFF")) from[0]=from[1]=0;
             more=from[0] ? q36_mtp_extend(s->checkpoint.v,(int)pos,tokens,made,tokens+made,count-made,&match) : 0;
             if (match<from[0]) more=0;
@@ -14855,7 +14855,7 @@ int q36_session_ctx(q36_session *s) {
     return s ? s->ctx_size : 0;
 }
 
-struct nx_experts *q36_engine_nx_experts(q36_engine *e) { return e ? e->experts : NULL; }
+struct vy_experts *q36_engine_vy_experts(q36_engine *e) { return e ? e->experts : NULL; }
 
 int q36_engine_routed_quant_bits(q36_engine *e) {
     return e ? e->routed_quant_bits : 0;

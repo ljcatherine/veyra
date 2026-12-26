@@ -1,6 +1,6 @@
 #version 460
 
-#ifdef NX_WIDE
+#ifdef VY_WIDE
 #extension GL_EXT_control_flow_attributes : require
 #endif
 
@@ -18,8 +18,8 @@
 #include "reference_math.glsl"
 #endif
 #include "expf.glsl"
-#ifdef NX_WIDE
-// The same block again as halfword pairs, in the order nx_expert.comp multiplies
+#ifdef VY_WIDE
+// The same block again as halfword pairs, in the order vy_expert.comp multiplies
 // them. KEY: 1 for the experts' own product, 2 for a plain input, and 256 times
 // the type of the weights it will meet. Needs waves of 64.
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
@@ -75,29 +75,29 @@ uint pack_i8x4(int a0, int a1, int a2, int a3) {
          | ((uint(a3) & 255u) << 24u);
 }
 
-#ifdef NX_WIDE
-uint nx_pair(int a,int b) { return packUint2x16(u16vec2(uint16_t(a&0xffff),uint16_t(b&0xffff))); }
+#ifdef VY_WIDE
+uint vy_pair(int a,int b) { return packUint2x16(u16vec2(uint16_t(a&0xffff),uint16_t(b&0xffff))); }
 // 128 words with the 256 values, then 16 with what the bias of the weights adds.
 void write_pairs(uint at,uint lid,ivec4 q) {
     uint g=lid/8, c=lid%8;
     if (WIDE_TYPE==23) {
         ivec4 far=subgroupShuffleXor(q,4);
-        if (c<4) [[unroll]] for (uint k=0;k<4;k++) q8[at+16*g+4*c+k]=nx_pair(q[k],far[k]);
+        if (c<4) [[unroll]] for (uint k=0;k<4;k++) q8[at+16*g+4*c+k]=vy_pair(q[k],far[k]);
     } else {
         int times=WIDE_TYPE==21 ? 2 : 1;
-        q8[at+16*g+2*c]=nx_pair(times*q.x,times*q.z);
-        q8[at+16*g+2*c+1]=nx_pair(times*q.y,times*q.w);
+        q8[at+16*g+2*c]=vy_pair(times*q.x,times*q.z);
+        q8[at+16*g+2*c+1]=vy_pair(times*q.y,times*q.w);
     }
     ivec2 sum=q.xz+q.yw;
     sum+=subgroupShuffleXor(sum,1);
     sum+=subgroupShuffleXor(sum,2);
     if (WIDE_TYPE==18 || WIDE_TYPE==14) {
-        int less=WIDE_TYPE==14 ? 1 : 0; // see nx_q6.comp
-        if (c%4==0) q8[at+128+2*g+c/4]=nx_pair(-32*sum.x-less,-32*sum.y-less);
+        int less=WIDE_TYPE==14 ? 1 : 0; // see vy_q6.comp
+        if (c%4==0) q8[at+128+2*g+c/4]=vy_pair(-32*sum.x-less,-32*sum.y-less);
         return;
     }
     sum+=subgroupShuffleXor(sum,4);
-    if (c==0) q8[at+128+g]=WIDE_TYPE==21 ? nx_pair(-15*sum.x,-15*sum.y) : uint(sum.x+sum.y);
+    if (c==0) q8[at+128+g]=WIDE_TYPE==21 ? vy_pair(-15*sum.x,-15*sum.y) : uint(sum.x+sum.y);
 }
 #endif
 
@@ -190,14 +190,14 @@ void main(void) {
         uint idx = elem0 + j;
         float xv = x[xbase + idx];
 #ifdef Q36_QWEN4_HC
-#ifdef NX_WIDE
+#ifdef VY_WIDE
         if (ROUTED!=2) {
 #endif
         if (ROUTED==0) xv*=0.25;
         precise float den=1.0+q36_router_vector_exp(-xv);
         xv=q36_router_div(xv,den);
         if (ROUTED!=0) xv*=aux[xbase+idx];
-#ifdef NX_WIDE
+#ifdef VY_WIDE
         }
 #endif
         activated[j]=xv;
@@ -285,7 +285,7 @@ void main(void) {
         uint src=8*(lid%8);
         int lo=subgroupShuffle(group_sum,src),hi=subgroupShuffle(group_sum,src+4);
         if (lid<8) q8[out_base+66+lid]=(uint(lo)&65535u)|(uint(hi)<<16);
-#ifdef NX_WIDE
+#ifdef VY_WIDE
         write_pairs(tok*16384u+(ROUTED==2 ? 1024u : 2048u)+block*144u,lid,ivec4(qv[0],qv[1],qv[2],qv[3]));
 #endif
         return;

@@ -9,7 +9,7 @@
 #include "dense_q4k_scales.glsl"
 #elif !defined(Q36_IQ2_S)
 const uint q36_iq3s_grid[512] = uint[512](
-#include "../q36_iq3s_grid_values.inc"
+#include "../src/q36_iq3s_grid_values.inc"
 );
 #endif
 

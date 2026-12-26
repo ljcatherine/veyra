@@ -1,0 +1,93 @@
+#version 460
+// The output of a hyper-connection. Quantizes the 256 numbers of the matrix
+// before (q4_hc_quant), multiplies them with the 8192 rows of the matrix up, and
+// mixes the four normalized streams with what comes out (qwen4_hc_up). The same
+// steps in the same order as in those two kernels, so the same bits.
+//
+// One lane is one row of the matrix. A wave has 16 channels of all four
+// streams. Every wave quantizes the input for itself: that is little work, and
+// the result stays in registers which all lanes share.
+// SPDX-License-Identifier: GPL-3.0-or-later
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#include "reference_math.glsl"
+#include "expf.glsl"
+#include "vy_hc.glsl"
+layout(local_size_x=64) in; // made for waves of 64, smaller ones share memory
+layout(binding=0) readonly buffer Weight { uint w[]; };
+layout(binding=1) readonly buffer Low { vec4 x[]; };
+layout(binding=2) writeonly buffer Mixed { float y[]; };
+layout(binding=3) readonly buffer Normalized { float n[]; };
+layout(binding=4) writeonly buffer Gates { float gates[]; };
+layout(push_constant) uniform Push { uint inject; } p;
+
+shared uint all_evens[64], all_odds[64];
+shared float all_scales[8], terms[64];
+#define whole (gl_SubgroupSize>=64)
+
+i16vec2 even(uint v) { return (i16vec2(unpackUint2x16(v))<<int16_t(8))>>int16_t(8); }
+i16vec2 odd(uint v) { return i16vec2(unpackUint2x16(v))>>int16_t(8); }
+
+void main() {
+    const uint lane=gl_LocalInvocationID.x, row_at=gl_WorkGroupID.y*16384;
+    const uint channel=gl_WorkGroupID.x*16+lane%16, stream=lane/16, row=stream*2048+channel;
+    const uint at=row/8*544+row%8*8;
+    uvec4 lo[8], hi[8];
+    uint scale[8];
+    [[unroll]] for (uint b=0;b<8;b++) {
+        const uint i=at+68*b;
+        lo[b]=uvec4(w[i],w[i+1],w[i+2],w[i+3]);
+        hi[b]=uvec4(w[i+4],w[i+5],w[i+6],w[i+7]);
+        scale[b]=w[row/8*544+68*b+64+row%8/2];
+    }
+    const float normalized=n[row_at+row];
+
+    const vec4 v=x[row_at/4+lane]*0.25;
+    const vec4 a=vy_silu(v);
+    const vec4 m=abs(a);
+    float most=max(max(m.x,m.y),max(m.z,m.w));
+    [[unroll]] for (uint j=4;j>0;j/=2) most=max(most,subgroupShuffleXor(most,j));
+    const float dx=unpackHalf2x16(q36_half(q36_router_div(most,127.0))).x;
+    const float inverse=most==0 ? 0 : q36_router_div(127.0,most);
+    const uint word=vy_bytes(ivec4(roundEven(a*inverse)));
+    const uint evens=packUint2x16(u16vec2(even(word))), odds=packUint2x16(u16vec2(odd(word)));
+
+    if (!whole) {
+        all_evens[lane]=evens;
+        all_odds[lane]=odds;
+        if (lane%8==0) all_scales[lane/8]=dx;
+        barrier();
+    }
+
+    // Eight chains of sums for each row, as eight lanes had them.
+    float chain[8]={0,0,0,0,0,0,0,0};
+    [[unroll]] for (uint b=0;b<8;b++) {
+        const float d=unpackHalf2x16(scale[b]>>(16*(row%2))).x*(whole ? subgroupShuffle(dx,8*b) : all_scales[b]);
+        [[unroll]] for (uint k=0;k<8;k++) {
+            const uint weight=k<4 ? lo[b][k] : hi[b][k-4];
+            // Two products of at most 127 * 127 fit in 16 bits.
+            i16vec2 s=even(weight)*i16vec2(unpackUint2x16(whole ? subgroupShuffle(evens,8*b+k) : all_evens[8*b+k]));
+            s+=odd(weight)*i16vec2(unpackUint2x16(whole ? subgroupShuffle(odds,8*b+k) : all_odds[8*b+k]));
+            chain[k]=q36_router_fma(d,float(int(s.x)+int(s.y)),chain[k]);
+        }
+    }
+    precise float s0=chain[0]+chain[4], s1=chain[1]+chain[5], s2=chain[2]+chain[6], s3=chain[3]+chain[7];
+    precise float t0=s0+s2, t1=s1+s3;
+    precise float gate=t0+t1;
+    precise float den=1.0+vy_exp(-gate);
+    precise float term=normalized*q36_router_div(1.0,den);
+    if (!whole) { terms[lane]=term; barrier(); }
+    const uint first=lane%16;
+    precise float mix=whole ? term+subgroupShuffle(term,first+16) : terms[first]+terms[first+16];
+    mix+=whole ? subgroupShuffle(term,first+32) : terms[first+32];
+    mix+=whole ? subgroupShuffle(term,first+48) : terms[first+48];
+    if (lane<16) y[row_at+channel]=mix*0.25;
+
+    if (p.inject!=0 && gl_WorkGroupID.x==0 && lane<4) {
+        precise float g=1.0+vy_exp(-x[row_at/4+64][lane]*0.25);
+        gates[row_at+lane]=2.0*q36_router_div(1.0,g);
+    }
+}

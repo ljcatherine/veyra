@@ -119,7 +119,7 @@ static bool q36_q4_ngram_tokens(const q36_model *m, const uint32_t *rows, uint32
         ok = rows[i] < m->ngram.dim[1];
         offsets[i] = m->ngram.abs_offset + rows[i] * bytes;
     }
-    ok = ok && nx_table_read(m->ngram_table, offsets, count, (uint32_t)bytes, raw);
+    ok = ok && vy_table_read(m->ngram_table, offsets, count, (uint32_t)bytes, raw);
     if (ok) {
         q36_q4_ngram_unpack u = {m, raw, bytes, out, stride, true};
         q36_parallel_for_rows(tokens, 64, g_q36_q4_threads, q36_q4_ngram_unpack_tokens, &u);

@@ -295,7 +295,7 @@ static void q36_q4_bind(q36_weights *w, q36_model *m, q36_q4_mtp_weights *mtp) {
 static void q36_q4_ngram_fd(q36_model *m, int fd, const char *path) {
     m->ngram_fd = fcntl(fd,F_DUPFD_CLOEXEC,3);
     uint64_t whole;
-    if (m->ngram_fd < 0) m->ngram_fd = nx_pieces_open(path,&whole); /* a PS5 title may not duplicate descriptors */
+    if (m->ngram_fd < 0) m->ngram_fd = vy_pieces_open(path,&whole); /* a PS5 title may not duplicate descriptors */
     if (m->ngram_fd < 0) q36_die_errno("cannot open n-grams",path);
 #ifdef POSIX_FADV_RANDOM
     if (fd != m->fd) posix_fadvise(m->ngram_fd,0,0,POSIX_FADV_RANDOM);
@@ -319,9 +319,9 @@ static bool q36_q4_ngram_valid(const q36_tensor *t) {
 
 static bool q36_q4_ngram_candidate(q36_model *m, const char *path) {
     q36_model other;
-    nx_model_header_only(true);
+    vy_model_header_only(true);
     model_open(&other, path, false);
-    nx_model_header_only(false);
+    vy_model_header_only(false);
     q36_tensor *t = model_find_tensor(&other, "per_layer_token_embd.weight");
     bool ok = q36_q4_ngram_valid(t);
     if (ok) {
@@ -329,7 +329,7 @@ static bool q36_q4_ngram_candidate(q36_model *m, const char *path) {
         m->ngram = *t;
         m->ngram.name = (q36_str){0};
         q36_q4_ngram_fd(m,other.fd,path);
-        m->ngram_table = nx_table_open(path);
+        m->ngram_table = vy_table_open(path);
         m->ngram_path = q36_strdup(path);
         fprintf(stderr, "q36: disk-only n-grams: %s (%s)\n", path, tensor_type_name(t->type));
     }
@@ -350,7 +350,7 @@ static void q36_q4_open_ngrams(q36_model *m, const char *path) {
         if (!q36_q4_ngram_valid(t)) q36_die("incompatible embedded n-gram tensor");
         m->ngram = *t;
         q36_q4_ngram_fd(m,m->fd,path);
-        m->ngram_table = nx_table_open(path);
+        m->ngram_table = vy_table_open(path);
         return;
     }
     char resolved[PATH_MAX];
