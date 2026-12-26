@@ -180,7 +180,12 @@ int q36_gpu_vy_experts_start(struct vy_experts *x, uint32_t layers, uint64_t bud
         q36_gpu_tensor *t = vy_paged.pool[g] = q36_vk_tensor_alloc_kind_unlocked(bytes, true, false);
         ok = t && t->data && bytes <= q36_vk.props.limits.maxStorageBufferRange && vy_experts_place(x, g, t->data, bytes);
         if (ok) t->weight_only = true, slots += vy_experts_bytes(x, g);
-        else fprintf(stderr, "veyra: no memory for %.2f GiB of experts in one piece, after %.2f GiB\n", bytes / 1073741824.0, slots / 1073741824.0);
+        else {
+            uint64_t largest;
+            const uint64_t left = vy_free_memory(&largest);
+            fprintf(stderr, "veyra: no memory for %.2f GiB of experts in one piece, after %.2f GiB: %.2f GiB free, %.2f of it in one piece\n",
+                    bytes / 1073741824.0, slots / 1073741824.0, left / 1073741824.0, largest / 1073741824.0);
+        }
     }
     if (ok && scores) vy_experts_keep(x, vy_paged.part[VY_SCORES].group, vy_paged.part[VY_SCORES].at, kept);
     for (uint32_t i = 2; ok && rows && i < VY_SCORES; i++)

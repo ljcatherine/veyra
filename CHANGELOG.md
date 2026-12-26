@@ -17,7 +17,9 @@ Veyra follows [semantic versioning](https://semver.org). Breaking changes are ma
 ### Fixed
 
 - Qwen4 stopped at 458,740 tokens: the last step to 524,288 needed the old cache and the new one at once. The cache now takes
-  its full size one step earlier.
+  its full size one step earlier, and fills the memory that the experts could not use because it lay in small pieces.
+- PS5: a model that llama.cpp was still loading was called ready. The screen and `veyra ps5` now wait for the server.
+- The engine's log says why a prompt failed.
 - `ps5/tools/veyra_ps5.py`: the app could read a request before it was written.
 
 ### Changed

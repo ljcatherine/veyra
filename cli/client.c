@@ -424,6 +424,9 @@ static int ps5_models(const struct server *c, const char *wanted, char id[32]) {
     return count;
 }
 
+/* A size and its unit, for %.1f %s. */
+#define SIZE(bytes) atof(bytes) / (atof(bytes) < 1073741824.0 ? 1048576.0 : 1073741824.0), atof(bytes) < 1073741824.0 ? "MiB" : "GiB"
+
 /* The console restarts Veyra for another model: wait until it is there. */
 static int ps5_wait(const struct server *c) {
     char state[32], model[256];
@@ -502,7 +505,7 @@ int cmd_ps5(int argc, char **argv) {
         if (!(body = control(&c, "GET", path))) return 1;
         for (const char *p = array(body, "files"); next_object(&p, one, sizeof one);)
             if (json_value(one, "name", text, sizeof text) && json_value(one, "bytes", size, sizeof size) && json_value(one, "too_big", more, sizeof more))
-                printf("%-70s %6.1f GiB%s\n", text, atof(size) / 1073741824.0, strcmp(more, "true") ? "" : "  too big");
+                printf("%-70s %6.1f %s%s\n", text, SIZE(size), strcmp(more, "true") ? "" : "  too big");
     } else if (!strcmp(what, "download") && first && second) {
         snprintf(path, sizeof path, "/v1/control/downloads?repo="), add_query(path, sizeof path, first);
         snprintf(path + strlen(path), sizeof path - strlen(path), "&file="), add_query(path, sizeof path, second);
@@ -521,7 +524,7 @@ int cmd_ps5(int argc, char **argv) {
             json_value(one, "number", number, sizeof number), json_value(one, "file", text, sizeof text), json_value(one, "state", state, sizeof state);
             json_value(one, "bytes", size, sizeof size), json_value(one, "done", done, sizeof done), json_value(one, "bytes_per_second", speed, sizeof speed);
             json_value(one, "note", note, sizeof note);
-            printf("%3s  %-60s %-9s %3.0f %% of %.1f GiB", number, text, state, atof(size) > 0 ? 100 * atof(done) / atof(size) : 0, atof(size) / 1073741824.0);
+            printf("%3s  %-60s %-9s %3.0f %% of %.1f %s", number, text, state, atof(size) > 0 ? 100 * atof(done) / atof(size) : 0, SIZE(size));
             if (atof(speed) > 0) printf(", %.1f MB/s", atof(speed) / 1e6);
             printf("%s%s\n", note[0] ? "  " : "", note);
         }
