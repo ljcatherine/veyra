@@ -7,7 +7,7 @@
 #ifdef POSIX_FADV_WILLNEED
 static int record_advice(int fd, off_t offset, off_t bytes, int advice);
 #define posix_fadvise record_advice
-#include "../q36_ssd.c"
+#include "../src/q36_ssd.c"
 #undef posix_fadvise
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;

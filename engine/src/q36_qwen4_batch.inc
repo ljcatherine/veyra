@@ -252,7 +252,7 @@ static bool q36_q4_gpu_forward_batch(q36_session *s, const int *tokens, uint32_t
     q36_q4_gpu *g=st->gpu;
     const q36_model *m=&s->engine->model;
     const q36_weights *w=&s->engine->weights;
-    if (!g || !n || n>g->batch_cap || (g->experts && !q36_gpu_vy_experts_lend(n<=15)) || !q36_q4_gpu_rows(g,n)) return false;
+    if (!g || !n || n>g->batch_cap || (g->experts && !q36_gpu_vy_experts_lend(n<=vy_experts_list_tokens(g->experts))) || !q36_q4_gpu_rows(g,n)) return false;
     vy_kernels_ran(n);
     g->tokens=n; g->batch=false; g->input_q8=false;
     q36_q4_gpu_row(g,0);

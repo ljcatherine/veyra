@@ -91,6 +91,9 @@ static char *xstrdup(const char *s) {
 }
 
 static bool random_bytes(void *dst, size_t len) {
+#ifdef _WIN32
+    return vy_random(dst, len);
+#else
     unsigned char *p = dst;
     int fd = open("/dev/urandom", O_RDONLY);
     if (fd < 0) return false;
@@ -106,6 +109,7 @@ static bool random_bytes(void *dst, size_t len) {
     }
     close(fd);
     return true;
+#endif
 }
 
 static void responses_random_id(char *dst, size_t dstlen, const char *prefix) {

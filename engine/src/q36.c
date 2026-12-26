@@ -12286,11 +12286,13 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
             uint64_t budget = fixed ? strtoull(fixed,NULL,10) << 20 : left > reserve ? left - reserve : 0;
             if (!fixed && largest && budget > largest - (16u << 20)) budget = largest - (16u << 20);
             const char *draft = getenv("VEYRA_DRAFT_SLOTS");
-            if (e->q4_mtp) vy_experts_alone(e->experts, Q36_N_LAYER, draft ? (uint32_t)atoi(draft) : 128);
+            if (e->q4_mtp) vy_experts_alone(e->experts, Q36_N_LAYER, draft ? (uint32_t)atoi(draft) : budget < 6ull << 30 ? 64 : 128);
             if (!q36_gpu_vy_experts_start(e->experts, Q36_N_LAYER + (e->q4_mtp != NULL), budget, q36_q4_gpu_prefill_cap(e))) {
                 q36_engine_close(e);
                 return 1;
             }
+            const int most = (int)vy_experts_list_tokens(e->experts);
+            if (e->mtp_draft_tokens > most) e->mtp_draft_tokens = most;
         }
 #endif
         if (q36_dist_enabled(&e->distributed)) {

@@ -41,7 +41,7 @@ static const char *vy_lanes_path(uint32_t type) {
  * their sums differ in the last bits. A row has the same bits in any batch. */
 static bool vy_lanes_on(uint32_t il, uint32_t tokens) {
     const char *on = getenv("VEYRA_EXPERT_LANES");
-    if (!on || atoi(on) != 1 || !vy_paged.pager || il >= vy_paged.layers || !tokens || tokens > VY_LIST_TOKENS) return false;
+    if (!on || atoi(on) != 1 || !vy_paged.pager || il >= vy_paged.layers || !tokens || tokens > vy_experts_list_tokens(vy_paged.x)) return false;
     const uint32_t *type = vy_experts_header(vy_paged.x)->layer[il].type;
     return type[0] == type[1] && vy_lanes_path(type[0]) && vy_lanes_path(type[2]);
 }
@@ -258,7 +258,7 @@ static int vy_expert_run_unlocked(uint32_t il, unsigned part, const q36_gpu_tens
  * gate, up, gate again, the quantized product, the router's choice, the input. */
 static int vy_experts_run(q36_gpu_tensor *const t[7], uint32_t il, uint32_t tokens, int (*meanwhile)(void *), void *arg) {
     if (!vy_paged.pager || il >= vy_paged.layers || !tokens || tokens > Q36_GPU_QWEN4_BATCH_MAX) return 0;
-    const bool list = tokens <= VY_LIST_TOKENS;
+    const bool list = tokens <= vy_experts_list_tokens(vy_paged.x);
     const unsigned paths = q36_vk_qwen4_expert_paths(tokens);
     const uint32_t tiles = list ? 0 : q36_vk_moe_tile_bound(8 * tokens, VY_EXPERTS, paths);
     const uint64_t panel = (uint64_t)tiles * paths * 129 * 4, plan_at = t[0]->bytes >= 65536 ? t[0]->bytes - 65536 : 0;

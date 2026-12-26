@@ -73,6 +73,11 @@ uint64_t vy_experts_bytes(const struct vy_experts *, uint32_t group); /* 0 for a
  * that lets the fewest uses miss. Returns it, or 0 if budget is too small. */
 uint64_t vy_experts_fit(struct vy_experts *, uint32_t layers, uint64_t budget);
 
+/* Up to so many tokens ask for their experts one by one, and all of them have to
+ * be in slots at once: VY_LIST_TOKENS, or VY_LIST_TOKENS_SMALL where the plan
+ * found no memory for more. A few larger steps go the way of a prompt. */
+uint32_t vy_experts_list_tokens(const struct vy_experts *);
+
 /* The memory of a group's slots, and the two spare buffers. What a group has
  * beyond vy_experts_bytes() are slots only while it is lent, apart from a part
  * that is kept. The spare buffers may be there. */
@@ -109,9 +114,9 @@ struct vy_expert_stats vy_experts_stats(struct vy_experts *, bool reset);
 /* The post between the GPU and a thread that serves it. A question takes one
  * letter of the mail: the experts asked for, the answers, and a word the GPU
  * sets if it gave up. Every word has the question's number in its upper half.
- * Up to 15 tokens ask for a list of 8 experts each and get slots; more ask by
+ * Up to vy_experts_list_tokens() tokens ask for a list of 8 experts each and get slots; more ask by
  * 256 counts and get a slot for each expert (vulkan/vy_page.comp). */
-enum { VY_LETTERS = 128, VY_LETTER = 528, VY_LETTER_ANSWER = 256, VY_LETTER_LATE = 512, VY_LIST_TOKENS = 15,
+enum { VY_LETTERS = 128, VY_LETTER = 528, VY_LETTER_ANSWER = 256, VY_LETTER_LATE = 512, VY_LIST_TOKENS = 15, VY_LIST_TOKENS_SMALL = 7,
        VY_MAIL_DEAD = VY_LETTERS * VY_LETTER, VY_MAIL_WORDS = VY_MAIL_DEAD + 16 };
 
 struct vy_pager;

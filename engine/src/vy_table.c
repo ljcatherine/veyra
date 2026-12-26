@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #include "vy_table.h"
+#include "vy_port.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -120,7 +121,7 @@ static void *thread_main(void *arg) {
         if (--t->busy == 0) pthread_cond_signal(&t->done);
     }
     pthread_mutex_unlock(&t->mu);
-    free(buffer);
+    vy_free_aligned(buffer);
     return NULL;
 }
 
@@ -181,7 +182,7 @@ void vy_table_close(struct vy_table *t) {
         for (int i = 0; i < t->threads; i++) pthread_join(t->thread[i], NULL);
     }
     for (int i = 0; i < t->pieces; i++) close(t->fd[i]);
-    free(t->stacks);
+    vy_free_aligned(t->stacks);
     free(t->order);
     free(t->job);
     free(t->key);

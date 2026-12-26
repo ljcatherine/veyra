@@ -29,6 +29,8 @@ void home_path(char out[PATH_ROOM], const char *name);
 bool models_folder(int i, char out[PATH_ROOM]);
 /* Finds a model by path, file name or part of the name. False, with a message, if there is none or more than one. NULL: the only one. */
 bool find_model(const char *name, char out[PATH_ROOM]);
+/* Sets what the engine needs besides the model file, where the user has not: VEYRA_EXPERTS and Q36_QWEN4_ENGRAM. */
+void use_companions(const char *path);
 /* The folder with the GPU kernels: VEYRA_SHADER_ROOT, else beside the program or in ../share/veyra. False if they are missing. */
 bool find_kernels(char out[PATH_ROOM]);
 

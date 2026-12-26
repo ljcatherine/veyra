@@ -137,17 +137,10 @@ static int start_engine(const struct command *c, int argc, char **argv) {
     if (!find_model(model ? a.v[model] : NULL, path)) return 2;
     if (!model) add(&a, "--model"), add(&a, path);
     else a.v[model] = path;
+    use_companions(path);
 
     char kernels[PATH_ROOM];
-    if (find_kernels(kernels)) {
-#ifdef _WIN32
-        char both[PATH_ROOM + 32];
-        snprintf(both, sizeof both, "VEYRA_SHADER_ROOT=%s", kernels);
-        _putenv(both);
-#else
-        setenv("VEYRA_SHADER_ROOT", kernels, 1);
-#endif
-    }
+    if (find_kernels(kernels)) setenv("VEYRA_SHADER_ROOT", kernels, 1);
     return c->main(a.n, a.v);
 }
 

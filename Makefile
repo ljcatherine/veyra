@@ -41,9 +41,10 @@ ifeq ($(PLATFORM),windows)
 CC := $(WINDOWS_CC)
 EXE := .exe
 MACHINE := -march=$(if $(filter native,$(ARCH)),x86-64-v3,$(ARCH))
-CFLAGS_ALL += -Iengine/windows/include
+CFLAGS_ALL := -D_FILE_OFFSET_BITS=64 -D_WIN32_WINNT=0x0A00 -include engine/windows/vy_windows.h -Iengine/windows -Iengine/windows/include $(CFLAGS_ALL)
+PROGRAMS := $(filter-out linenoise,$(PROGRAMS))
 ENGINE += vy_windows
-LIBS := -static -lws2_32 -lwinpthread
+LIBS := -static -lws2_32 -lwinpthread -ladvapi32 -Wl,--stack,8388608
 endif
 
 OBJECTS := $(ENGINE:%=$(B)/%.o) $(PROGRAMS:%=$(B)/%.o) $(CLI:%=$(B)/cli_%.o)
@@ -70,7 +71,7 @@ $(B)/%.o: $(S)/%.c Makefile | $(B)
 	$(CC) $(CFLAGS_ALL) $(VULKAN) $(MACHINE) $(WARN) $(RENAME) -MMD -c $< -o $@
 $(B)/vy_windows.o: engine/windows/vy_windows.c Makefile | $(B)
 	$(CC) $(CFLAGS_ALL) $(MACHINE) $(WARN) -MMD -c $< -o $@
-$(B)/vy_port.o $(B)/vy_table.o $(B)/vy_experts.o $(B)/vy_experts_pack.o: CFLAGS_ALL := $(filter-out -std=c99 -DVY_ENGINE,$(CFLAGS_ALL)) -std=gnu11
+$(B)/vy_windows.o $(B)/vy_port.o $(B)/vy_table.o $(B)/vy_experts.o $(B)/vy_experts_pack.o: CFLAGS_ALL := $(filter-out -std=c99 -DVY_ENGINE,$(CFLAGS_ALL)) -std=gnu11
 $(B)/cli_%.o: cli/%.c cli/cli.h Makefile | $(B)
 	$(CC) $(filter-out -std=c99 -DVY_ENGINE,$(CFLAGS_ALL)) -std=gnu11 $(MACHINE) $(WARN) -MMD -c $< -o $@
 $(B):
@@ -84,15 +85,39 @@ $(B)/vulkan/.made: kernels | $(B)
 	mkdir -p $(B)/vulkan && cp -u engine/vulkan/*.spv $(B)/vulkan/ && touch $@
 
 # ---------------------------------------------------------------- tests
+# None of these needs a model or a graphics card. engine/tests/README.md lists those that do.
 T := build/test
-TEST_FLAGS = $(OPT) -std=gnu11 -march=$(ARCH) -D_GNU_SOURCE -Wall -Wextra -Wno-unused-function -I$(S)
-test: cpu
-	mkdir -p $(T)
-	$(CC) $(TEST_FLAGS) engine/tests/test_mtp.c -o $(T)/mtp -lm && $(T)/mtp
-	$(CC) $(TEST_FLAGS) engine/tests/test_prompt_prefix.c $(S)/q36_prompt_prefix.c -o $(T)/prompt_prefix -lm && $(T)/prompt_prefix
-	$(CC) $(filter-out -march=%,$(TEST_FLAGS)) -march=$(ARCH) -DQ36_NO_GPU -DVY_ENGINE -include $(S)/vy_port.h -DQ36_SERVER_TEST $(S)/q36_server.c \
-		$(filter-out build/cpu/q36_server.o build/cpu/q36_cli.o build/cpu/q36_bench.o build/cpu/vy_engine.o build/cpu/linenoise.o build/cpu/cli_%.o,$(wildcard build/cpu/*.o)) \
-		-o $(T)/server -lm -pthread && $(T)/server
+TEST_FLAGS = $(OPT) $(CFLAGS) $(MACHINE) -D_GNU_SOURCE -DQ36_NO_GPU -include $(S)/vy_port.h -I$(S) -Wall -Wextra -Wno-unused-function
+C := build/cpu
+CPU := $(C)/q36_ssd.o $(C)/q36_image.o $(C)/q36_distributed.o $(C)/q36_prompt_prefix.o $(C)/vy_port.o $(C)/vy_table.o $(C)/vy_experts.o $(C)/vy_experts_pack.o
+SOURCES := $(wildcard $(S)/*.c $(S)/*.h $(S)/*.inc)
+
+# Tests that take a source of the engine into themselves get the objects of the others.
+$(T)/prompt_prefix: USES := $(C)/q36_prompt_prefix.o
+$(T)/sampling: USES := $(S)/q36.c $(CPU)
+$(T)/sampling: DEFINES := -DQ36_TEST_HOOKS
+$(T)/ssd_prefetch: USES := $(C)/q36.o $(filter-out %/q36_ssd.o,$(CPU))
+$(T)/distributed: USES :=
+$(T)/qwen4: USES := $(CPU)
+$(T)/unit: USES := $(C)/q36.o $(C)/rax.o $(CPU)
+$(T)/port: USES := $(C)/vy_port.o
+$(T)/table: USES := $(C)/vy_table.o $(C)/vy_port.o
+$(T)/experts: USES := $(C)/vy_experts.o $(C)/vy_port.o
+
+$(T)/port $(T)/table $(T)/experts: $(T)/%: engine/tests/test_%.c $(SOURCES) | cpu
+	mkdir -p $(T) && $(CC) $(TEST_FLAGS) -std=gnu11 $< $(USES) -o $@ -lm -pthread
+$(T)/unit: engine/tests/q36_test.c $(SOURCES) | cpu
+	mkdir -p $(T) && $(CC) $(TEST_FLAGS) -std=c99 -DVY_ENGINE $< $(USES) -o $@ -lm -pthread
+$(T)/%: engine/tests/test_%.c $(SOURCES) | cpu
+	mkdir -p $(T) && $(CC) $(TEST_FLAGS) -std=c99 -DVY_ENGINE $(DEFINES) $< $(USES) -o $@ -lm -pthread
+
+test: $(T)/prompt_prefix $(T)/sampling $(T)/ssd_prefetch $(T)/distributed $(T)/qwen4 $(T)/unit $(T)/port $(T)/table $(T)/experts
+	$(T)/prompt_prefix
+	$(T)/sampling
+	$(T)/ssd_prefetch
+	$(T)/distributed
+	$(T)/qwen4
+	cd engine && ../$(T)/unit --mtp-lookup --quant-primitives --muse-image --routed-q4-quants --ssd-cache-shrink --qwen-tool-call-format --vector-fixtures --server
 	python3 -m unittest discover -s tests -p "test_*.py"
 
 # ---------------------------------------------------------------- packages

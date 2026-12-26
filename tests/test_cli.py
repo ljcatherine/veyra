@@ -1,0 +1,244 @@
+"""The veyra program without a model: help, settings, model search, errors, and its client side against a small server.
+
+VEYRA names the program to test, by default build/cpu/veyra. Works on Linux and on Windows.
+"""
+import http.server
+import json
+import os
+import pathlib
+import subprocess
+import tempfile
+import threading
+import unittest
+
+import gguf
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+VEYRA = os.environ.get("VEYRA", str(ROOT / "build" / "cpu" / "veyra"))
+COMMANDS = ["run", "serve", "claude", "status", "models", "doctor", "bench", "job"]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.home = pathlib.Path(self.folder.name)
+        self.models = self.home / "models"
+        self.models.mkdir()
+
+    def veyra(self, *args, program=VEYRA, **env):
+        """Runs with none of the user's own settings."""
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("VEYRA", "Q36_", "ANTHROPIC", "CLAUDE"))}
+        clean.update(VEYRA_HOME=str(self.home), VEYRA_MODELS=str(self.models), **env)
+        r = subprocess.run([program, *args], env=clean, capture_output=True, text=True, encoding="utf-8", timeout=60, stdin=subprocess.DEVNULL)
+        return r.returncode, r.stdout, r.stderr
+
+
+class Cli(Base):
+    # ------------------------------------------------------------- help
+
+    def test_version(self):
+        code, out, _ = self.veyra("version")
+        header = (ROOT / "engine/src/veyra_version.h").read_text()
+        self.assertEqual((code, out.strip()), (0, "veyra " + header.split('VEYRA_VERSION "')[1].split('"')[0]))
+
+    def test_help_names_every_command(self):
+        code, out, _ = self.veyra("help")
+        self.assertEqual(code, 0)
+        for name in COMMANDS:
+            self.assertRegex(out, rf"(?m)^  {name} ")
+
+    def test_every_command_has_help(self):
+        for name in COMMANDS:
+            if name in ("doctor", "job"):
+                continue
+            with self.subTest(name):
+                code, out, err = self.veyra(name, "--help")
+                self.assertEqual(code, 0, err)
+                self.assertIn("veyra", (out + err).lower())
+
+    def test_unknown_command(self):
+        code, _, err = self.veyra("fly")
+        self.assertEqual(code, 2)
+        self.assertIn("no command fly", err)
+
+    def test_nothing_of_the_old_name_is_left(self):
+        for name in ["help", *COMMANDS]:
+            args = [name] if name in ("help", "doctor", "job") else [name, "--help"]
+            _, out, err = self.veyra(*args)
+            for old in ("nexus", "quarkstar", "q36-server", "q36_server", "nxd:"):
+                self.assertNotIn(old, (out + err).lower(), f"veyra {name}")
+
+    # ----------------------------------------------------------- models
+
+    def test_no_models(self):
+        code, out, _ = self.veyra("models")
+        self.assertEqual(code, 1)
+        self.assertIn("No models", out)
+        code, _, err = self.veyra("run")
+        self.assertEqual(code, 2)
+        self.assertIn("no models in", err)
+
+    def test_lists_models(self):
+        gguf.write(self.models / "Small-IQ3_XXS.gguf")
+        gguf.write(self.models / "Other.gguf", arch="llama")
+        gguf.write(self.models / "Small-ngram-Q8_0.gguf")
+        (self.models / "broken.gguf").write_bytes(b"not a model")
+        pack = self.models / "Packed-A3B"
+        pack.mkdir()
+        gguf.write(pack / "model.gguf")
+        (pack / "part-000").write_bytes(b"x" * 1000)
+        code, out, _ = self.veyra("models")
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"Small-IQ3_XXS .*IQ3_XXS +Qwen4 35B A3B")
+        self.assertRegex(out, r"Other .*not supported: llama")
+        self.assertRegex(out, r"Small-ngram-Q8_0 .*n-gram table")
+        self.assertRegex(out, r"Packed-A3B .*experts from the drive")
+        self.assertNotIn("broken", out)
+
+    def test_an_unclear_name_asks_which(self):
+        gguf.write(self.models / "Qwen4-A.gguf")
+        gguf.write(self.models / "Qwen4-B.gguf")
+        code, _, err = self.veyra("run", "qwen4")
+        self.assertEqual(code, 2)
+        self.assertIn("Qwen4-A", err)
+        self.assertIn("Qwen4-B", err)
+
+    def test_a_damaged_model_is_an_error_not_a_crash(self):
+        gguf.write(self.models / "Small.gguf")
+        code, _, err = self.veyra("run", "small", "-p", "hi")
+        self.assertGreater(code, 0)
+        self.assertIn("veyra", err)
+
+    # --------------------------------------------------------- settings
+
+    def test_settings_file(self):
+        conf = self.home / "veyra.conf"
+        conf.write_text("# a comment\nmodel = nowhere\n[serve]\nport = 9000\n")
+        code, _, err = self.veyra("run")
+        self.assertEqual(code, 2)
+        self.assertIn("no models in", err)
+        gguf.write(self.models / "Small.gguf")
+        _, _, err = self.veyra("run")
+        self.assertIn("no model nowhere", err)
+        _, _, err = self.veyra("run", VEYRA_MODEL="elsewhere")  # the environment wins over the file
+        self.assertIn("no model elsewhere", err)
+        _, _, err = self.veyra("run", "third", VEYRA_MODEL="elsewhere")  # and the command line over both
+        self.assertIn("no model third", err)
+
+    def test_settings_mistakes_name_the_line(self):
+        conf = self.home / "veyra.conf"
+        for text, line in (("model = a\nnonsense\n", 2), ("[server]\n", 1)):
+            conf.write_text(text)
+            code, _, err = self.veyra("run")
+            self.assertEqual(code, 2)
+            self.assertIn(f"line {line}", err)
+        code, _, err = self.veyra("run", VEYRA_CONFIG=str(self.home / "missing.conf"))
+        self.assertEqual(code, 2)
+        self.assertIn("cannot read", err)
+
+    # ----------------------------------------------------------- server
+
+    def test_other_computers_need_a_key(self):
+        gguf.write(self.models / "Small.gguf")
+        code, _, err = self.veyra("serve", "small", "--host", "0.0.0.0")
+        self.assertGreater(code, 0)
+        self.assertIn("--api-key-file", err)
+
+    def test_a_short_key_is_refused(self):
+        gguf.write(self.models / "Small.gguf")
+        code, _, err = self.veyra("serve", "small", VEYRA_API_KEY="short")
+        self.assertGreater(code, 0)
+        self.assertIn("16", err)
+
+
+class Fake(http.server.BaseHTTPRequestHandler):
+    """What veyra status and veyra claude ask a server."""
+    context, key, engine = 32768, None, True
+
+    def do_GET(self):
+        code, body = 200, None
+        if self.path == "/health":
+            body = {"status": "ok"}
+            if self.engine:
+                body.update(engine="veyra", version="9.9", model="test-model", context=self.context, slots=1, busy=0)
+        elif self.key and self.headers.get("Authorization") != "Bearer " + self.key:
+            code, body = 401, {"error": {"message": "key"}}
+        elif self.path == "/v1/models":
+            body = {"object": "list", "data": [{"id": "test-model", "object": "model"}]}
+        elif self.path == "/props":
+            body = {"default_generation_settings": {"n_ctx": self.context}}
+        else:
+            code, body = 404, {}
+        raw = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self, *args):
+        pass
+
+
+class Client(Base):
+    def serve(self, **settings):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), type("Handler", (Fake,), settings))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}"
+
+    def test_status(self):
+        code, out, _ = self.veyra("status", "--url", self.serve())
+        self.assertEqual(code, 0)
+        for part in ("veyra 9.9", "test-model", "32768", "ready"):
+            self.assertIn(part, out)
+
+    def test_status_of_the_ps5_app(self):
+        code, out, _ = self.veyra("status", VEYRA_URL=self.serve(engine=False))
+        self.assertEqual(code, 0)
+        self.assertIn("test-model", out)
+        self.assertIn("32768", out)
+
+    def test_no_server(self):
+        code, _, err = self.veyra("status", "--url", "http://127.0.0.1:9")
+        self.assertEqual(code, 1)
+        self.assertIn("no server at", err)
+
+    def test_https_and_nonsense_are_refused(self):
+        for url in ("https://example.org", "ftp://x", "http://", "http://host:99999", "http://host/path"):
+            with self.subTest(url):
+                self.assertEqual(self.veyra("status", "--url", url)[0], 2)
+
+    def test_key(self):
+        url = self.serve(key="0123456789abcdef")
+        code, _, err = self.veyra("status", "--url", url)
+        self.assertEqual(code, 1)
+        self.assertIn("API key", err)
+        self.assertEqual(self.veyra("status", "--url", url, VEYRA_API_KEY="0123456789abcdef")[0], 0)
+        file = self.home / "key"
+        file.write_text("0123456789abcdef\n")
+        self.assertEqual(self.veyra("status", "--url", url, "--key-file", str(file))[0], 0)
+
+    def test_claude_shows_what_it_would_do(self):
+        url = self.serve(key="0123456789abcdef")
+        code, out, _ = self.veyra("claude", "--url", url, "--show", "--", "-p", "hello", VEYRA_API_KEY="0123456789abcdef",
+                                  ANTHROPIC_API_KEY="the user's own")
+        self.assertEqual(code, 0)
+        self.assertIn(f"ANTHROPIC_BASE_URL={url}", out)
+        self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=test-model", out)
+        self.assertIn("CLAUDE_CODE_MAX_CONTEXT_TOKENS=32768", out)
+        self.assertIn("ANTHROPIC_API_KEY is unset", out)
+        self.assertNotIn("0123456789abcdef", out)
+        self.assertNotIn("the user's own", out)
+        self.assertTrue(out.rstrip().endswith("-p hello"))
+
+    def test_claude_needs_a_large_context(self):
+        code, _, err = self.veyra("claude", "--url", self.serve(context=4096), "--show")
+        self.assertEqual(code, 1)
+        self.assertIn("--ctx 32768", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

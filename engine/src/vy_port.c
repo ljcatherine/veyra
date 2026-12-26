@@ -291,7 +291,7 @@ static void *copy_main(void *arg) {
         if (!stage || !read_all(c->fd, stage, n, c->offset + at)) __atomic_store_n(&c->failed, true, __ATOMIC_RELAXED);
         else memcpy(c->dst + at, stage, n);
     }
-    free(stage);
+    vy_free_aligned(stage);
     return NULL;
 }
 
@@ -338,12 +338,12 @@ uint64_t vy_free_memory(uint64_t *largest) {
     if (largest) *largest = 0;
     return free_between(0, (int64_t)sceKernelGetDirectMemorySize(), largest);
 }
-#else
+#elif defined(Q36_NO_GPU)
 uint64_t vy_free_memory(uint64_t *largest) {
     if (largest) *largest = 0;
     return 0;
 }
-#endif
+#endif /* on a computer the graphics card says it: q36_vulkan.c */
 
 static struct { uint32_t known, seen, before, made, quiet; bool asked; } kernels;
 

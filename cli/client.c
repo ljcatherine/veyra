@@ -7,21 +7,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <process.h>
-typedef SOCKET sock;
-#define close_sock closesocket
-#else
 #include <netdb.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
-typedef int sock;
-#define INVALID_SOCKET (-1)
-#define close_sock close
-#endif
 
 #define DEFAULT_URL "http://127.0.0.1:8081"
 
@@ -48,28 +37,20 @@ static bool parse_url(const char *url, struct server *s) {
 /* One GET. Returns the status and the body, to be freed, or 0 with the reason in errno's words. */
 static int get(const struct server *s, const char *path, char **body, const char **why) {
     *body = NULL;
-#ifdef _WIN32
-    static WSADATA wsa;
-    if (!wsa.wVersion) WSAStartup(MAKEWORD(2, 2), &wsa);
-#endif
     struct addrinfo hints = {.ai_socktype = SOCK_STREAM}, *list = NULL;
     if (getaddrinfo(s->host, s->port, &hints, &list) || !list) { *why = "the name is not known"; return 0; }
-    sock fd = INVALID_SOCKET;
+    int fd = -1;
     for (struct addrinfo *a = list; a; a = a->ai_next) {
         fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
-        if (fd == INVALID_SOCKET) continue;
-#ifdef _WIN32
-        DWORD limit = 5000;
-#else
+        if (fd < 0) continue;
         struct timeval limit = {.tv_sec = 5};
-#endif
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const void *)&limit, sizeof limit);
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const void *)&limit, sizeof limit);
-        if (!connect(fd, a->ai_addr, (int)a->ai_addrlen)) break;
-        close_sock(fd), fd = INVALID_SOCKET;
+        if (!connect(fd, a->ai_addr, a->ai_addrlen)) break;
+        close(fd), fd = -1;
     }
     freeaddrinfo(list);
-    if (fd == INVALID_SOCKET) { *why = "nothing answers there"; return 0; }
+    if (fd < 0) { *why = "nothing answers there"; return 0; }
 
     char ask[1024];
     int n = snprintf(ask, sizeof ask, "GET %s HTTP/1.1\r\nHost: %s:%s\r\n%s%s%sConnection: close\r\n\r\n", path, s->host, s->port,
@@ -88,7 +69,7 @@ static int get(const struct server *s, const char *path, char **body, const char
             if (got <= 0) break;
             used += (size_t)got;
         }
-    close_sock(fd);
+    close(fd);
     if (!all) { *why = "out of memory"; return 0; }
     all[used] = '\0';
     int code = 0;
@@ -215,12 +196,8 @@ int cmd_status(int argc, char **argv) {
 /* ----------------------------------------------------------- Claude Code */
 
 static void put_env(const char *name, const char *value) {
-#ifdef _WIN32
-    _putenv_s(name, value ? value : "");
-#else
     if (value) setenv(name, value, 1);
     else unsetenv(name);
-#endif
 }
 
 #ifdef _WIN32

@@ -1,4 +1,4 @@
-#include "../q36.c"
+#include "../src/q36.c"
 
 static void check(bool ok, const char *what) {
     if (!ok) { fprintf(stderr,"FAIL: %s\n",what); exit(1); }

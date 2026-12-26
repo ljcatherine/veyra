@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #include "vy_experts.h"
+#include "vy_port.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -71,6 +72,7 @@ struct vy_experts {
     bool lent;
     struct spare spare[2];
     uint32_t alone, alone_slots; /* vy_experts_alone(), or VY_EXPERT_LAYERS */
+    uint32_t list_tokens; /* vy_experts_list_tokens() */
     int settle; /* a layer whose spare experts may take slots once the GPU is done with it */
     pthread_t thread[THREADS_MAX];
     void *stacks;
@@ -169,7 +171,7 @@ static void *thread_main(void *arg) {
         x->flying -= flies;
     }
     pthread_mutex_unlock(&x->mu);
-    free(buffer);
+    vy_free_aligned(buffer);
     return NULL;
 }
 
@@ -229,7 +231,7 @@ struct vy_experts *vy_experts_open(const char *folder, uint64_t model_bytes) {
     char name[1024];
     if (!x) return NULL;
     x->settle = -1;
-    x->alone = VY_EXPERT_LAYERS;
+    x->alone = VY_EXPERT_LAYERS, x->list_tokens = VY_LIST_TOKENS;
     x->spare[0].layer = x->spare[1].layer = -1;
     for (int i = 0; i < ROWS; i++) x->row_token[i] = -1;
     pthread_mutex_init(&x->mu, NULL);
@@ -288,9 +290,9 @@ void vy_experts_close(struct vy_experts *x) {
     pthread_mutex_unlock(&x->mu);
     for (int i = 0; i < x->threads; i++) pthread_join(x->thread[i], NULL);
     for (uint32_t i = 0; i < VY_EXPERT_LAYERS; i++) free(x->group[i].holds);
-    free(x->stacks);
+    vy_free_aligned(x->stacks);
     for (int i = 0; i < x->pieces; i++) close(x->fd[i]);
-    free(x->head);
+    vy_free_aligned(x->head);
     free(x->row);
     free(x);
 }
@@ -333,8 +335,11 @@ static void share(struct vy_experts *x, uint32_t layers) {
     }
 }
 
+uint32_t vy_experts_list_tokens(const struct vy_experts *x) { return x->list_tokens; }
+
 uint64_t vy_experts_plan(struct vy_experts *x, uint32_t layers, uint64_t budget, uint64_t spare) {
     static struct offer offers[VY_EXPERT_LAYERS * VY_EXPERTS];
+    const uint32_t few = 8 * (x->list_tokens + 1); /* what a few tokens choose at most, and a little more */
     uint32_t n = 0;
     uint64_t used = 0;
     if (layers > x->head->layers) layers = x->head->layers;
@@ -348,7 +353,7 @@ uint64_t vy_experts_plan(struct vy_experts *x, uint32_t layers, uint64_t budget,
         }
         const uint64_t through = spare / e->record;
         uint32_t least = through >= VY_EXPERTS ? 0 : VY_EXPERTS - (uint32_t)through;
-        if (least < 128) least = 128; /* a few tokens choose at most 120 */
+        if (least < few) least = few;
         x->pool[l].slots = x->pool[l].least = least;
         used += (uint64_t)least * e->record;
         for (uint32_t i = least; i < VY_EXPERTS; i++) offers[n++] = (struct offer){(double)e->use[e->order[i]] / e->record, (uint16_t)l};
@@ -374,12 +379,15 @@ uint64_t vy_experts_fit(struct vy_experts *x, uint32_t layers, uint64_t budget) 
     double fewest = 0;
     if (layers > x->head->layers) layers = x->head->layers;
     for (uint32_t l = 0; l < layers; l++) if (l != x->alone && x->head->layer[l].record > most) most = x->head->layer[l].record;
-    for (uint64_t spare = 8 * most; spare <= 128 * most && 2 * spare < budget; spare += 4 * most) {
-        double missing = 0;
-        if (vy_experts_plan(x, layers, budget - 2 * spare, spare) > budget - 2 * spare) continue;
-        for (uint32_t l = 0; l < layers; l++)
-            for (uint32_t i = l == x->alone ? VY_EXPERTS : x->pool[l].slots; i < VY_EXPERTS; i++) missing += x->head->layer[l].use[x->head->layer[l].order[i]];
-        if (!best || missing < fewest) best = spare, fewest = missing;
+    for (int small = 0; small < 2 && !best; small++) {
+        x->list_tokens = small ? VY_LIST_TOKENS_SMALL : VY_LIST_TOKENS;
+        for (uint64_t spare = 8 * most; spare <= (VY_EXPERTS - 8 * (x->list_tokens + 1)) * most && 2 * spare < budget; spare += 4 * most) {
+            double missing = 0;
+            if (vy_experts_plan(x, layers, budget - 2 * spare, spare) > budget - 2 * spare) continue;
+            for (uint32_t l = 0; l < layers; l++)
+                for (uint32_t i = l == x->alone ? VY_EXPERTS : x->pool[l].slots; i < VY_EXPERTS; i++) missing += x->head->layer[l].use[x->head->layer[l].order[i]];
+            if (!best || missing < fewest) best = spare, fewest = missing;
+        }
     }
     if (best) vy_experts_plan(x, layers, budget - 2 * best, best);
     return best;
@@ -674,7 +682,7 @@ bool vy_experts_after(struct vy_experts *x, uint32_t layer, uint32_t layers, uin
     bool ok = settle(x, (int)layer);
     x->settle = (int)layer;
     const uint32_t next = layer + 1;
-    if (tokens <= VY_LIST_TOKENS || next >= layers || next == x->alone) return ok;
+    if (tokens <= x->list_tokens || next >= layers || next == x->alone) return ok;
     struct pool *p = &x->pool[next];
     struct spare *s = &x->spare[next % 2];
     ok = take_spare(x, s, next) && ok;
@@ -761,7 +769,7 @@ static void doing(struct vy_pager *p, const char *what) {
 }
 
 static bool serve(struct vy_pager *p, const struct question *q, volatile uint32_t *letter) {
-    const bool list = q->tokens <= VY_LIST_TOKENS;
+    const bool list = q->tokens <= p->x->list_tokens;
     const uint32_t n = list ? 8 * q->tokens : VY_EXPERTS, tag = q->number << 16;
     uint16_t ids[8 * VY_LIST_TOKENS], slots[VY_EXPERTS] = {0};
     uint32_t uses[VY_EXPERTS], v;

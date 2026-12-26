@@ -102,7 +102,8 @@ bool find_kernels(char out[PATH_ROOM]) {
 
 /* ----------------------------------------------------------------- models */
 
-struct model { char path[PATH_ROOM], name[256], arch[64]; uint64_t bytes; int parts, type; };
+/* table: only the n-gram rows of a Qwen4, a file beside the model. paged: a folder that veyra job pack made. */
+struct model { char path[PATH_ROOM], name[256], arch[64]; uint64_t bytes; int parts, type; bool table, paged; };
 struct models { struct model *v; int n, room; };
 
 static bool ends_with(const char *s, const char *end) {
@@ -175,6 +176,16 @@ static const char *family(const char *arch) {
     return NULL;
 }
 
+static bool contains(const char *s, const char *part) {
+    const size_t n = strlen(part);
+    for (; strlen(s) >= n; s++) {
+        size_t i = 0;
+        while (i < n && tolower((unsigned char)s[i]) == tolower((unsigned char)part[i])) i++;
+        if (i == n) return true;
+    }
+    return false;
+}
+
 static void add_model(struct models *all, const char *path) {
     const char *name = path;
     for (const char *p = path; *p; p++) if (*p == '/' || *p == '\\') name = p + 1;
@@ -196,6 +207,19 @@ static void add_model(struct models *all, const char *path) {
         if (!stat(piece, &st)) m.bytes += (uint64_t)st.st_size;
     }
     if (!read_header(&m)) return;
+    m.table = contains(m.name, "ngram");
+    if (!strcmp(name, "model.gguf") && slash - path > 1) { /* a pack has the name of its folder, and the experts beside it */
+        char piece[PATH_ROOM + 32];
+        struct stat st;
+        for (part = 0; part < 1000; part++) {
+            snprintf(piece, sizeof piece, "%.*spart-%03d", (int)(slash - path), path, part);
+            if (stat(piece, &st)) break;
+            m.bytes += (uint64_t)st.st_size, m.paged = true;
+        }
+        const char *start = slash - 1;
+        while (start > path && start[-1] != '/' && start[-1] != '\\') start--;
+        if (m.paged) snprintf(m.name, sizeof m.name, "%.*s", (int)(slash - 1 - start), start);
+    }
     if (all->n == all->room) {
         all->room = all->room ? all->room * 2 : 16;
         struct model *more = realloc(all->v, (size_t)all->room * sizeof *more);
@@ -228,18 +252,16 @@ static struct models all_models(void) {
     return all;
 }
 
-static bool contains(const char *s, const char *part) {
-    const size_t n = strlen(part);
-    for (; strlen(s) >= n; s++) {
-        size_t i = 0;
-        while (i < n && tolower((unsigned char)s[i]) == tolower((unsigned char)part[i])) i++;
-        if (i == n) return true;
-    }
-    return false;
-}
+static bool usable(const struct model *m) { return !m->table && family(m->arch); }
 
 bool find_model(const char *name, char out[PATH_ROOM]) {
-    if (name && exists(name)) { snprintf(out, PATH_ROOM, "%s", name); return true; }
+    if (name && exists(name)) {
+        char inside[PATH_ROOM + 16];
+        snprintf(inside, sizeof inside, "%s/model.gguf", name); /* a pack may be named by its folder */
+        if (strlen(inside) < PATH_ROOM && exists(inside)) name = inside;
+        snprintf(out, PATH_ROOM, "%s", name);
+        return true;
+    }
     struct models all = all_models();
     char folder[PATH_ROOM];
     models_folder(0, folder);
@@ -247,17 +269,39 @@ bool find_model(const char *name, char out[PATH_ROOM]) {
     for (int i = 0; i < all.n; i++) {
         const struct model *m = &all.v[i];
         if (name && !strcmp(m->name, name)) { found = i, count = 1; break; }
-        if ((name ? contains(m->name, name) : family(m->arch) != NULL)) found = i, count++;
+        if (name ? !m->table && contains(m->name, name) : usable(m)) found = i, count++;
     }
     if (count == 1) snprintf(out, PATH_ROOM, "%s", all.v[found].path);
     else if (!all.n) fprintf(stderr, "veyra: no models in %s. Copy a .gguf file there, give its path, or name another folder in VEYRA_MODELS\n", folder);
     else if (!count) fprintf(stderr, "veyra: no model %s. veyra models lists what there is\n", name ? name : "that this engine can run");
     else {
         fprintf(stderr, "veyra: %s. Say which one:\n", name ? "more than one model has this in its name" : "there is more than one model");
-        for (int i = 0; i < all.n; i++) if (name ? contains(all.v[i].name, name) : family(all.v[i].arch) != NULL) fprintf(stderr, "  %s\n", all.v[i].name);
+        for (int i = 0; i < all.n; i++) if (name ? !all.v[i].table && contains(all.v[i].name, name) : usable(&all.v[i])) fprintf(stderr, "  %s\n", all.v[i].name);
     }
     free(all.v);
     return count == 1;
+}
+
+/* A pack runs with its experts from the drive, and a Qwen4 with the n-gram table that lies beside it or in a models folder. */
+void use_companions(const char *path) {
+    char folder[PATH_ROOM], file[PATH_ROOM + 32];
+    const char *end = path;
+    for (const char *p = path; *p; p++) if (*p == '/' || *p == '\\') end = p;
+    snprintf(folder, sizeof folder, "%.*s", end > path ? (int)(end - path) : 1, end > path ? path : ".");
+    snprintf(file, sizeof file, "%s/part-000", folder);
+    if (!env("VEYRA_EXPERTS") && !strcmp(end > path ? end + 1 : path, "model.gguf") && exists(file)) setenv("VEYRA_EXPERTS", folder, 1);
+    if (env("Q36_QWEN4_ENGRAM")) return;
+    struct model m = {0};
+    snprintf(m.path, sizeof m.path, "%s", path);
+    if (!read_header(&m) || strcmp(m.arch, "qwen4exp")) return;
+    struct models all = {0};
+    scan(&all, folder, 2);
+    char up[PATH_ROOM + 4];
+    snprintf(up, sizeof up, "%s/..", folder);
+    scan(&all, up, 2);
+    for (int i = 0; models_folder(i, file); i++) scan(&all, file, 0);
+    for (int i = 0; i < all.n; i++) if (all.v[i].table) { setenv("Q36_QWEN4_ENGRAM", all.v[i].path, 1); break; }
+    free(all.v);
 }
 
 int cmd_models(int argc, char **argv) {
@@ -272,8 +316,9 @@ int cmd_models(int argc, char **argv) {
     printf("\n%-48s %9s  %-8s %s\n", "NAME", "SIZE", "TYPE", "ENGINE");
     for (int i = 0; i < all.n; i++) {
         const struct model *m = &all.v[i];
-        const char *known = family(m->arch);
-        printf("%-48s %5.1f GiB  %-8s %s%s\n", m->name, m->bytes / 1073741824.0, type_name(m->type), known ? known : "not supported: ", known ? "" : m->arch[0] ? m->arch : "no architecture");
+        const char *known = m->table ? "n-gram table for Qwen4" : family(m->arch);
+        printf("%-48s %5.1f GiB  %-8s %s%s\n", m->name, m->bytes / 1073741824.0, type_name(m->type), known ? known : "not supported: ",
+               known ? m->paged ? ", experts from the drive" : "" : m->arch[0] ? m->arch : "no architecture");
     }
     free(all.v);
     return 0;
@@ -398,11 +443,11 @@ int cmd_doctor(int argc, char **argv) {
     snprintf(text, sizeof text, "%s%s", named ? named : path, exists(named ? named : path) ? "" : " (not there: defaults)");
     line(named && !exists(named) ? '!' : '+', "settings", text);
     struct models all = all_models();
-    int usable = 0;
-    for (int i = 0; i < all.n; i++) usable += family(all.v[i].arch) != NULL;
+    int count = 0;
+    for (int i = 0; i < all.n; i++) count += usable(&all.v[i]);
     models_folder(0, path);
-    snprintf(text, sizeof text, "%d that the engine can run, of %d in %s", usable, all.n, path);
-    line(usable ? '+' : '-', "models", text);
+    snprintf(text, sizeof text, "%d that the engine can run in %s", count, path);
+    line(count ? '+' : '-', "models", text);
     free(all.v);
     printf(problems ? "\n%d problem%s. The lines with ! say what is missing.\n" : "\nReady.\n", problems, problems == 1 ? "" : "s");
     return problems != 0;

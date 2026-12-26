@@ -1,9 +1,9 @@
 #define Q36_SERVER_TEST
 #define Q36_SERVER_TEST_NO_MAIN
-#include "../q36_server.c"
-#include "../q36_quant.h"
-#include "../q36_image.h"
-#include "../q36_mtp.h"
+#include "../src/q36_server.c"
+#include "../src/q36_quant.h"
+#include "../src/q36_image.h"
+#include "../src/q36_mtp.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <float.h>
@@ -19,7 +19,7 @@
 #include "ggml-cpu.h"
 #endif
 #ifndef Q36_NO_GPU
-#include "../q36_gpu.h"
+#include "../src/q36_gpu.h"
 #endif
 
 static bool test_is_cpu_only_build(void) {

@@ -1,4 +1,4 @@
-#include "../q36.h"
+#include "../src/q36.h"
 
 #include <math.h>
 #include <stdint.h>

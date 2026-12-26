@@ -1572,6 +1572,24 @@ static uint64_t q36_vk_memory_total(void) {
     return total;
 }
 
+#ifndef __PROSPERO__
+/* What the driver would still give this program of the card's own memory, other programs' share taken off. */
+uint64_t vy_free_memory(uint64_t *largest) {
+    if (largest) *largest = 0;
+    if (!q36_vk.ready) return 0;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 all = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &budget};
+    vkGetPhysicalDeviceMemoryProperties2(q36_vk.physical, &all);
+    const uint32_t type = q36_vk_find_memory_type(UINT32_MAX, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+                                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (type == UINT32_MAX) return 0;
+    const uint32_t heap = q36_vk.mem_props.memoryTypes[type].heapIndex;
+    const uint64_t left = budget.heapBudget[heap] > budget.heapUsage[heap] ? budget.heapBudget[heap] - budget.heapUsage[heap] : 0;
+    if (largest) *largest = left;
+    return left;
+}
+#endif
+
 static void q36_vk_kernel_destroy(q36_vk_kernel *k) {
     if (!q36_vk.device || !k) return;
     if (k->pipeline) vkDestroyPipeline(q36_vk.device, k->pipeline, NULL);

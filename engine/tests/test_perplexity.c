@@ -9,7 +9,7 @@
 #define q36_session_token_logprob fixture_logprob
 #define q36_session_set_directional_steering_ffn fixture_steering
 #define q36_session_free fixture_free
-#include "../q36_cli.c"
+#include "../src/q36_cli.c"
 #undef main
 #include <assert.h>
 

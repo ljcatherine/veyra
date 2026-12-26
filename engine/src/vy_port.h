@@ -78,6 +78,13 @@ void vy_route_trace(unsigned layer, const uint32_t *ids, unsigned n);
 /* A title must not call exit(): the engine's fatal errors come here. */
 _Noreturn void vy_exit(int code);
 
+/* What posix_memalign gave. */
+#ifdef _WIN32
+#define vy_free_aligned _aligned_free
+#else
+#define vy_free_aligned free
+#endif
+
 static inline void vy_cpu_relax(void) { __builtin_ia32_pause(); }
 
 /* The engine's sources get these names; a reserved model is not theirs to drop. */

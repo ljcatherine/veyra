@@ -1,6 +1,6 @@
 /* Checks vy_port.c on Linux: that a reserved model gives the file's bytes.
  *
- *   VY_RESERVE=1 test_port FILE.gguf
+ *   VEYRA_RESERVE=1 test_port FILE.gguf
  *
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include <fcntl.h>
@@ -32,6 +32,7 @@ int main(int argc, char **argv) {
     CHECK(vy_model_reserved_mode());
     const uint64_t size = (uint64_t)st.st_size, header = vy_gguf_header_bytes(fd);
     CHECK(header > 24 && header < size);
+    CHECK(size > 64u << 20); /* the longest range below */
     const uint8_t *m = vy_model_reserve(fd, size);
     CHECK(m && vy_model_owns(m) && vy_model_owns(m + size - 1) && !vy_model_owns(&state));
 

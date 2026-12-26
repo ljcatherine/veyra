@@ -1,4 +1,4 @@
-#include "../q36.c"
+#include "../src/q36.c"
 
 static bool context_scores(void) {
     const uint32_t counts[]={16384,25000,65536};

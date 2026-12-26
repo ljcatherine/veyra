@@ -1,6 +1,6 @@
 /* Exercise the actual framing, worker session lifecycle and prefill window
  * with a tiny recurrent stage, without loading a GGUF or requiring a GPU. */
-#include "../q36_distributed.c"
+#include "../src/q36_distributed.c"
 #include <assert.h>
 #include <math.h>
 #include <signal.h>

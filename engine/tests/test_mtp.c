@@ -1,8 +1,8 @@
 /* Compare MTP, DSpark and DFlash commits with serial target decoding. */
-#include "../q36_gpu.h"
+#include "../src/q36_gpu.h"
 #define Q36_DFLASH_CALIBRATE
 static bool df_measure(q36_gpu_tensor *mid,unsigned n,unsigned layer);
-#include "../q36.c"
+#include "../src/q36.c"
 
 static const struct {
     const char *name, *prompt;
