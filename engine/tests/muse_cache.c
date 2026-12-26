@@ -282,6 +282,35 @@ static bool saved(const char *from, const char *to, unsigned rows) {
     return true;
 }
 
+/* ---------------------------------------------------------------- a long text nobody read */
+static bool pretended(const char *kind) {
+    enum { N = 30000 };
+    q36_session s;
+    q36_tokens text = {0};
+    char err[160] = "";
+    for (unsigned i = 0; i < CTX; i++) q36_tokens_push(&text, i % 1000);
+    CHECK(opened(&s, kind, CTX));
+    muse_gpu *g = s.runtime;
+    CHECK(fill(g->k[0], 4096) || !g->k[0]);
+    CHECK(!q36_session_pretend(&s, &text, CTX) && !q36_session_pretend(&s, &text, 0));
+    CHECK(q36_session_pretend(&s, &text, N) && s.checkpoint_valid && s.checkpoint.len == N && g->written == N && g->cap >= N);
+    CHECK(!memcmp(s.checkpoint.v, text.v, N * 4));
+    for (unsigned i = 0; i < MUSE_LAYERS; i++) {
+        const uint64_t bytes = muse_disk_rows(g, i, N) * (uint64_t)g->kb;
+        unsigned char *x = malloc(bytes);
+        CHECK(q36_gpu_tensor_read(g->k[i], 0, x, bytes));
+        for (uint64_t at = 0; at < bytes; at++) CHECK(!x[at]);
+        free(x);
+    }
+    /* The text goes on from there, and a file of it holds as much as one of a real text. */
+    s.logits_host_valid = true;
+    FILE *f = tmpfile();
+    CHECK(f && !q36_session_save_payload(&s, f, err, sizeof err) && (uint64_t)ftello(f) == q36_session_payload_bytes(&s));
+    fclose(f), free(text.v);
+    closed(&s);
+    return true;
+}
+
 int main(void) {
     setenv("VEYRA_MUSE_CACHE", "pieces", 1); /* asked once, when the driver starts */
     if (!q36_gpu_init()) { fprintf(stderr, "no Vulkan driver\n"); return 1; }
@@ -297,6 +326,7 @@ int main(void) {
     RUN("a drafter that gives way", drafter_gives_way());
     RUN("a short text in a file", saved("pieces", "pieces", 1500));
     RUN("a long text in a file", saved("pieces", "copy", 30000) && saved("whole", "pieces", 9000));
+    RUN("a long text nobody read", pretended("copy") && pretended("pieces"));
     q36_gpu_cleanup();
     return !ok;
 }

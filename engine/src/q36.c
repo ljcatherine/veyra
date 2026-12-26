@@ -15598,6 +15598,32 @@ bool q36_session_enable_muse_disk_cache(q36_session *s) {
     return false;
 }
 
+bool q36_session_pretend(q36_session *s, const q36_tokens *text, int n) {
+#if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
+    if (!s || !text || n < 1 || n > text->len || n >= s->ctx_size || !q36_engine_is_muse(s->engine) ||
+        s->engine->backend != Q36_BACKEND_VULKAN) return false;
+    muse_gpu *g = s->runtime;
+    q36_session_invalidate(s);
+    muse_draft_return(s, n);
+    enum { PART = 1 << 20 };
+    void *zeros = xcalloc(1, PART);
+    bool ok = muse_gpu_reserve(s, n, 0);
+    for (unsigned i = 0; ok && i < 2 * MUSE_LAYERS + (g->draft ? DF_L : 0); i++) {
+        q36_gpu_tensor *t = i < MUSE_LAYERS ? g->k[i] : i < 2 * MUSE_LAYERS ? g->v[i - MUSE_LAYERS] : g->draft->kv[i - 2 * MUSE_LAYERS];
+        const uint64_t bytes = q36_gpu_tensor_held(t) < q36_gpu_tensor_bytes(t) ? q36_gpu_tensor_held(t) : q36_gpu_tensor_bytes(t);
+        for (uint64_t at = 0; ok && at < bytes; at += PART)
+            ok = q36_gpu_tensor_write(t, at, zeros, bytes - at < PART ? bytes - at : PART);
+    }
+    free(zeros);
+    for (int i = 0; ok && i < n; i++) q36_tokens_push(&s->checkpoint, text->v[i]);
+    g->written = n;
+    return s->checkpoint_valid = ok;
+#else
+    (void)s, (void)text, (void)n;
+    return false;
+#endif
+}
+
 uint64_t q36_session_payload_bytes(q36_session *s) {
     if (!s || s->vision_state) return 0;
     uint32_t rows = (uint32_t)s->checkpoint.len;
