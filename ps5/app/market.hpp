@@ -64,7 +64,8 @@ struct MarketView {
 class Market {
   public:
     // budget_gib: GPU memory free before any model, for the fit column.
-    void start(double budget_gib, std::string queue_file);
+    // muse_on_veyra: the setting, because Muse has another plan on Veyra's engine.
+    void start(double budget_gib, std::string queue_file, bool muse_on_veyra = false);
     MarketView snapshot();
 
     void search(const std::string & query);
@@ -89,6 +90,7 @@ class Market {
     std::mutex mutex_;
     MarketView view_;
     double     budget_gib_ = 0;
+    bool       muse_on_veyra_ = false;
     std::atomic<bool> browsing_{ false };
     struct PlanJob { std::string repo, file; uint64_t bytes = 0; };
     std::vector<PlanJob> plans_;           // fit checks asked for, newest last

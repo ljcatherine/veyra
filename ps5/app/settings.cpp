@@ -34,6 +34,8 @@ Settings load_settings(const char * path) {
     s.reduced_motion = j.value("reduced_motion", s.reduced_motion);
     s.thinking       = j.value("thinking", s.thinking);
     s.drafts         = j.value("drafts", s.drafts);
+    s.muse_on_veyra  = j.value("muse_on_veyra", s.muse_on_veyra);
+    s.saved_texts_gib = j.value("saved_texts_gib", s.saved_texts_gib);
     return s;
 }
 
@@ -45,6 +47,7 @@ bool save_settings(const char * path, const Settings & s) {
         { "kernel_log", s.kernel_log }, { "debug_report_seen", s.debug_report_seen },
         { "startup_animation", s.startup_animation }, { "startup_sound", s.startup_sound },
         { "reduced_motion", s.reduced_motion }, { "thinking", s.thinking }, { "drafts", s.drafts },
+        { "muse_on_veyra", s.muse_on_veyra }, { "saved_texts_gib", s.saved_texts_gib },
     };
     std::ofstream out(path);
     out << j.dump(2) << "\n";

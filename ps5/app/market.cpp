@@ -59,9 +59,10 @@ std::string get_text(const std::string & url, const std::string & range, std::st
 
 static std::string kQueue;
 
-void Market::start(double budget_gib, std::string queue_file) {
+void Market::start(double budget_gib, std::string queue_file, bool muse_on_veyra) {
     kQueue = std::move(queue_file);
     budget_gib_ = budget_gib;
+    muse_on_veyra_ = muse_on_veyra;
 }
 
 MarketView Market::snapshot() {
@@ -148,7 +149,9 @@ void Market::open_repo(int index) {
                 }
                 // Before the header is read: fits if the weights and the
                 // planner's smallest reserve do.
-                f.fits = f.bytes / 1073741824.0 + 1.0 <= budget_gib_ ? -1 : 0;
+                // Of a Muse on Veyra's engine, up to 2.5 GiB of embeddings stay on the drive.
+                const bool muse = muse_on_veyra_ && path.find("Muse-Glimmer") != std::string::npos;
+                f.fits = f.bytes / 1073741824.0 + (muse ? -1.5 : 1.0) <= budget_gib_ ? -1 : 0;
                 if (f.fits == 0) {
                     f.plan = "too big: the weights alone need more than is free";
                 }
@@ -199,7 +202,7 @@ void Market::plan_file(int repo, int file) {
             const std::string head = get_text(std::string(kHub) + "/" + job.repo + "/resolve/main/" + job.file,
                                               "bytes=0-16777215", &error, 16u << 20);
             const ModelInfo m = read_model_header(job.file, head, job.bytes);
-            const Plan      p = plan_model(m, budget_gib_);
+            const Plan      p = runs_on_veyra(m, muse_on_veyra_) ? plan_muse(m, budget_gib_, 524288, nullptr, true) : plan_model(m, budget_gib_);
             std::lock_guard<std::mutex> lock(mutex_);
             for (auto & r : view_.repos) {
                 for (auto & f : r.files) {

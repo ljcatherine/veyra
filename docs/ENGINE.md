@@ -41,6 +41,17 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
     drafter, the drafter's memory goes to the text, and it returns with the next new text that leaves room. `whole` takes
     all of the context at the start; `copy` is what Quarkstar does. Tested on a computer with a software driver, where all
     three give the same bits; **not yet on the console**, where the speed of memory bound this way has to be measured.
+
+    What the app's planner counts for it (computed from the source and two measured runs of up to 2,048 tokens):
+
+    | MiB | context over 32k | 32k and less |
+    | --- | ---: | ---: |
+    | Buffers for a batch of 128 or 512 tokens | 77 | 210 |
+    | Window layers, and their copy for going back in a text | 67 | 79 |
+    | Driver, shaders, heap and stacks (what the runs leave unexplained: 333 and 378) | 378 | 378 |
+    | Kept free, and half-full units of 2 MiB | 154 | 154 |
+    | **Together** (the plan takes 0.70 and 0.85 GiB) | **676** | **821** |
+    | The drafter's rows and buffers, beside its file (the plan takes 0.15 GiB) | 78 | 142 |
 11. **A title of its own** (PPSA99748), so that NexusAI and PS5LM stay installed and untouched.
 
 ## Findings that shaped it
@@ -89,7 +100,8 @@ In the order of what they should bring. "Computed" is not measured.
 7. **The engine on PC graphics cards**: check logits against the processor, then speed.
 8. The screen says "Writing" also while the question is still being read.
 9. **Muse on the console with 128k tokens and more**: the speed with `VEYRA_MUSE_CACHE=pieces`, the memory left at 256k and
-   512k with and without the drafter, and what K in q4_0 costs this model.
+   512k with and without the drafter, and what K in q4_0 costs this model. Until then the app runs Muse on llama.cpp;
+   `"muse_on_veyra": true` in its `settings.json` changes that.
 10. llama.cpp on the PS5 with a key, once no client needs it open.
 
 A caution about one development computer: a memory test found that its RAM flips a bit now and then. Repeat any result

@@ -26,16 +26,19 @@ struct ModelInfo {
     std::optional<uint32_t> file_type; // canonical general.file_type, never inferred from name
     uint32_t    n_layer         = 0;
     uint32_t    n_head_kv       = 0;
+    uint32_t    n_embd          = 0;
     uint32_t    key_length      = 0;   // per KV head
     uint32_t    value_length    = 0;
     uint32_t    full_attn_every = 1;   // 1: every layer is attention
     uint32_t    n_ctx_train     = 0;
     uint32_t    n_expert        = 0;   // 0: dense
     bool        pack            = false; // a folder of "veyra job pack": model.gguf without the experts, which are beside it
-    uint64_t    resident_bytes  = 0;   // of a pack: model.gguf alone, always in memory
+    uint64_t    resident_bytes  = 0;   // of a pack: model.gguf alone, always in memory. Of a Muse: the file without its embeddings
     uint64_t    state_bytes     = 0;   // recurrent state, all layers (f32)
     std::string mmproj;                // a vision projector beside the model, or empty
     uint64_t    mmproj_bytes    = 0;
+    std::string drafter;               // for a Muse, its DFlash drafter beside it, or empty
+    uint64_t    drafter_bytes   = 0;
     bool        ok              = false;
     std::string error;
 
@@ -50,6 +53,9 @@ ModelInfo read_model_header(const std::string & name, const std::string & head, 
 
 // The vision projector ("mmproj") beside a model, or empty.
 std::string find_mmproj(const std::string & model_path);
+
+// The drafter of a Muse: a .gguf in the same folder with "dflash", "draft" or "assistant" in its name that is one, or empty.
+std::string find_drafter(const std::string & model_path);
 
 ModelInfo read_model_info(const std::string & path);
 
@@ -87,6 +93,18 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap = 65536
 // The plan for a pack on Veyra's own engine. The experts take the memory that is left, so there is no size that does not
 // fit, only one that leaves too few of them in memory. table: the n-gram table of a Qwen4, from find_table, or empty.
 Plan plan_pack(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const char * kv_force, bool drafts, const std::string & table);
+
+// The plan for Muse Glimmer on Veyra's own engine, whose cache grows with the text (VEYRA_MUSE_CACHE=pieces). Only 13 of
+// its 52 layers keep the whole text, so the longest context is far longer than plan_model finds. A text that needs the
+// drafter's memory goes on without drafts, so the drafter does not shorten the context.
+Plan plan_muse(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const char * kv_force, bool drafts);
+
+// Which engine a model runs on: packs on Veyra's own, Muse too if the settings say so, all others on llama.cpp.
+bool runs_on_veyra(const ModelInfo & m, bool muse);
+
+// MiB of the drive for texts the engine has read, so that it need not read them again: what the settings allow, but never
+// more than a quarter of what is free (free_gib, 0 if unknown), and nothing if that is less than one long text needs.
+uint32_t saved_texts_mib(uint32_t wish_gib, double free_gib);
 
 // Whether this path is the model.gguf of a pack, and the name to show for a model: the file's, or a pack's folder's.
 bool is_pack(const std::string & path);

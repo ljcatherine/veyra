@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -156,6 +157,33 @@ std::string find_mmproj(const std::string & model_path) {
 
 namespace {
 
+constexpr const char * kMuse = "muse-glimmer";
+
+// The size of a tensor, from the offsets in the table behind the metadata: up to the next one's start. 0 if it is not
+// there, is the last one, or the table is cut off (the start of a remote file).
+uint64_t tensor_bytes(Reader r, uint64_t n_tensors, const std::string & name) {
+    std::vector<uint64_t> starts;
+    uint64_t own = UINT64_MAX;
+    for (uint64_t i = 0; i < n_tensors && !r.bad; i++) {
+        const std::string tensor = r.str();
+        const uint32_t dims = r.get<uint32_t>();
+        r.skip(dims <= 4 ? dims * 8 + 4 : 0);  // the dimensions and the type
+        const uint64_t start = r.get<uint64_t>();
+        r.bad = r.bad || dims > 4;
+        starts.push_back(start);
+        if (tensor == name) {
+            own = start;
+        }
+    }
+    uint64_t next = UINT64_MAX;
+    for (const uint64_t start : starts) {
+        if (start > own) {
+            next = std::min(next, start);
+        }
+    }
+    return r.bad || next == UINT64_MAX ? 0 : next - own;
+}
+
 // Reads a GGUF header from `f` (and closes it). `file_bytes` is the whole
 // file's size when `f` holds only its start; 0 to measure `f`.
 ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_bytes) {
@@ -177,7 +205,7 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
         return m;
     }
     r.get<uint32_t>();  // version
-    r.get<uint64_t>();  // tensor count
+    const uint64_t n_tensors = r.get<uint64_t>();
     const uint64_t n_kv = r.get<uint64_t>();
 
     std::map<std::string, uint64_t> ints;  // every scalar, and the largest element of numeric arrays
@@ -230,6 +258,8 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
             ints[key] = read_int(r, t);
         }
     }
+    const bool muse = !r.bad && strs["general.architecture"] == kMuse;
+    const uint64_t on_drive = muse ? tensor_bytes(r, n_tensors, "token_embd.weight") : 0;
     long measured_bytes = -1;
     if (f && std::fseek(f, 0, SEEK_END) == 0) {
         measured_bytes = std::ftell(f);
@@ -264,6 +294,7 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
     m.n_head_kv       = (uint32_t) num("attention.head_count_kv", n_head);
     const uint64_t n_embd = num("embedding_length");
     const uint64_t head_dim = n_head ? n_embd / n_head : 0;
+    m.n_embd          = (uint32_t) n_embd;
     m.key_length      = (uint32_t) num("attention.key_length", head_dim);
     m.value_length    = (uint32_t) num("attention.value_length", head_dim);
     m.full_attn_every = (uint32_t) std::max<uint64_t>(1, num("full_attention_interval", 1));
@@ -277,6 +308,9 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
         const uint64_t groups = num("ssm.group_count", 1), conv = num("ssm.conv_kernel", 4);
         const uint64_t n_rec  = m.n_layer - m.n_kv_layers();
         m.state_bytes = n_rec * (inner * state + (conv - 1) * (inner + 2 * groups * state)) * 4;
+    }
+    if (muse) {
+        m.resident_bytes = m.file_bytes - std::min(on_drive, m.file_bytes);
     }
     m.ok = m.n_layer > 0;
     if (!m.ok) {
@@ -307,6 +341,11 @@ ModelInfo read_model_info(const std::string & path) {
     if (!m.mmproj.empty()) {
         struct stat st = {};
         m.mmproj_bytes = stat(m.mmproj.c_str(), &st) == 0 ? (uint64_t) st.st_size : 0;
+    }
+    if (m.arch == kMuse) {
+        m.drafter = find_drafter(path);
+        struct stat st = {};
+        m.drafter_bytes = !m.drafter.empty() && stat(m.drafter.c_str(), &st) == 0 ? (uint64_t) st.st_size : 0;
     }
     return m;
 }
@@ -516,6 +555,79 @@ Plan plan_pack(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const c
         p.args = { "-m", m.path, "--host", "0.0.0.0", "--port", "8081", "--ctx", std::to_string(p.ctx), "-ctk", k, "-ctv", v };
         if (drafts) p.args.insert(p.args.end(), { "--mtp", "--mtp-draft", "4" });
     }
+    return p;
+}
+
+std::string find_drafter(const std::string & model_path) {
+    const std::string dir = model_path.substr(0, model_path.find_last_of('/'));
+    for (const auto & n : names_in(dir)) {
+        const std::string low = lower(n), path = dir + "/" + n;
+        if (!is_model_file(n) || path == model_path || low.find("mmproj") != std::string::npos ||
+            (low.find("dflash") == std::string::npos && low.find("draft") == std::string::npos && low.find("assistant") == std::string::npos)) continue;
+        Reader r;
+        r.f = std::fopen(path.c_str(), "rb");
+        const ModelInfo m = parse_model_info(r, path, 0);
+        // Qwen4 has drafters of the same kind: this one has to be as wide as Muse.
+        if (m.arch == "dflash" && m.n_embd == 6656) return path;
+    }
+    return {};
+}
+
+bool runs_on_veyra(const ModelInfo & m, bool muse) { return m.pack || (muse && m.arch == kMuse); }
+
+uint32_t saved_texts_mib(uint32_t wish_gib, double free_gib) {
+    const double gib = free_gib > 0 ? std::min<double>(wish_gib, free_gib / 4) : wish_gib;
+    return gib < 3 ? 0 : (uint32_t) (gib * 1024);
+}
+
+Plan plan_muse(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const char * kv_force, bool drafts) {
+    // docs/ENGINE.md has the sums. The engine reads prompts of up to 32k in pieces of 512 tokens and longer ones in pieces
+    // of 128, so a short context has larger buffers.
+    constexpr uint32_t kPiece = 32768;
+    const auto reserve = [](uint32_t ctx) { return ctx > kPiece ? 0.70 : 0.85; };
+    const auto row = [&](const std::string & type) { return 13.0 * 256 * (type == "f16" ? 2.0 : type == "q8_0" ? 34.0 / 32 : 18.0 / 32); };
+    Plan p;
+    const std::string k = kv_force ? kv_force : "q8_0", v = kv_force ? kv_force : "q4_0";
+    const uint32_t cap = std::min({ ctx_cap, 524288u, m.n_ctx_train ? m.n_ctx_train : kPiece });
+    p.kv_type = k == v ? k : k + " and " + v;
+    p.weights_gib = m.resident_bytes / kGiB;
+    // The projector's weights stay on the drive; 0.25 GiB for an image's buffers is a guess, as in plan_model.
+    const double base = budget_gib - p.weights_gib - (m.mmproj.empty() ? 0.0 : 0.25);
+    const auto longest = [&](double bytes_per_token) -> uint32_t {
+        for (uint32_t ctx = cap / kPiece * kPiece; ctx; ctx -= kPiece)
+            if (ctx * bytes_per_token / kGiB + reserve(ctx) <= base) return ctx;
+        for (uint32_t ctx : { 16384u, 8192u, 4096u })
+            if (ctx <= cap && ctx * bytes_per_token / kGiB + reserve(ctx) <= base) return ctx;
+        return 0;
+    };
+    const double token = row(k) + row(v);
+    p.ctx = longest(token);
+    p.reserve_gib = reserve(p.ctx) + (m.mmproj.empty() ? 0.0 : 0.25);
+    char why[240];
+    if (!p.ctx) {
+        p.total_gib = p.weights_gib + p.reserve_gib;
+        std::snprintf(why, sizeof(why), "needs %.1f GiB with a 4k context; %.1f GiB is free", p.total_gib + 4096 * token / kGiB, budget_gib);
+        p.why = why;
+        return p;
+    }
+    p.fits = true;
+    const double drafter = m.drafter_bytes / kGiB + 0.15, room = base - reserve(p.ctx);
+    const double start = std::min(p.ctx, kPiece) * token / kGiB;  // what the cache takes before the first word
+    const bool wanted = drafts && !m.drafter.empty();
+    drafts = wanted && start + drafter <= room;
+    p.kv_gib = start;
+    p.total_gib = p.weights_gib + p.reserve_gib + start + (drafts ? drafter : 0.0);
+    int n = std::snprintf(why, sizeof(why), "Up to %uk context, %s cache.", p.ctx / 1024, p.kv_type.c_str());
+    if (const double until = (room - drafter) * kGiB / token; drafts && until < p.ctx)
+        n += std::snprintf(why + n, sizeof(why) - n, " Drafts up to about %.0fk.", std::floor(until / 10240) * 10);
+    if (wanted && !drafts) n += std::snprintf(why + n, sizeof(why) - n, " No room for drafts.");
+    // The loss from 4-bit keys is not measured for this model, so they are the user's choice.
+    if (const uint32_t more = kv_force ? 0 : longest(2 * row("q4_0")); more > p.ctx)
+        std::snprintf(why + n, sizeof(why) - n, " With the q4_0 cache up to %uk.", more / 1024);
+    p.why = why;
+    p.args = { "-m", m.path, "--host", "0.0.0.0", "--port", "8081", "--ctx", std::to_string(p.ctx), "-ctk", k, "-ctv", v };
+    if (drafts) p.args.insert(p.args.end(), { "--mtp", m.drafter, "--mtp-draft", "4" });
+    if (!m.mmproj.empty()) p.args.insert(p.args.end(), { "--vision", m.mmproj });
     return p;
 }
 

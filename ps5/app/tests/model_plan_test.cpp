@@ -81,8 +81,104 @@ static void test_packs() {
     fs::remove_all(dir);
 }
 
+// Muse as its files are, but for the sizes: its metadata, and a table of tensors with the embeddings in the middle.
+static void write_muse(const fs::path & path, const std::string & arch, uint32_t width, size_t cut = 0) {
+    const std::pair<const char *, uint32_t> values[] = {
+        { "block_count", 52 }, { "attention.head_count", 32 }, { "attention.head_count_kv", 2 }, { "embedding_length", width },
+        { "attention.key_length", 128 }, { "attention.value_length", 128 }, { "context_length", 1048576 },
+    };
+    const std::pair<const char *, uint64_t> tensors[] = { { "output.weight", 0 }, { "blk.0.attn_gate.weight", 3000 }, { "token_embd.weight", 1000 } };
+    std::string out = "GGUF";
+    put(out, (uint32_t) 3), put(out, (uint64_t) std::size(tensors)), put(out, (uint64_t) (2 + std::size(values)));
+    put(out, std::string("general.architecture")), put(out, (uint32_t) 8), put(out, arch);
+    for (const auto & [key, value] : values) put(out, arch + "." + key), put(out, (uint32_t) 4), put(out, value);
+    put(out, arch + ".attention.sliding_window_pattern"), put(out, (uint32_t) 9), put(out, (uint32_t) 7), put(out, (uint64_t) 52);
+    for (int i = 0; i < 52; i++) out += (char) (i % 4 != 3);
+    for (const auto & [name, start] : tensors) {
+        put(out, std::string(name)), put(out, (uint32_t) 2), put(out, (uint64_t) 6656), put(out, (uint64_t) 4), put(out, (uint32_t) 30), put(out, start);
+    }
+    out.resize(cut ? out.size() - cut : 10000);
+    std::ofstream(path, std::ios::binary) << out;
+}
+
+static void test_muse() {
+    char folder[] = "/tmp/veyra-plan-XXXXXX";
+    assert(mkdtemp(folder));
+    const fs::path dir = folder;
+    const std::string path = (dir / "Muse-Glimmer-1.5-30B-IQ3.gguf").string();
+    write_muse(path, "muse-glimmer", 6656);
+    veyra::ModelInfo m = veyra::read_model_info(path);
+    assert(m.ok && m.n_layer == 52 && m.file_bytes == 10000 && m.resident_bytes == 8000 && m.drafter.empty());
+    // The start of a file on a model host: cut off inside the table, the embeddings count as if they were in memory.
+    write_muse(dir / "cut.gguf", "muse-glimmer", 6656, 70);
+    m = veyra::read_model_info((dir / "cut.gguf").string());
+    assert(m.ok && m.resident_bytes == m.file_bytes);
+    fs::remove(dir / "cut.gguf");
+    // Its drafter, and not Qwen4's or a file that only has the name.
+    write_muse(dir / "Another-DFlash2.gguf", "dflash", 2048);
+    write_gguf(dir / "a-draft.gguf", "llama", 0);
+    assert(veyra::find_drafter(path).empty());
+    write_muse(dir / "Muse-Glimmer-1.5-30B-assistant-Q2_0.gguf", "dflash", 6656);
+    m = veyra::read_model_info(path);
+    assert(m.drafter == (dir / "Muse-Glimmer-1.5-30B-assistant-Q2_0.gguf").string() && m.drafter_bytes == 10000);
+    fs::remove_all(dir);
+
+    assert(veyra::runs_on_veyra(m, true) && !veyra::runs_on_veyra(m, false));
+    m.arch = "llama";
+    assert(!veyra::runs_on_veyra(m, true));
+    m.arch = "muse-glimmer";
+
+    // The sizes of the GSQ-RCO files (IQ3_XXS, IQ2_S), of UD-IQ3_XXS and of the drafter, in MiB, and what the app has free.
+    const auto sized = [&](double held, double left) { m.resident_bytes = (uint64_t) (held * 1048576), m.file_bytes = (uint64_t) ((held + left) * 1048576); };
+    m.drafter_bytes = 569ull << 20;
+    const double budget = 12.07;
+    const auto has = [](const veyra::Plan & p, const char * name, const std::string & value) {
+        const auto at = std::find(p.args.begin(), p.args.end(), name);
+        return at != p.args.end() && at + 1 != p.args.end() && *(at + 1) == value;
+    };
+    // Rows of 256 values in 13 layers: 272 bytes in q8_0, 144 in q4_0.
+    const auto cache = [](uint32_t ctx, int k, int v) { return 13.0 * (k + v) * ctx / (1 << 30); };
+    sized(9478, 2565);
+    veyra::Plan p = veyra::plan_muse(m, budget, 524288, nullptr, true);
+    std::printf("muse, IQ3_XXS: %s\n", p.why.c_str());
+    assert(p.fits && p.ctx >= 262144 && p.ctx < 524288 && p.ctx % 32768 == 0);
+    assert(p.weights_gib + p.reserve_gib + cache(p.ctx, 272, 144) <= budget && p.weights_gib + p.reserve_gib + cache(p.ctx + 32768, 272, 144) > budget);
+    assert(has(p, "-ctk", "q8_0") && has(p, "-ctv", "q4_0") && has(p, "--ctx", std::to_string(p.ctx)) && has(p, "--mtp", m.drafter) && has(p, "--mtp-draft", "4"));
+    assert(p.why.find("Drafts up to about") != std::string::npos && p.why.find("q4_0 cache up to 512k") != std::string::npos);
+    // Loading takes the first 32k of the cache and the drafter; that is what the progress bar counts to.
+    assert(p.total_gib <= budget && p.kv_gib < 0.2 && p.total_gib > p.weights_gib + 0.55 + p.kv_gib);
+    // 4-bit keys only if the settings say so, and then 512k.
+    p = veyra::plan_muse(m, budget, 524288, "q4_0", true);
+    std::printf("muse, IQ3_XXS, q4_0: %s\n", p.why.c_str());
+    assert(p.fits && p.ctx == 524288 && has(p, "-ctk", "q4_0") && has(p, "-ctv", "q4_0"));
+    p = veyra::plan_muse(m, budget, 131072, nullptr, true);  // the settings' longest context
+    assert(p.ctx == 131072 && p.why.find("Drafts up to") == std::string::npos && p.why.find("With the") == std::string::npos);
+    p = veyra::plan_muse(m, budget, 524288, nullptr, false);
+    assert(p.fits && !std::count(p.args.begin(), p.args.end(), "--mtp"));
+    sized(8694, 2565);
+    p = veyra::plan_muse(m, budget, 524288, nullptr, true);
+    std::printf("muse, IQ2_S: %s\n", p.why.c_str());
+    assert(p.fits && p.ctx == 524288 && has(p, "-ctk", "q8_0"));
+    m.mmproj = "/m/mmproj.gguf", m.mmproj_bytes = 1ull << 30;  // read from the drive when a picture comes
+    assert(has(veyra::plan_muse(m, budget, 262144, nullptr, true), "--vision", m.mmproj) && veyra::plan_muse(m, budget, 262144, nullptr, true).ctx == 262144);
+    m.mmproj.clear();
+    // Too little memory for the drafter, then for anything.
+    sized(11200, 700);
+    p = veyra::plan_muse(m, budget, 524288, nullptr, true);
+    std::printf("muse, 11200 MiB: %s\n", p.why.c_str());
+    assert(p.fits && p.ctx == 65536 && !std::count(p.args.begin(), p.args.end(), "--mtp") && p.why.find("No room for drafts") != std::string::npos);
+    sized(11795, 721);
+    p = veyra::plan_muse(m, budget, 524288, nullptr, true);
+    std::printf("muse, UD-IQ3_XXS: %s\n", p.why.c_str());
+    assert(!p.fits && p.args.empty());
+
+    assert(veyra::saved_texts_mib(16, 0) == 16384 && veyra::saved_texts_mib(16, 100) == 16384 && veyra::saved_texts_mib(16, 40) == 10240);
+    assert(veyra::saved_texts_mib(16, 8) == 0 && veyra::saved_texts_mib(0, 500) == 0);
+}
+
 int main(int argc, char ** argv) {
     test_packs();
+    test_muse();
     const std::string dir = argc > 1 ? argv[1] : "";
     const double budget = 11.38;
     bool saw_q2k = false, saw_iq2xxs = false, saw_bonsai = false;
