@@ -1,6 +1,6 @@
 // What the dashboard shows, and the thread that measures it.
 //
-// llama-server reports its own work through /metrics and /slots, read here
+// Veyra's own engine is asked directly (vy_status.h). llama-server reports its own work through /metrics and /slots, read here
 // over loopback: tokens per second from the predicted-token counters, and
 // how busy the GPU is from the seconds the server spent computing prompts
 // and tokens (every layer runs on the GPU, so that time is GPU time). CPU
@@ -17,12 +17,14 @@
 #include <utility>
 #include <vector>
 
-namespace ps5lm {
+struct vy_status;
+
+namespace veyra {
 
 // A place models can live: internal storage, the M.2 slot, or a USB drive.
 struct Drive {
     std::string name;    // "Internal storage", "M.2 drive", "USB drive"
-    std::string models;  // where PS5LM keeps models on it
+    std::string models;  // where Veyra keeps models on it
     double      free = 0, total = 0;  // GiB; total 0 when unknown (no ps5-exporter)
 };
 
@@ -37,6 +39,7 @@ struct ModelRow {
     double      size_gib = 0;
     uint64_t    file_bytes = 0; // measured whole-file size; 0 means unavailable
     std::optional<uint32_t> file_type; // GGUF general.file_type, not per-tensor precision
+    bool        veyra    = false;  // a Veyra pack: runs on Veyra's own engine, any other GGUF on llama.cpp
     bool        fits     = false;
     bool        current  = false;
     std::string drive;  // the Drive's name it is on; every drive loads alike
@@ -61,6 +64,7 @@ struct Live {
     // Speed.
     float gen_tps    = 0;    // over the last generation interval
     float prompt_tps = 0;    // last prompt
+    float answer_tps = 0;    // the last answer as a whole; 0 when the server does not say
     std::vector<float> gen_history;   // tok/s per second, oldest first (0 while idle)
     std::vector<float> gpu_history;   // GPU busy 0..1 per second
     std::vector<float> cpu_history;   // CPU use 0..1 per second
@@ -94,6 +98,7 @@ struct Live {
 
     // Loading: how much of the model and its cache is on the GPU, 0..1, or -1.
     float load_progress = -1;
+    double load_gib = 0;     // what will be in memory once it is loaded, as planned
 
     // Session.
     double   uptime_s  = 0;
@@ -101,6 +106,13 @@ struct Live {
     uint64_t prompt_tokens = 0;
     uint64_t requests  = 0;
     uint32_t ctx_used  = 0;  // in the running slot
+
+    // Veyra's own engine. Counters since the model was loaded; experts 0 with the other engine.
+    std::string engine;            // "Veyra" or "llama.cpp", empty without a model
+    uint64_t drafts_sent = 0, drafts_kept = 0;
+    uint32_t experts = 0, experts_held = 0;   // of the whole model, and in memory
+    uint64_t experts_asked = 0, experts_missed = 0;
+    float    drive_mbps = 0;       // experts read from the drive, over the last second
 
     std::vector<ModelRow> models;
 };
@@ -115,6 +127,8 @@ class StatsCollector {
     void set_models(const std::vector<ModelRow> & rows);
     void set_state(ServerState s);
     void set_scratch(double gib);
+    // Veyra's own engine runs in this process and is asked here instead of over HTTP.
+    void set_engine(void (*ask)(vy_status *)) { ask_ = ask; }
 
   private:
     void run();
@@ -122,6 +136,7 @@ class StatsCollector {
     Live       live_;
     double     load_base_ = -1;   // pool in use when the load began
     int        port_ = 8081;
+    void (*ask_)(vy_status *) = nullptr;
 };
 
 // The console's address on the LAN, as the PC sees it ("192.168.1.19"), or
@@ -155,4 +170,4 @@ double metric(const std::string & text, const char * name);
 // One sample from Prometheus text by its full name and labels, or `missing`.
 double sample(const std::string & text, const std::string & key, double missing);
 
-}  // namespace ps5lm
+}  // namespace veyra

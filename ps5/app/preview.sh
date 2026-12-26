@@ -1,30 +1,33 @@
 #!/usr/bin/env bash
-# Renders the app's dashboard on the PC, off-screen through Mesa (surfaceless
+# Renders the app's screens on a computer, off-screen through Mesa (surfaceless
 # EGL), to PNG files: the same drawing code as the console, with sample data.
 #
-#   scripts/preview-app-ui.sh            build/app-preview/*.png
+#   ps5/app/preview.sh            build/app-preview/*.png
 #
-# Needs clang++ and the EGL and GL development files (glvnd or Mesa).
+# Needs clang++, the EGL and GL development files, and the interface kit that
+# ps5/toolchain/build.sh fetches (VEYRA_UI_KIT names another copy).
+# SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 
-root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-kit="$root/third_party/ps5-homebrew-ui"
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+work="${VEYRA_WORK:-$root/build/ps5/work}"
+kit="${VEYRA_UI_KIT:-$work/app/third_party/ps5-homebrew-ui}"
 out="$root/build/app-preview"
 obj="$out/obj"
 mkdir -p "$obj"
 cxx=${HOST_CXX:-clang++}
 cc=${HOST_CC:-clang}
 
-# The kit's own code that PS5LM uses (no shell, designs or demo), the kit's
-# host platform functions, and the app's dashboard.
+# The kit's own code that the app uses (no shell, designs or demo), the kit's
+# host platform functions, and the app's screens.
 mapfile -t sources < <(find "$kit/src/gfx" "$kit/src/ui" "$kit/src/core" "$kit/src/audio" "$kit/src/third_party" \
     -type f \( -name '*.cpp' -o -name '*.c' \) | sort)
-sources+=("$kit/host/platform_host.cpp" "$root/ps5/app/dashboard.cpp" "$root/ps5/app/stats.cpp"
+sources+=("$kit/host/platform_host.cpp" "$root/ps5/app/screen/"*.cpp "$root/ps5/app/stats.cpp"
     "$root/ps5/app/preview_main.cpp")
 
 compile() {
     local src=$1 o
-    o="$obj/$(echo "${src#"$root/"}" | tr '/' '_').o"
+    o="$obj/$(echo "${src##"$root/"}" | tr '/' '_').o"
     # Any app header newer than the object rebuilds it: a struct changed in
     # one header and not rebuilt everywhere crashes the preview.
     if [ ! -f "$o" ] || [ "$src" -nt "$o" ] || [ -n "$(find "$root/ps5/app" -name '*.hpp' -newer "$o" -print -quit)" ]; then
@@ -40,5 +43,5 @@ compile() {
 export -f compile
 export root kit obj cxx cc
 mapfile -t objects < <(printf '%s\n' "${sources[@]}" | xargs -P "$(nproc)" -I{} bash -c 'compile "$@"' _ {})
-$cxx "${objects[@]}" -lEGL -lGL -lm -pthread -o "$out/ps5lm_preview"
-"$out/ps5lm_preview" "$kit/assets" "$out"
+$cxx "${objects[@]}" ${LDFLAGS:-} -lEGL -lGL -lm -pthread -o "$out/veyra_preview"
+"$out/veyra_preview" "$kit/assets" "$out"

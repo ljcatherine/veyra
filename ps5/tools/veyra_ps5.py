@@ -1,0 +1,158 @@
+"""Works Veyra on a PS5 from a computer, without a controller: python veyra_ps5.py HOST COMMAND [ARGUMENT]
+
+  deploy FOLDER     upload build/app-ps5/title/<title ID> to /data/homebrew and compare every byte
+  launch FILE       start it, with build/app-ps5/launch.elf
+  quit              ask it to end, and wait until it has
+  cycle FOLDER      quit, deploy, and launch with the launch.elf of the same build
+  press BUTTON      up down left right cross circle triangle square l1 r1 l2 r2; several are pressed one after the other
+  screenshot FILE   what the television shows, as a BMP
+  say TEXT          send a message in the app's chat
+  load PATH         restart with this model; "unload" restarts without one
+  log [NAME]        app.log, or engine.log
+  report | pace | search WORDS
+
+HOST may be the environment variable PS5_HOST instead. The app is asked to end and never killed: killing a title that is
+drawing has been followed by consoles that stopped answering. Needs an FTP server (port 2121) and elfldr (port 9021).
+SPDX-License-Identifier: GPL-3.0-or-later
+"""
+import ftplib
+import hashlib
+import io
+import os
+import pathlib
+import socket
+import sys
+import time
+
+HOME = "/data/veyra"
+BUTTONS = "up down left right cross circle triangle square l1 r1 l2 r2".split()
+
+
+class Console:
+    def __init__(self, host):
+        self.host = host
+        self.ftp = ftplib.FTP()
+        self.ftp.connect(host, int(os.environ.get("PS5_FTP_PORT", 2121)), 10)
+        self.ftp.login()
+        self.ftp.voidcmd("TYPE I")
+
+    def read(self, path):
+        out = io.BytesIO()
+        self.ftp.retrbinary("RETR " + path, out.write, 1 << 20)
+        return out.getvalue()
+
+    def write(self, path, data):
+        self.ftp.storbinary("STOR " + path, io.BytesIO(data), 1 << 20)
+
+    def names(self, folder):
+        lines = []
+        try:
+            self.ftp.dir(folder, lines.append)
+        except ftplib.error_perm:
+            return set()
+        return {line.split()[-1] for line in lines}
+
+    def ask(self, name, text="-", wait=20.0):
+        """Leaves a request in the app's folder and waits until the app has taken it."""
+        self.write(f"{HOME}/{name}", text.encode() + b"\n")
+        end = time.time() + wait
+        while time.time() < end:
+            time.sleep(0.25)
+            if name not in self.names(HOME):
+                return True
+        self.ftp.delete(f"{HOME}/{name}")
+        return False
+
+
+def deploy(console, folder):
+    title = pathlib.Path(folder).resolve()
+    if not (title / "sce_sys" / "param.json").is_file() or not title.name.startswith("PPSA"):
+        sys.exit(f"{folder} is no title folder: build it with ps5/app/build.sh")
+    base = f"/data/homebrew/{title.name}"
+    for made in ["/data/homebrew", base] + [f"{base}/{p.relative_to(title).as_posix()}" for p in sorted(title.rglob("*")) if p.is_dir()]:
+        try:
+            console.ftp.mkd(made)
+        except ftplib.error_perm:
+            pass
+    # param.json last: the console's scanner waits for it.
+    files = sorted((p for p in title.rglob("*") if p.is_file()), key=lambda p: (p.name == "param.json", p))
+    # Some FTP servers turn signed files back into ELF files on the way out, which would spoil the comparison.
+    if "SELF" in console.ftp.sendcmd("FEAT") and "enabled" in console.ftp.sendcmd("SELF"):
+        console.ftp.sendcmd("SELF")
+    for path in files:
+        name, data = f"{base}/{path.relative_to(title).as_posix()}", path.read_bytes()
+        console.write(name, data)
+        if path.suffix in (".bin", ".prx", ".elf"):
+            console.ftp.sendcmd(f"SITE CHMOD 0755 {name}")
+        if hashlib.sha256(console.read(name)).digest() != hashlib.sha256(data).digest():
+            sys.exit(f"{name} is not what was sent")
+    print(f"{title.name}: {len(files)} files, {sum(p.stat().st_size for p in files) / 1e6:.0f} MB, every byte compared")
+
+
+def launch(console, payload):
+    with socket.create_connection((console.host, int(os.environ.get("PS5_PORT", 9021))), 5) as s:
+        s.sendall(pathlib.Path(payload).read_bytes())
+        s.shutdown(socket.SHUT_WR)
+        s.settimeout(15)
+        answer = b""
+        try:
+            while part := s.recv(4096):
+                answer += part
+        except TimeoutError:
+            pass
+    print(answer.decode("utf-8", "replace").strip())
+
+
+def end(console):
+    if console.ask("quit", wait=30):
+        time.sleep(6)  # the system takes a moment to end it
+        print("ended")
+    else:
+        print("the app did not answer: it is not running")
+
+
+def main():
+    args = sys.argv[1:]
+    known = "deploy launch quit cycle press screenshot say load unload log report pace search".split()
+    if args and args[0] in known and os.environ.get("PS5_HOST"):
+        args.insert(0, os.environ["PS5_HOST"])
+    if len(args) < 2 or args[1] not in known:
+        sys.exit(__doc__)
+    console, command, rest = Console(args[0]), args[1], args[2:]
+    if command in ("deploy", "launch", "cycle", "press", "screenshot", "say", "load", "search") and not rest:
+        sys.exit(__doc__)
+    taken = True
+    if command == "deploy":
+        deploy(console, rest[0])
+    elif command == "launch":
+        launch(console, rest[0])
+    elif command == "quit":
+        end(console)
+    elif command == "cycle":
+        end(console)
+        deploy(console, rest[0])
+        time.sleep(3)
+        launch(console, pathlib.Path(rest[0]).resolve().parent.parent / "launch.elf")
+    elif command == "press":
+        for button in rest:
+            if button not in BUTTONS:
+                sys.exit(f"no button {button}: one of {' '.join(BUTTONS)}")
+            taken = taken and console.ask("press", button)
+            time.sleep(0.35)
+    elif command == "screenshot":
+        taken = console.ask("screenshot")
+        time.sleep(1.5)
+        if taken:
+            pathlib.Path(rest[0]).write_bytes(console.read(f"{HOME}/screen.bmp"))
+    elif command == "log":
+        print(console.read(f"{HOME}/{rest[0] if rest else 'app.log'}").decode("utf-8", "replace"))
+    elif command in ("say", "load", "search"):
+        taken = console.ask(command, " ".join(rest))
+    else:
+        taken = console.ask({"report": "debug-report"}.get(command, command))
+    if not taken:
+        sys.exit("the app did not answer: is it running?")
+
+
+if __name__ == "__main__":
+    main()

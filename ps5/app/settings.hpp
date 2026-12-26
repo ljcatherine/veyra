@@ -1,5 +1,5 @@
 // What the user can change on the Settings page, kept in
-// /data/PS5LM/settings.json. Unknown or missing keys keep their defaults, so
+// settings.json in the app's folder. Unknown or missing keys keep their defaults, so
 // an old file still loads after a new setting is added.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <string>
 
-namespace ps5lm {
+namespace veyra {
 
 struct Settings {
     bool        auto_load = false;  // load default_model at launch
@@ -18,9 +18,17 @@ struct Settings {
     bool        sounds    = true;
     bool        tools     = true;   // file tools in the browser chat, inside the scratch folder
     uint32_t    scratch_limit_gib = 2;  // warn when the scratch folder grows past this
-    std::string download_dir = "/data/PS5LM/models";  // where the market saves models
+    std::string download_dir = "/data/veyra/models";  // where the market saves models
     bool        kernel_log = false; // debug reports add the kernel log from klogsrv, when it runs
     bool        debug_report_seen = false;  // the first debug report's popup was confirmed
+
+    // The screen.
+    bool        startup_animation = true;
+    bool        startup_sound = true;
+    bool        reduced_motion = false;
+    // The chat on the TV, and Veyra's own engine.
+    bool        thinking = true;    // the model may think before it answers
+    bool        drafts = true;      // guess tokens ahead; the text stays the same, only faster
 
     bool operator==(const Settings &) const = default;
 };
@@ -28,4 +36,4 @@ struct Settings {
 Settings load_settings(const char * path);
 bool     save_settings(const char * path, const Settings & s);
 
-}  // namespace ps5lm
+}  // namespace veyra

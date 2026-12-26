@@ -1,17 +1,17 @@
-// PS5LM native app: llama-server on the PS5's GPU through RADV (ggml-vulkan),
-// with a dashboard on the TV drawn by ps5-homebrew-ui through ps5-opengl.
+// Veyra on the PS5: the engine on the console's GPU, a server for the network, and the screen on the TV.
 //
-// A title gets the console's direct memory (12 GiB) where a payload gets none,
-// and RADV turns it into Vulkan device memory, so the whole model sits on the
-// GPU. llama-server runs on its own thread on port 8081 (chat page and OpenAI
-// API); the main thread draws the dashboard, reads the controller and plays
-// the interface sounds. Models come from /data/PS5LM/models and USB drives; the
-// planner (model_plan.cpp) picks each one's context and cache for the memory
-// free. /data/PS5LM/app-args.txt, one argument per line, overrides all of it.
-// The app logs to /data/PS5LM/app.log and llama.log.
+// A title gets the console's direct memory (12 GiB) where a payload gets none, and RADV turns it into Vulkan device
+// memory. Veyra packs run on Veyra's own engine (engine/), any other GGUF on llama.cpp; both answer on port 8081, on a
+// thread of this process. The main thread draws the screen, reads the controller and plays the sounds; everything slow
+// at the start happens on a thread beside the first pictures.
+//
+// Everything lives in /data/veyra: models/, conversations/, settings.json, api-key, app.log (the app and its engine's
+// output), engine.log (messages of the engine). app-args.txt, one argument per line, overrides the planner.
+// NexusAI's and PS5LM Plus's models in /data/PS5LM/models are listed too, and never changed.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <immintrin.h>
 #include <pthread.h>
 #include <fcntl.h>
 #include <dirent.h>
@@ -42,13 +42,14 @@
 
 #include <GL/glcorearb.h>
 
-#include "dashboard.hpp"
+#include "chat.hpp"
+#include "control.hpp"
 #include "fetch.hpp"
 #include "market.hpp"
 #include "display.hpp"
 #include "ggml-backend.h"
 #include "model_plan.hpp"
-#include "nexus_control.hpp"
+#include "screen/app_ui.hpp"
 #include "settings.hpp"
 #include "stats.hpp"
 #include "version.hpp"
@@ -65,8 +66,12 @@
 #include "platform/ps5/system.hpp"
 #include "ui/fonts.hpp"
 
+#include "../../engine/src/vy_status.h"
+
 int  llama_server(int argc, char ** argv);
 void llama_server_terminate();
+extern "C" int vy_engine_job(int argc, char ** argv);  // Veyra's own engine, linked in as one object with only this and vy_status.h global
+extern "C" [[noreturn]] void vy_exit(int code);        // where the engine's fatal errors end, on any of its threads
 
 // ---- Vulkan without a loader ----------------------------------------------------
 // RADV is linked in whole, and ggml-vulkan's dispatcher starts from
@@ -101,20 +106,20 @@ int sceSystemServiceLoadExec(const char * path, const char * const * args);
 
 namespace {
 
-using namespace ps5lm;
+using namespace veyra;
 
 // The file tools only: a title cannot start processes (no shell command).
 constexpr const char * kTools       = "read_file,write_file,edit_file,file_glob_search,grep_search,get_info";
 constexpr const char * kAssets      = "/app0/assets";
 constexpr int          kPort        = 8081;
 
-// The app's folder: /data/PS5LM once the HEN opens /data to the title, else
+// The app's folder: /data/veyra once the HEN opens /data to the title, else
 // its own /download0 (a 256 MiB image: room for the state, not for models).
-std::string kDir, kLog, kArgs, kChoice, kQuit, kSettings, kScratch, kLlamaLog, kModels;
+std::string kDir, kLog, kArgs, kChoice, kQuit, kSettings, kScratch, kEngineLog, kModels;
 std::vector<std::string> kModelDirs;
-const std::string kStorageModels = "/download0/PS5LM/models";
+const std::string kStorageModels = "/download0/veyra/models";
 // "app" once the user chose to go on without the HEN (the startup prompt).
-constexpr const char * kStorageChoice = "/download0/PS5LM/storage.txt";
+constexpr const char * kStorageChoice = "/download0/veyra/storage.txt";
 std::vector<std::string> read_lines(const char * path);
 
 void set_dir(const std::string & dir) {
@@ -125,12 +130,18 @@ void set_dir(const std::string & dir) {
     kQuit     = dir + "/quit";
     kSettings = dir + "/settings.json";
     kScratch  = dir + "/scratch";
-    kLlamaLog = dir + "/llama.log";
+    kEngineLog = dir + "/engine.log";
     kModels   = dir + "/models";
     // /app0/models is the title's own folder (/data/homebrew/<title>/models
     // over FTP): a sandboxed title reads it without any HEN.
-    kModelDirs = { kModels, "/app0/models", "/mnt/ext0/PS5LM/models", "/mnt/usb0/PS5LM/models",
-                   "/mnt/usb1/PS5LM/models", "/mnt/usb0", "/mnt/usb1" };
+    // The PS5LM folders are where NexusAI and PS5LM Plus keep theirs.
+    kModelDirs = { kModels, "/app0/models" };
+    for (const char * drive : { "/mnt/ext0", "/mnt/usb0", "/mnt/usb1" }) {
+        for (const char * folder : { "/veyra/models", "/PS5LM/models" }) {
+            kModelDirs.push_back(std::string(drive) + folder);
+        }
+    }
+    kModelDirs.insert(kModelDirs.end(), { "/data/PS5LM/models", "/mnt/usb0", "/mnt/usb1" });
     if (kModels != kStorageModels) {
         kModelDirs.push_back(kStorageModels);  // downloaded there before the HEN opened /data
     }
@@ -172,21 +183,21 @@ std::vector<std::string> tail_lines(const char * path) {
     return lines;
 }
 
-// Probe: download a URL over HTTPS to /data/PS5LM/fetch.out, logging the
-// status, size and speed (scripts/ps5lm-app.sh fetch <url>).
+// Probe: download a URL over HTTPS to fetch.out, logging the
+// status, size and speed (ps5/tools/veyra_ps5.py fetch <url>).
 void probe_fetch(std::string url) {
     FILE * out = std::fopen((kDir + "/fetch.out").c_str(), "wb");
     const FetchResult r = https_get(url, "", [&](const char * p, size_t n) { return out && std::fwrite(p, 1, n, out) == n; });
     if (out) {
         std::fclose(out);
     }
-    std::printf("ps5lm-app: fetch %s: status %d, length %lld, %llu bytes in %.1f s (%.2f MB/s)%s%s\n", url.c_str(),
+    std::printf("veyra: fetch %s: status %d, length %lld, %llu bytes in %.1f s (%.2f MB/s)%s%s\n", url.c_str(),
                 r.status, (long long) r.length, (unsigned long long) r.bytes, r.seconds,
                 r.seconds > 0 ? r.bytes / 1e6 / r.seconds : 0.0, r.error.empty() ? "" : ", ", r.error.c_str());
 }
 
 // Probe: how fast the app can write, by method and place, fsync included
-// (scripts/ps5lm-app.sh bench-write). 128 MiB each.
+// (ps5/tools/veyra_ps5.py bench-write). 128 MiB each.
 void probe_write() {
     const size_t total = 128u << 20;
     std::vector<char> buf(8u << 20, 'x');
@@ -231,12 +242,12 @@ void probe_write() {
                 }
             }
             const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            std::printf("ps5lm-app: write-bench %s %s: %s, %.1f MB/s\n", dir.c_str(), m.name, ok ? "ok" : strerror(errno),
+            std::printf("veyra: write-bench %s %s: %s, %.1f MB/s\n", dir.c_str(), m.name, ok ? "ok" : strerror(errno),
                         ok ? total / 1e6 / s : 0.0);
             unlink(path.c_str());
         }
     }
-    std::printf("ps5lm-app: write-bench done\n");
+    std::printf("veyra: write-bench done\n");
 }
 
 // Bytes under a folder, or 0.
@@ -268,25 +279,25 @@ void notify(const char * text) {
 // it starts, HEN or not ("[FAKELIB] directory mounted" in its debug.log).
 // OnionHEN opens it on request: {"PID":n} in /download0/etahen_jailbreak, for
 // a title on its allowlist (#16); etaHEN's request allowlist is fixed,
-// without PS5LM. Every process asks, since the restart for a model
+// without Veyra. Every process asks, since the restart for a model
 // (LoadExec) starts a new one, sandboxed again. Open means the models folder
 // lists, which the scan needs: ShadowMountPlus can mount /data so that files
 // open but folders do not list.
 bool data_open() {
-    mkdir("/data/PS5LM", 0777);
-    mkdir("/data/PS5LM/models", 0777);
-    DIR * d = opendir("/data/PS5LM/models");
+    mkdir("/data/veyra", 0777);
+    mkdir("/data/veyra/models", 0777);
+    DIR * d = opendir("/data/veyra/models");
     if (!d) {
         return false;
     }
     closedir(d);
-    const int fd = open("/data/PS5LM/.probe", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    const int fd = open("/data/veyra/.probe", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) {
         return false;
     }
     const bool ok = write(fd, "1", 1) == 1;
     close(fd);
-    unlink("/data/PS5LM/.probe");
+    unlink("/data/veyra/.probe");
     return ok;
 }
 
@@ -306,15 +317,15 @@ std::string firmware() {
 // How /data ended up, for the log. A refusal is remembered in /download0:
 // the next starts (one per model change) still ask, but wait 2 s, not 10.
 std::string open_data() {
-    constexpr const char * kRefused = "/download0/PS5LM/data-closed";
-    if (access("/data/PS5LM/sandbox-test", F_OK) != 0 && data_open()) {
+    constexpr const char * kRefused = "/download0/veyra/data-closed";
+    if (access("/data/veyra/sandbox-test", F_OK) != 0 && data_open()) {
         unlink(kRefused);
         return "open";
     }
     const int err = errno;
     const bool again = access(kRefused, F_OK) == 0;
     // ponytail: a flag file to walk the sandboxed route on a console whose HEN opens /data
-    const bool test = access("/data/PS5LM/sandbox-test", F_OK) == 0;
+    const bool test = access("/data/veyra/sandbox-test", F_OK) == 0;
     std::ofstream("/download0/etahen_jailbreak.tmp") << "{\"PID\":" << getpid() << "}\n";
     rename("/download0/etahen_jailbreak.tmp", "/download0/etahen_jailbreak");
     for (int i = 1; i <= (again ? 8 : 40); i++) {  // OnionHEN answered in about 3 s (#16)
@@ -324,7 +335,7 @@ std::string open_data() {
             return "opened by the HEN after " + std::to_string(i / 4.0).substr(0, 4) + " s";
         }
     }
-    mkdir("/download0/PS5LM", 0777);
+    mkdir("/download0/veyra", 0777);
     std::ofstream(kRefused) << "1\n";
     return std::string("closed (") + strerror(err) + "), the HEN did not open it";
 }
@@ -434,20 +445,20 @@ std::string write_debug_report(const Live & live, const std::string & data, bool
     std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&now));
     const std::string dir = kDir + "/debug";
     mkdir(dir.c_str(), 0777);
-    const std::string path = dir + "/ps5lm-debug-" + stamp + ".txt";
+    const std::string path = dir + "/veyra-debug-" + stamp + ".txt";
     std::ofstream out(path);
     if (!out) {
         return {};
     }
     const auto section = [&](const char * name) { out << "\n===== " << name << " =====\n"; };
-    out << "PS5LM Plus debug report, " << stamp << "\n"
+    out << "Veyra debug report, " << stamp << "\n"
         << "\nBefore sharing it: it holds the app's logs and settings, the models and drives it sees, the end of\n"
            "ShadowMountPlus's log (which lists the games and images it mounts), OnionHEN's app allowlist, and\n"
            "with Settings > App > Kernel log in reports on, the kernel log (other apps and services, and it\n"
            "can show network addresses and account IDs). No prompts or tokens. Read it, or ask an LLM to\n"
            "point out anything personal, and remove what you would rather not post.\n";
     section("app");
-    out << "version " PS5LM_VERSION "\ntitle " << param_field("titleId") << ", content " << param_field("contentId")
+    out << "version " VEYRA_APP_VERSION "\ntitle " << param_field("titleId") << ", content " << param_field("contentId")
         << ", downloadDataSize " << param_field("downloadDataSize") << " MiB\n";
     {
         uint32_t sdk = 0;
@@ -459,7 +470,7 @@ std::string write_debug_report(const Live & live, const std::string & data, bool
     }
     const auto choice = read_lines(kStorageChoice);
     out << "/data " << data << "\napp folder " << kDir << ", storage choice "
-        << (choice.empty() ? "none" : choice[0]) << ", sandbox-test " << (access("/data/PS5LM/sandbox-test", F_OK) == 0 ? "on" : "off")
+        << (choice.empty() ? "none" : choice[0]) << ", sandbox-test " << (access("/data/veyra/sandbox-test", F_OK) == 0 ? "on" : "off")
         << "\n";
     {
         int64_t at = 0;
@@ -472,13 +483,13 @@ std::string write_debug_report(const Live & live, const std::string & data, bool
     }
     section("payloads (listening on this console)");
     for (const auto & [port, name] : { std::pair{ 2121, "ftpsrv" }, { 3232, "klogsrv" }, { 9021, "elfldr" },
-                                       { 9100, "ps5-exporter" }, { kPort, "llama-server" } }) {
+                                       { 9100, "ps5-exporter" }, { kPort, "the server" } }) {
         out << port << " " << name << ": " << (port_open(port) ? "open" : "closed") << "\n";
     }
     section("server");
     const char * states[] = { "loading", "ready", "generating", "failed", "no model" };
     out << "state " << states[(int) live.state] << ", model " << (live.model_label.empty() ? "none" : live.model_label)
-        << "\n";
+        << ", engine " << (live.engine.empty() ? "none" : live.engine) << "\n";
     for (const auto & a : live.args) {
         out << "  " << a << "\n";
     }
@@ -500,7 +511,7 @@ std::string write_debug_report(const Live & live, const std::string & data, bool
     file("settings.json", kSettings, 16384);
     file("downloads.json", kDir + "/downloads.json", 16384);
     file("app.log (the end)", kLog, 262144);
-    file("llama.log (the end)", kLlamaLog, 262144);
+    file("engine.log (the end)", kEngineLog, 262144);
     // What opens /data on homebrew, when this title can read it.
     file("ShadowMountPlus debug.log (the end)", "/data/shadowmount/debug.log", 32768);
     section("kernel log (klogsrv)");
@@ -524,7 +535,7 @@ std::string write_debug_report(const Live & live, const std::string & data, bool
     return out ? path : std::string();
 }
 
-// A quit request from the PC (scripts/ps5lm-app.sh close): the app ends
+// A quit request from the PC (ps5/tools/veyra_ps5.py close): the app ends
 // itself the way the system expects; killing a title that is rendering has
 // been followed by lost consoles (ps5-homebrew-ui's AGENTS.md).
 void quit_if_asked() {
@@ -532,13 +543,13 @@ void quit_if_asked() {
         return;
     }
     unlink(kQuit.c_str());
-    std::printf("ps5lm-app: quit requested\n");
+    std::printf("veyra: quit requested\n");
     std::fflush(nullptr);
     sceSystemServiceLoadExec("exit", nullptr);
 }
 
 // The screen as a 24-bit BMP (glReadPixels of the TV's framebuffer), for
-// checking the dashboard from the PC.
+// checking the screen from the PC.
 bool save_screen(const char * path, int width, int height) {
     std::vector<unsigned char> pixels((size_t) width * height * 4);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -584,7 +595,12 @@ std::string take_request_file(const char * path) {
         return {};
     }
     std::string line;
-    std::ifstream(path) >> line;
+    std::ifstream in(path);
+    std::getline(in, line);
+    in.close();
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
+        line.pop_back();
+    }
     unlink(path);
     return line.empty() ? std::string("-") : line;
 }
@@ -599,7 +615,7 @@ void log_memory(const char * when) {
     sceKernelAvailableDirectMemorySize(0, pool, 2 * 1024 * 1024, &at, &avail);
     struct ps5_heap_stats heap = {};
     ps5_heap_stats(&heap);
-    std::printf("ps5lm-app: memory %s: pool free %.2f GiB, cpu heap %.2f GiB (peak %.2f)", when, avail / 1073741824.0,
+    std::printf("veyra: memory %s: pool free %.2f GiB, cpu heap %.2f GiB (peak %.2f)", when, avail / 1073741824.0,
                 heap.mapped_bytes / 1073741824.0, heap.peak_bytes / 1073741824.0);
     for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
         size_t free = 0, total = 0;
@@ -633,18 +649,60 @@ double free_gib(const std::string & dir) {
     return -1;
 }
 
-std::string base_name(const std::string & path) {
-    std::string n = path.substr(path.find_last_of('/') + 1);
-    if (n.size() > 5 && n.compare(n.size() - 5, 5, ".gguf") == 0) {
-        n.resize(n.size() - 5);
+// The key of the server, made on the first start: five groups of four, to be typed once on a computer. 100 random bits.
+std::string server_key() {
+    const std::string path = kDir + "/api-key";
+    if (const auto known = read_lines(path.c_str()); !known.empty() && known[0].size() >= 16) {
+        return known[0];
     }
-    return n;
+    // From the processor: the console gives a title no random numbers (libSceRandom is not there), and the SDK's
+    // arc4random only counts on from the clock. Some Zen 2 processors answer with all ones after a sleep.
+    unsigned long long words[3] = {};
+    for (int i = 0, tries = 0; i < 3; tries++) {
+        if (tries == 100) {
+            std::printf("veyra: the processor gives no random numbers, so there is no key\n");
+            return {};
+        }
+        if (_rdrand64_step(&words[i]) && words[i] != ~0ull && words[i] != 0 && (i == 0 || words[i] != words[i - 1])) {
+            i++;
+        }
+    }
+    unsigned char random[20];
+    std::memcpy(random, words, sizeof(random));
+    std::string key;
+    for (int i = 0; i < 20; i++) {
+        if (i && i % 4 == 0) {
+            key += '-';
+        }
+        key += "abcdefghjkmnpqrstuvwxyz23456789x"[random[i] & 31];
+    }
+    std::ofstream out(path);
+    out << key << "\n";
+    out.close();
+    chmod(path.c_str(), 0600);
+    std::printf("veyra: made a key for the server%s\n", out ? "" : ", but could not save it");
+    return key;
 }
 
 // ---- the server thread ------------------------------------------------------------
 
-std::atomic<int> g_server_rc{ -1 };   // llama-server's exit code once it returns; -1 while it runs
+std::atomic<int> g_server_rc{ -1 };   // the engine's exit code once it returns; -1 while it runs
 std::vector<std::string> g_server_args;
+
+// Veyra's own engine, on a thread of this process.
+void * run_veyra(void *) {
+    std::vector<char *> argv;
+    argv.push_back(const_cast<char *>("veyrad"));
+    for (auto & a : g_server_args) {
+        argv.push_back(a.data());
+    }
+    argv.push_back(nullptr);
+    const int rc = vy_engine_job((int) argv.size() - 1, argv.data());
+    std::printf("veyra: the engine returned %d\n", rc);
+    std::fflush(nullptr);
+    g_server_rc = rc == 0 ? 0 : 1;
+    return nullptr;
+}
 
 void * run_server(void *) {
     std::vector<char *> argv;
@@ -657,11 +715,11 @@ void * run_server(void *) {
     try {
         rc = llama_server((int) argv.size() - 1, argv.data());
     } catch (const std::exception & e) {
-        std::printf("ps5lm-app: exception: %s\n", e.what());
+        std::printf("veyra: exception: %s\n", e.what());
     } catch (...) {
-        std::printf("ps5lm-app: unknown exception\n");
+        std::printf("veyra: unknown exception\n");
     }
-    std::printf("ps5lm-app: llama_server returned %d\n", rc);
+    std::printf("veyra: llama_server returned %d\n", rc);
     std::fflush(nullptr);
     g_server_rc = rc == 0 ? 0 : 1;
     return nullptr;
@@ -672,25 +730,20 @@ void * run_server(void *) {
 struct Models {
     double                 budget_gib = 0;   // GPU memory free before any model
     std::vector<ModelRow>  rows;
-    std::string            running;          // path of the model llama-server has
+    std::string            running;          // path of the model the engine has
     pthread_t              server{};
     bool                   server_started = false;
     Settings               settings;
 
     const char * kv_force() const { return settings.kv_type == "auto" ? nullptr : settings.kv_type.c_str(); }
 
-    void scan(StatsCollector & stats) {
-        rows = plan_rows(settings, budget_gib, running);
-        publish(stats);
-    }
-
-    // scan() on its own thread, for a settings change: the dashboard shows it
+    // plan_rows() on its own thread, for a settings change: the screen shows it
     // working instead of freezing while every header is read.
     std::mutex             scan_mutex;
     std::vector<ModelRow>  scanned;
     std::atomic<int>       scan_state{ 0 };  // 0 idle, 1 running, 2 done
     bool                   scan_again = false;
-    bool                   scan_shown = true;  // the dashboard says it is working
+    bool                   scan_shown = true;  // the screen says it is working
 
     void rescan(StatsCollector & stats, bool shown = true) {
         scan_shown = shown;
@@ -728,20 +781,23 @@ struct Models {
     static std::vector<ModelRow> plan_rows(const Settings & settings, double budget_gib, const std::string & running) {
         std::vector<ModelRow> rows;
         const char * kv = settings.kv_type == "auto" ? nullptr : settings.kv_type.c_str();
+        const std::string table = find_table(kModelDirs);
         for (const auto & path : find_models(kModelDirs)) {
             const ModelInfo m = read_model_info(path);
             ModelRow row;
             row.file = path;
-            row.label = base_name(path);
+            row.label = model_name(path);
             row.drive = drive_name(path);
             row.file_bytes = m.file_bytes;
             row.file_type = m.file_type;
+            row.veyra = m.pack;
             if (!m.ok) {
                 row.plan = m.error;
                 rows.push_back(row);
                 continue;
             }
-            const Plan p = plan_model(m, budget_gib, settings.ctx_cap, kv);
+            const Plan p = m.pack ? plan_pack(m, budget_gib, settings.ctx_cap, kv, settings.drafts, table)
+                                  : plan_model(m, budget_gib, settings.ctx_cap, kv);
             const Preset * pre = find_preset(m);
             row.arch = m.arch;
             row.plan = p.why;
@@ -750,7 +806,7 @@ struct Models {
             row.preset = pre ? pre->label : "";
             row.current = path == running;
             rows.push_back(row);
-            std::printf("ps5lm-app: model %s (%s): %s\n", m.file_name.c_str(), m.arch.c_str(), p.why.c_str());
+            std::printf("veyra: model %s (%s): %s\n", row.label.c_str(), m.arch.c_str(), p.why.c_str());
         }
         return rows;
     }
@@ -766,9 +822,19 @@ struct Models {
     // The arguments for a model: the planner's, or app-args.txt's verbatim.
     std::vector<std::string> args_for(const std::string & path, Live & model_part) {
         const ModelInfo m = read_model_info(path);
-        const Plan p = plan_model(m, budget_gib, settings.ctx_cap, kv_force());
+        const std::string table = m.pack ? find_table(kModelDirs) : std::string();
+        const Plan p = m.pack ? plan_pack(m, budget_gib, settings.ctx_cap, kv_force(), settings.drafts, table)
+                              : plan_model(m, budget_gib, settings.ctx_cap, kv_force());
+        if (m.pack) {
+            setenv("VEYRA_EXPERTS", path.substr(0, path.find_last_of('/')).c_str(), 1);
+            if (!table.empty()) {
+                setenv("Q36_QWEN4_ENGRAM", table.c_str(), 1);
+            }
+        }
+        model_part.engine      = m.pack ? "Veyra" : "llama.cpp";
+        model_part.load_gib    = m.pack ? p.total_gib - p.reserve_gib : 0;
         const Preset * pre = find_preset(m);
-        model_part.model_label = base_name(path);
+        model_part.model_label = model_name(path);
         model_part.model_file  = path;
         model_part.plan        = p.why;
         model_part.args        = p.args;
@@ -782,9 +848,18 @@ struct Models {
     }
 
     void start(const std::string & path, std::vector<std::string> args, StatsCollector & stats, const Live & model_part) {
+        const bool own = model_part.engine == "Veyra";
+        if (own) {
+            // The key goes in a file, not among the arguments that debug reports show. Without one the engine refuses other computers.
+            args.insert(args.end(), { "--api-key-file", kDir + "/api-key" });
+            if (std::freopen(kEngineLog.c_str(), "w", stderr) != nullptr) {
+                setvbuf(stderr, nullptr, _IOLBF, 0);
+            }
+            stats.set_engine(vy_server_status);
+        } else {
         // llama.cpp's own log, written as it goes (it survives a crash), and
-        // the metrics the dashboard reads.
-        args.insert(args.begin(), { "--log-file", kLlamaLog });
+        // the metrics the screen reads.
+        args.insert(args.begin(), { "--log-file", kEngineLog });
         if (std::find(args.begin(), args.end(), "--metrics") == args.end()) {
             args.push_back("--metrics");
         }
@@ -797,8 +872,9 @@ struct Models {
             chdir(kScratch.c_str());
             args.insert(args.end(), { "--tools", kTools });
         }
+        }
         for (const auto & a : args) {
-            std::printf("ps5lm-app: arg %s\n", a.c_str());
+            std::printf("veyra: arg %s\n", a.c_str());
         }
         g_server_args = args;
         g_server_rc = -1;
@@ -808,17 +884,20 @@ struct Models {
         publish(stats);
         pthread_attr_t attr;
         pthread_attr_init(&attr);
-        pthread_attr_setstacksize(&attr, 16u << 20);  // the console's default stack is small
-        pthread_create(&server, &attr, run_server, nullptr);
+        pthread_attr_setstacksize(&attr, own ? 32u << 20 : 16u << 20);  // the console's default stack is small
+        pthread_create(&server, &attr, own ? run_veyra : run_server, nullptr);
         server_started = true;
-        notify("PS5LM Plus: loading the model onto the GPU");
     }
 
     void stop() {
         if (!server_started) {
             return;
         }
-        llama_server_terminate();
+        if (getenv("VEYRA_EXPERTS")) {
+            vy_server_stop();
+        } else {
+            llama_server_terminate();
+        }
         // With a reply in flight llama-server can stay inside its HTTP thread
         // pool forever (unload during generation hung the app). We are about
         // to be replaced by LoadExec anyway, so wait 10 s at most.
@@ -828,7 +907,7 @@ struct Models {
         if (g_server_rc >= 0) {
             pthread_join(server, nullptr);
         } else {
-            std::printf("ps5lm-app: llama_server did not return in 10 s; restarting anyway\n");
+            std::printf("veyra: the engine did not return in 10 s; restarting anyway\n");
         }
         server_started = false;
         running.clear();
@@ -840,7 +919,7 @@ bool load_font(hui::gfx::Renderer & renderer, const char * name, hui::gfx::Font 
     std::string data;
     const std::string path = std::string(kAssets) + "/fonts/" + name;
     if (!hui::save::read_file(path, &data) || !font->load(data)) {
-        std::printf("ps5lm-app: font %s failed\n", name);
+        std::printf("veyra: font %s failed\n", name);
         return false;
     }
     ref->font = font;
@@ -850,10 +929,39 @@ bool load_font(hui::gfx::Renderer & renderer, const char * name, hui::gfx::Font 
 
 }  // namespace
 
+// The engine cannot go on, but the screen can: it shows what happened, and another model is a restart away.
+extern "C" void vy_exit(int code) {
+    std::fflush(nullptr);
+    std::printf("veyra: the engine ended with %d\n", code);
+    g_server_rc = 1;
+    for (;;) {
+        sceKernelUsleep(1000000);
+    }
+}
+
+// What a frame costs. The console writes it to the log a few seconds after the start and when the file "pace" asks.
+struct Pace {
+    uint64_t frames = 0, late = 0;
+    double   work = 0, work_most = 0, gap = 0, gap_most = 0;
+    void add(double work_ms, double gap_ms) {
+        frames++, work += work_ms, gap += gap_ms, late += gap_ms > 17.5;
+        work_most = std::max(work_most, work_ms), gap_most = std::max(gap_most, gap_ms);
+    }
+    void report(const char * when) {
+        if (frames) {
+            std::printf("veyra: pace %s: %llu frames, %.1f a second, %llu late; %.2f ms of work each, %.2f at most; longest gap %.1f ms\n", when,
+                        (unsigned long long) frames, 1000.0 * frames / gap, (unsigned long long) late, work / frames, work_most, gap_most);
+        }
+        *this = {};
+    }
+};
+
 int main(int, char **) {
+    const int64_t began = hui::sys::monotonic_us();
+    const auto since = [began] { return (hui::sys::monotonic_us() - began) / 1000.0; };
     // /data first: the log, the settings and the model to load live there.
     const std::string data = open_data();
-    set_dir(data.rfind("closed", 0) == 0 ? "/download0/PS5LM" : "/data/PS5LM");
+    set_dir(data.rfind("closed", 0) == 0 ? "/download0/veyra" : "/data/veyra");
     mkdir(kDir.c_str(), 0777);
     mkdir(kModels.c_str(), 0777);
     // stdout and stderr to a file the PC can fetch over FTP.
@@ -863,14 +971,14 @@ int main(int, char **) {
     if (std::freopen(kLog.c_str(), "a", stderr) != nullptr) {
         setvbuf(stderr, nullptr, _IONBF, 0);
     }
-    std::printf("ps5lm-app: version " PS5LM_VERSION "\n");
+    std::printf("veyra: version " VEYRA_APP_VERSION "\n");
     {
         // What the title was given: param.json's kernel block sets the
         // flexible part.
         size_t flex_cfg = 0, flex_free = 0;
         sceKernelConfiguredFlexibleMemorySize(&flex_cfg);
         sceKernelAvailableFlexibleMemorySize(&flex_free);
-        std::printf("ps5lm-app: direct memory %.2f GiB, flexible %.2f GiB configured, %.2f GiB free\n",
+        std::printf("veyra: direct memory %.2f GiB, flexible %.2f GiB configured, %.2f GiB free\n",
                     sceKernelGetDirectMemorySize() / 1073741824.0, flex_cfg / 1073741824.0, flex_free / 1073741824.0);
     }
     {
@@ -879,21 +987,36 @@ int main(int, char **) {
         uint32_t sdk = 0;
         size_t   n = sizeof(sdk);
         sysctlbyname("kern.sdk_version", &sdk, &n, nullptr, 0);
-        std::printf("ps5lm-app: firmware %s (kern.sdk_version 0x%08x, system software %s)\n", firmware().c_str(), sdk,
+        std::printf("veyra: firmware %s (kern.sdk_version 0x%08x, system software %s)\n", firmware().c_str(), sdk,
                     sceKernelGetSystemSwVersion(&sw) == 0 ? sw.text : "?");
     }
-    std::printf("ps5lm-app: /data %s; the app's folder is %s\n", data.c_str(), kDir.c_str());
+    std::printf("veyra: /data %s; the app's folder is %s\n", data.c_str(), kDir.c_str());
     // One device-local heap over the whole pool (RADV splits an APU's 2/3 to
     // 1/3), and a HOME for llama.cpp, which throws without one.
     setenv("radv_enable_unified_heap_on_apu", "true", 1);
     setenv("HOME", kDir.c_str(), 0);
+    setenv("TMPDIR", kDir.c_str(), 0);
     setenv("LLAMA_CACHE", (kDir + "/cache").c_str(), 0);
-    std::printf("ps5lm-app: start\n");
+    setenv("MESA_SHADER_CACHE_DIR", (kDir + "/shader-cache").c_str(), 0);
+    setenv("VEYRA_SHADER_ROOT", "/app0", 0);
+
+    Models models;
+    models.settings = load_settings(kSettings.c_str());
+    const bool sandboxed = kDir != "/data/veyra";
+    if (!sandboxed && access(kSettings.c_str(), F_OK) != 0 && access("/data/PS5LM/settings.json", F_OK) == 0) {
+        // The first start after NexusAI or PS5LM Plus: their choices, but Veyra's own folder.
+        models.settings = load_settings("/data/PS5LM/settings.json");
+        if (const size_t at = models.settings.download_dir.find("/PS5LM/models"); at != std::string::npos) {
+            models.settings.download_dir.replace(at, 13, "/veyra/models");
+        }
+        save_settings(kSettings.c_str(), models.settings);
+        std::printf("veyra: took over the settings of /data/PS5LM\n");
+    }
 
     // The screen first: it takes from the same memory as the model.
     Display display;
     if (!display.open(1920, 1080)) {
-        std::printf("ps5lm-app: no display\n");
+        std::printf("veyra: no display\n");
     }
     hui::gfx::Renderer renderer;
     hui::gfx::Font regular, semibold, headline, mono;
@@ -904,25 +1027,9 @@ int main(int, char **) {
                        load_font(renderer, "dejavu-sans-mono.huifont", &mono, &fonts.mono);
     fonts.pixel = fonts.mono;
     fonts.hand = fonts.regular;
-    std::printf("ps5lm-app: dashboard %s\n", ui_ok ? "ready" : "failed");
+    std::printf("veyra: screen %s after %.0f ms\n", ui_ok ? "ready" : "failed", since());
 
-    Models models;
-    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
-        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
-        size_t free = 0, total = 0;
-        ggml_backend_dev_memory(dev, &free, &total);
-        std::printf("ps5lm-app: device %zu %s (%s): %.2f / %.2f GiB free\n", i, ggml_backend_dev_name(dev),
-                    ggml_backend_dev_description(dev), free / 1073741824.0, total / 1073741824.0);
-        // The PS5 is an APU: ggml calls its GPU integrated.
-        const auto type = ggml_backend_dev_type(dev);
-        if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
-            models.budget_gib = free / 1073741824.0;
-        }
-    }
-
-    models.settings = load_settings(kSettings.c_str());
     g_klog.enable(models.settings.kernel_log);
-    const bool sandboxed = kDir != "/data/PS5LM";
     if (sandboxed) {
         set_internal_drive("App storage", kModels, "/mnt/sandbox/download/" + param_field("titleId"));
         if (models.settings.download_dir.rfind("/data/", 0) == 0) {
@@ -931,59 +1038,6 @@ int main(int, char **) {
     }
     StatsCollector stats;
     stats.start(kPort);
-    models.scan(stats);
-    // Management stays disabled until a strong token's SHA-256 digest has
-    // been provisioned in a private owned file. A second opt-in marker is
-    // needed to listen on the LAN instead of loopback.
-    NexusControl nexus;
-    nexus.set_log_files(kLog, kLlamaLog);  // the only files the logs endpoint reads
-    const bool nexus_lan = access((kDir + "/nexus-control.lan").c_str(), F_OK) == 0;
-    if (nexus.start(kDir + "/nexus-control.token", nexus_lan)) {
-        std::printf("ps5lm-app: Nexus control listening on %s:8082\n",
-                    nexus_lan ? "private LAN" : "loopback");
-    }
-
-    // Which model: app-args.txt verbatim, else model.txt, which the library
-    // writes just before restarting the app for a switch and which is used
-    // once, else the default model when Settings asks for it at launch. A
-    // plain launch otherwise loads nothing and opens the library.
-    Live model_part;
-    std::vector<std::string> args = read_lines(kArgs.c_str());
-    std::string path;
-    if (!args.empty()) {
-        const auto m = std::find(args.begin(), args.end(), "-m");
-        path = m != args.end() && m + 1 != args.end() ? *(m + 1) : "";
-        model_part.model_label = base_name(path);
-        const ModelInfo info = read_model_info(path);
-        model_part.model_arch = info.arch;
-        model_part.model_gib = info.file_bytes / 1073741824.0;
-        model_part.model_file = path;
-        model_part.args = args;
-        std::printf("ps5lm-app: app-args.txt overrides the planner\n");
-    } else {
-        auto chosen = read_lines(kChoice.c_str());
-        unlink(kChoice.c_str());
-        if (chosen.empty() && models.settings.auto_load && !models.settings.default_model.empty()) {
-            chosen = { models.settings.default_model };  // "none" after an unload keeps it from coming back
-        }
-        for (const auto & r : models.rows) {
-            if (r.fits && !chosen.empty() && r.file == chosen[0]) {
-                path = r.file;
-            }
-        }
-        if (!path.empty()) {
-            args = models.args_for(path, model_part);
-        }
-    }
-    log_memory("before loading");
-    if (!args.empty()) {
-        models.start(path, args, stats, model_part);
-    } else {
-        stats.set_state(ServerState::no_model);
-        if (models.rows.empty()) {
-            notify("PS5LM Plus: no models; copy a .gguf to /data/PS5LM/models or PS5LM/models on a USB drive");
-        }
-    }
 
     // Input and sound, as ps5-homebrew-ui's own app does.
     hui::ps5::Pad pad;
@@ -995,30 +1049,82 @@ int main(int, char **) {
     hui::audio::SoundBank sounds;
     sounds.load(std::string(kAssets) + "/audio/sfx");
 
-    Dashboard dash(fonts);
-    Market    market;
-    market.start(models.budget_gib);
-    int  saved_seen = 0;  // downloads finished, as last seen
-    dash.set_settings(models.settings);
+    ui::Ui screen(fonts);
+    screen.set_settings(models.settings);
+    // A restart for another model is not a start: the choice it left says so.
+    const bool restarted = access(kChoice.c_str(), F_OK) == 0;
+    screen.start(ui_ok && models.settings.startup_animation && !restarted);
     if (sandboxed && read_lines(kStorageChoice).empty()) {
         const long mib = std::strtol(param_field("downloadDataSize").c_str(), nullptr, 10);
-        dash.ask_storage(param_field("titleId"),
-                         mib >= 1024 ? std::to_string(mib / 1024) + " GiB" : std::to_string(mib) + " MiB", firmware());
+        screen.ask_storage(param_field("titleId"),
+                           mib >= 1024 ? std::to_string(mib / 1024) + " GiB" : std::to_string(mib) + " MiB", firmware());
     }
-    bool      library_shown = false;  // opened once at launch when no model is loaded
-    bool      scratch_warned = false;
-    // Downloads left queued or running carry on, on their own page.
-    unlink((kDir + "/download.txt").c_str());  // the queue file replaced this one (v0.7.0)
-    market.load_queue();
-    for (const auto & d : market.snapshot().downloads) {
-        // Running already, maybe: the queue's thread starts it at once.
-        if (d.state == DownloadState::queued || d.state == DownloadState::running) {
-            dash.show_page(Dashboard::kDownloadsPage);
-            library_shown = true;  // stay on Downloads, not the library
-            break;
+
+    // Everything slow happens beside the first pictures: the GPU's memory, the models' headers, the conversations.
+    Market  market;
+    Control control;
+    Chat    chat;
+    std::string       api_key, first_path;
+    Live              first_live;
+    std::vector<std::string> first_args;
+    std::atomic<bool> prepared{ false };
+    std::thread([&] {
+        for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+            ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+            size_t free = 0, total = 0;
+            ggml_backend_dev_memory(dev, &free, &total);
+            std::printf("veyra: device %zu %s (%s): %.2f / %.2f GiB free\n", i, ggml_backend_dev_name(dev),
+                        ggml_backend_dev_description(dev), free / 1073741824.0, total / 1073741824.0);
+            // The PS5 is an APU: ggml calls its GPU integrated.
+            const auto type = ggml_backend_dev_type(dev);
+            if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+                models.budget_gib = free / 1073741824.0;
+            }
         }
-    }
-    DashboardFrame frame;
+        api_key = server_key();
+        chat.start(kDir + "/conversations", kPort);
+        models.rows = Models::plan_rows(models.settings, models.budget_gib, "");
+        // Which model: app-args.txt verbatim, else model.txt, which the library
+        // writes just before restarting the app for a switch and which is used
+        // once, else the default model when Settings asks for it at launch.
+        first_args = read_lines(kArgs.c_str());
+        if (!first_args.empty()) {
+            const auto m = std::find(first_args.begin(), first_args.end(), "-m");
+            first_path = m != first_args.end() && m + 1 != first_args.end() ? *(m + 1) : "";
+            const ModelInfo info = read_model_info(first_path);
+            first_live.model_label = model_name(first_path);
+            first_live.model_arch = info.arch;
+            first_live.model_gib = info.file_bytes / 1073741824.0;
+            first_live.model_file = first_path;
+            first_live.args = first_args;
+            first_live.engine = info.pack ? "Veyra" : "llama.cpp";
+            std::printf("veyra: app-args.txt overrides the planner\n");
+        } else {
+            auto chosen = read_lines(kChoice.c_str());
+            unlink(kChoice.c_str());
+            if (chosen.empty() && models.settings.auto_load && !models.settings.default_model.empty()) {
+                chosen = { models.settings.default_model };  // "none" after an unload keeps it from coming back
+            }
+            for (const auto & r : models.rows) {
+                if (r.fits && !chosen.empty() && r.file == chosen[0]) {
+                    first_path = r.file;
+                }
+            }
+            if (!first_path.empty()) {
+                first_args = models.args_for(first_path, first_live);
+            } else if (!chosen.empty() && chosen[0] != "none") {
+                std::printf("veyra: cannot load %s: it is not there or does not fit\n", chosen[0].c_str());
+            }
+        }
+        prepared = true;
+    }).detach();
+
+    int  saved_seen = 0;  // downloads finished, as last seen
+    bool ready = false;   // the thread above is done and its results are taken over
+    bool scratch_warned = false;
+    unsigned chat_seen = 0;
+    Pace pace;
+    ui::Frame frame;
     hui::ui::Feedback feedback;
     hui::PadSample samples[64];
     int64_t last = hui::sys::monotonic_us();
@@ -1028,35 +1134,67 @@ int main(int, char **) {
     for (uint64_t n = 0;; ++n) {
         const int64_t now = hui::sys::monotonic_us();
         const float dt = n == 0 ? 1.0f / 60.0f : std::min(0.05f, (float) (now - last) / 1e6f);
+        const double gap_ms = (now - last) / 1000.0;
         last = now;
+
+        if (!ready && prepared) {
+            ready = true;
+            std::printf("veyra: prepared after %.0f ms\n", since());
+            models.publish(stats);
+            chat.set_key(api_key);
+            // Management from another machine stays on this console unless the file control.lan is there. Its token is the
+            // server's key, or the one whose SHA-256 is in control.token.
+            control.set_log_files(kLog, kEngineLog);  // the only files the logs endpoint reads
+            const bool lan = access((kDir + "/control.lan").c_str(), F_OK) == 0;
+            const std::string token = kDir + "/control.token";
+            if (access(token.c_str(), F_OK) == 0 ? control.start(token, lan) : control.start_with_key(api_key, lan)) {
+                std::printf("veyra: control API on %s:8082\n", lan ? "the network" : "this console only");
+            }
+            market.start(models.budget_gib, kDir + "/downloads.json");
+            // Downloads left queued or running carry on, on their own page.
+            market.load_queue();
+            for (const auto & d : market.snapshot().downloads) {
+                // Running already, maybe: the queue's thread starts it at once.
+                if (restarted && (d.state == DownloadState::queued || d.state == DownloadState::running)) {
+                    screen.open_downloads();
+                    break;
+                }
+            }
+            log_memory("before loading");
+            if (!first_args.empty()) {
+                models.start(first_path, first_args, stats, first_live);
+            } else {
+                stats.set_state(ServerState::no_model);
+            }
+        }
 
         const size_t count = pad.read(samples);
         const hui::InputFrame input = tracker.update(std::span<const hui::PadSample>(samples, count), (uint64_t) now);
         Live live = stats.snapshot();
-        if (n % 30 == 0) {
-            nexus.publish(live, models.rows);
+        if (ready && n % 30 == 0) {
+            control.publish(live, models.rows);
+            models.publish(stats);
         }
         if (g_server_rc >= 0 && live.state != ServerState::failed && live.state != ServerState::no_model) {
             stats.set_state(ServerState::failed);
-            notify("PS5LM Plus: the server stopped, see /data/PS5LM/llama.log");
+            chat.stop();
+            notify("Veyra: the engine stopped. Diagnostics shows its log");
         }
         const bool serving = live.state == ServerState::ready || live.state == ServerState::generating;
         if (serving && !was_serving) {
-            notify("PS5LM Plus: ready, chat in a browser on this network");
+            std::printf("veyra: %s ready after %.0f ms\n", live.model_label.c_str(), since());
+            log_memory("with the model");
         }
         was_serving = serving;
-        if (n % 30 == 0) {
-            models.publish(stats);
-        }
-        dash.set_live(live);
-        if (!library_shown && !live.models.empty()) {
-            library_shown = true;
-            if (live.state == ServerState::no_model) {
-                dash.open_library();
-            }
+        screen.set_live(live);
+        // With llama.cpp the server takes requests without a key, as it always has.
+        screen.set_key(live.engine == "llama.cpp" ? std::string() : api_key);
+        if (chat.version() != chat_seen) {
+            chat_seen = chat.version();
+            screen.set_chat(chat.view());
         }
         feedback.clear();
-        // A button pressed from the PC (scripts/ps5lm-app.sh press r1), for
+        // A button pressed from the PC (ps5/tools/veyra_ps5.py press r1), for
         // testing the screens without a controller in hand.
         hui::InputFrame in = input;
         if (n % 20 == 10) {
@@ -1087,10 +1225,11 @@ int main(int, char **) {
                 }
             }
         }
-        dash.update(in, dt, feedback);
+        const bool opening = screen.starting();
+        screen.update(in, dt, feedback);
         for (const auto & cue : feedback.cues) {
-            if (!models.settings.sounds) {
-                break;
+            if (!models.settings.sounds && !opening) {
+                break;  // the startup's own sound has its own setting
             }
             sounds.play(mixer, cue.set == hui::audio::SoundSet::count ? hui::audio::SoundSet::glass : cue.set, cue);
         }
@@ -1099,7 +1238,7 @@ int main(int, char **) {
         }
         pad.tick(dt);
 
-        // The scratch folder: its size for the dashboard, and one warning each
+        // The scratch folder: its size for the screen, and one warning each
         // time it grows past the limit.
         if (n % 600 == 300) {
             const double gib = folder_bytes(kScratch.c_str()) / 1073741824.0;
@@ -1107,129 +1246,141 @@ int main(int, char **) {
             const bool over = gib > models.settings.scratch_limit_gib;
             if (over && !scratch_warned) {
                 char text[128];
-                std::snprintf(text, sizeof(text), "PS5LM Plus: the chat's scratch folder holds %.1f GiB; clear it in Settings", gib);
+                std::snprintf(text, sizeof(text), "Veyra: the scratch folder holds %.1f GiB; clear it in Settings", gib);
                 notify(text);
-                std::printf("ps5lm-app: %s\n", text + 7);
+                std::printf("veyra: %s\n", text + 7);
             }
             scratch_warned = over;
         }
-        if (n % 10 == 0) {
+        if (ready && n % 10 == 0) {
             MarketView mv = market.snapshot();
             // A finished download joins the library.
             if (mv.saved != saved_seen) {
                 saved_seen = mv.saved;
                 models.rescan(stats, false);
-                notify(("PS5LM Plus: " + mv.note).c_str());
+                notify(("Veyra: " + mv.note).c_str());
             }
-            dash.set_market(std::move(mv));
+            screen.set_market(std::move(mv));
         }
-        if (dash.page() == Dashboard::kLogsPage && n % 60 == 0) {
-            dash.set_logs(tail_lines(kLog.c_str()), tail_lines(kLlamaLog.c_str()));
+        if (screen.page() == ui::Page::diagnostics && n % 60 == 0) {
+            screen.set_logs(tail_lines(kLog.c_str()), tail_lines(kEngineLog.c_str()));
         }
 
         // A settings rescan in the background: say so until it lands.
         if (models.poll_rescan(stats) && models.scan_shown) {
             char text[96];
-            std::snprintf(text, sizeof(text), "Planning every model again for %uk tokens and the %s cache",
-                          models.settings.ctx_cap / 1024, models.settings.kv_type.c_str());
-            dash.set_busy("Applying the new limits", text);
+            std::snprintf(text, sizeof(text), "Planning every model again for up to %uk tokens", models.settings.ctx_cap / 1024);
+            screen.set_busy("Applying the new limits", text);
             rescanning = true;
         } else if (rescanning) {
             rescanning = false;
-            dash.set_busy("");
+            screen.set_busy("");
         }
         // A restart asked for a few frames ago, once the busy screen is up.
         if (restart_at != 0 && n >= restart_at) {
             std::fflush(nullptr);
+            chat.stop();
             models.stop();
             sceSystemServiceLoadExec("/app0/eboot.bin", nullptr);
             // On a successful LoadExec the process is replaced and never
             // returns. A failed restart must not leave the control API stuck
             // reporting `switching` and rejecting every subsequent request.
-            nexus.mark_restart_failed();
+            control.mark_restart_failed();
             restart_at = 0;
-            dash.set_busy("");
+            screen.set_busy("");
             stats.set_state(ServerState::failed);
         }
 
-        Dashboard::Request req = dash.take_request();
-        if (req.kind == Dashboard::Request::none) {
-            if (auto remote_model = nexus.take_request()) {
-                req = *remote_model == "none"
-                    ? Dashboard::Request{ Dashboard::Request::unload, "" }
-                    : Dashboard::Request{ Dashboard::Request::load, *remote_model };
+        ui::Request req;
+        if (ready) {  // before that a request waits in the screen
+            req = screen.take_request();
+        }
+        if (ready && req.kind == ui::Request::none) {
+            if (auto remote_model = control.take_request()) {
+                req.kind = *remote_model == "none" ? ui::Request::unload : ui::Request::load;
+                req.path = *remote_model == "none" ? "" : *remote_model;
             }
         }
-        if (req.kind == Dashboard::Request::settings) {
+        // The same requests from the PC (ps5/tools/veyra_ps5.py).
+        if (ready && n % 60 == 30 && req.kind == ui::Request::none) {
+            const auto asked = [](const char * name) { return take_request_file((kDir + "/" + name).c_str()); };
+            if (std::string p = asked("load"); !p.empty()) {
+                req.kind = ui::Request::load, req.path = p;
+            } else if (!asked("unload").empty()) {
+                req.kind = ui::Request::unload;
+            } else if (!asked("debug-report").empty()) {
+                req.kind = ui::Request::debug_report;
+            } else if (std::string s = asked("say"); !s.empty()) {
+                req.kind = ui::Request::chat_send, req.path = s;
+            } else if (std::string u = asked("fetch"); !u.empty()) {
+                std::thread(probe_fetch, u).detach();
+            } else if (!asked("bench-write").empty()) {
+                std::thread(probe_write).detach();
+            } else if (std::string q = asked("search"); !q.empty()) {
+                market.search(q == "-" ? std::string() : q);  // a query typed on the PC
+            } else if (!asked("pace").empty()) {
+                pace.report("so far");
+            }
+        }
+        if (req.kind == ui::Request::settings) {
             // The planner's limits change every row's plan; the loaded model
             // keeps its settings until it is loaded again.
             // Only the context and cache limits change the plans; rescanning
             // reads every model's header, seconds with a USB drive.
             const Settings was = models.settings;
-            models.settings = dash.settings();
+            models.settings = screen.settings();
             g_klog.enable(models.settings.kernel_log);
             save_settings(kSettings.c_str(), models.settings);
             if (was.ctx_cap != models.settings.ctx_cap || was.kv_type != models.settings.kv_type) {
                 models.rescan(stats);
             }
-            std::printf("ps5lm-app: settings saved\n");
+            std::printf("veyra: settings saved\n");
         }
         switch (req.kind) {
-            case Dashboard::Request::market_search: market.search(req.path); break;
-            case Dashboard::Request::market_open: market.open_repo(req.repo); break;
-            case Dashboard::Request::market_plan: market.plan_file(req.repo, req.file); break;
-            case Dashboard::Request::market_download: {
+            case ui::Request::chat_send: chat.send(req.path, models.settings.thinking); break;
+            case ui::Request::chat_stop: chat.stop(); break;
+            case ui::Request::chat_new: chat.fresh(); break;
+            case ui::Request::chat_open: chat.open(req.path); break;
+            case ui::Request::chat_delete: chat.remove(req.path); break;
+            case ui::Request::market_search: market.search(req.path); break;
+            case ui::Request::market_open: market.open_repo(req.repo); break;
+            case ui::Request::market_plan: market.plan_file(req.repo, req.file); break;
+            case ui::Request::market_download: {
                 MarketJob job;
                 if (market.job(req.repo, req.file, req.path.empty() ? models.settings.download_dir : req.path, &job)) {
                     market.enqueue(job, free_gib(job.dir));
                 }
                 break;
             }
-            case Dashboard::Request::download_pause: market.pause(req.repo); break;
-            case Dashboard::Request::download_resume: market.resume(req.repo); break;
-            case Dashboard::Request::download_remove: market.remove(req.repo); break;
-            case Dashboard::Request::market_download_unload: {
+            case ui::Request::download_pause: market.pause(req.repo); break;
+            case ui::Request::download_resume: market.resume(req.repo); break;
+            case ui::Request::download_remove: market.remove(req.repo); break;
+            case ui::Request::market_download_unload: {
                 // Unload by restarting (as the library does); the queue,
                 // saved to disk, starts the download in the new process.
                 MarketJob job;
                 if (market.job(req.repo, req.file, req.path.empty() ? models.settings.download_dir : req.path, &job) &&
                     market.enqueue(job, free_gib(job.dir))) {
                     std::ofstream(kChoice) << "none\n";
-                    std::printf("ps5lm-app: restarting to download %s/%s without a model\n", job.repo.c_str(), job.file.c_str());
-                    dash.set_busy("Unloading " + base_name(models.running), "The app restarts without it, then the download starts");
+                    std::printf("veyra: restarting to download %s/%s without a model\n", job.repo.c_str(), job.file.c_str());
+                    screen.set_busy("Unloading " + model_name(models.running), "The app restarts without it, then the download starts");
                     restart_at = n + 3;
                 }
                 break;
             }
             default: break;
         }
-        if (req.kind == Dashboard::Request::clear_scratch) {
+        if (req.kind == ui::Request::clear_scratch) {
             std::error_code ec;
             for (const auto & e : std::filesystem::directory_iterator(kScratch, ec)) {
                 std::filesystem::remove_all(e.path(), ec);
             }
             stats.set_scratch(folder_bytes(kScratch.c_str()) / 1073741824.0);
-            notify("PS5LM Plus: scratch folder cleared");
-            std::printf("ps5lm-app: scratch folder cleared\n");
+            notify("Veyra: scratch folder cleared");
+            std::printf("veyra: scratch folder cleared\n");
         }
-        // The same requests from the PC (scripts/ps5lm-app.sh load|unload).
-        if (n % 60 == 30 && req.kind == Dashboard::Request::none) {
-            if (std::string p = take_request_file((kDir + "/load").c_str()); !p.empty()) {
-                req = { Dashboard::Request::load, p };
-            } else if (!take_request_file((kDir + "/unload").c_str()).empty()) {
-                req = { Dashboard::Request::unload, "" };
-            } else if (!take_request_file((kDir + "/debug-report").c_str()).empty()) {
-                req = { Dashboard::Request::debug_report, "" };
-            } else if (std::string u = take_request_file((kDir + "/fetch").c_str()); !u.empty()) {
-                std::thread(probe_fetch, u).detach();
-            } else if (!take_request_file((kDir + "/bench-write").c_str()).empty()) {
-                std::thread(probe_write).detach();
-            } else if (std::string q = take_request_file((kDir + "/search").c_str()); !q.empty()) {
-                market.search(q == "-" ? std::string() : q);  // a query typed on the PC
-            }
-        }
-        if (req.kind == Dashboard::Request::debug_report) {
-            if (dash.settings().debug_report_seen && !models.settings.debug_report_seen) {
+        if (req.kind == ui::Request::debug_report) {
+            if (screen.settings().debug_report_seen && !models.settings.debug_report_seen) {
                 models.settings.debug_report_seen = true;  // the popup was confirmed: not again
                 save_settings(kSettings.c_str(), models.settings);
             }
@@ -1238,38 +1389,39 @@ int main(int, char **) {
             const std::string ftp = p.rfind("/download0/", 0) == 0
                                         ? "/mnt/sandbox/" + param_field("titleId") + "_000" + p
                                         : p;
-            dash.set_debug_note(p.empty() ? "Could not save it" : "Saved " + p.substr(p.find_last_of('/') + 1));
+            screen.set_debug_note(p.empty() ? "Could not save it" : "Saved " + p.substr(p.find_last_of('/') + 1));
             const bool klog = models.settings.kernel_log;
-            notify(p.empty() ? "PS5LM Plus: the debug report could not be saved"
-                             : ("PS5LM Plus: debug report saved" + std::string(klog ? ", with the kernel log" : "") +
+            notify(p.empty() ? "Veyra: the debug report could not be saved"
+                             : ("Veyra: debug report saved" + std::string(klog ? ", with the kernel log" : "") +
                                 ". Over FTP: " + ftp).c_str());
-            std::printf("ps5lm-app: debug report %s\n", p.empty() ? "failed" : ftp.c_str());
+            std::printf("veyra: debug report %s\n", p.empty() ? "failed" : ftp.c_str());
         }
-        if (req.kind == Dashboard::Request::storage_app) {
+        if (req.kind == ui::Request::storage_app) {
             std::ofstream(kStorageChoice) << "app\n";
-        } else if (req.kind == Dashboard::Request::storage_hen) {
+        } else if (req.kind == ui::Request::storage_hen) {
             // Closed, for the HEN to be set up; the next start asks again.
             std::fflush(nullptr);
             sceSystemServiceLoadExec("exit", nullptr);
         }
-        if (req.kind == Dashboard::Request::unload || req.kind == Dashboard::Request::load) {
+        if (req.kind == ui::Request::unload || req.kind == ui::Request::load) {
             // Unloading in place leaves part of the model's GPU memory held
             // (about 5 GiB of a 6.8 GiB model, measured), so a model change
             // restarts the app: the system replaces the process (LoadExec on
             // our own eboot.bin, "Kill for LoadExec" in the log) and the new
             // one starts from the whole pool, with model.txt saying what to load.
-            std::ofstream(kChoice) << (req.kind == Dashboard::Request::load ? req.path : std::string("none")) << "\n";
-            if (req.kind == Dashboard::Request::load) {
+            const bool load = req.kind == ui::Request::load;
+            std::ofstream(kChoice) << (load ? req.path : std::string("none")) << "\n";
+            if (load) {
                 unlink(kArgs.c_str());  // the library's choice replaces a manual override
             }
-            std::printf("ps5lm-app: restarting for %s\n", req.kind == Dashboard::Request::load ? req.path.c_str() : "no model");
+            std::printf("veyra: restarting for %s\n", load ? req.path.c_str() : "no model");
             const bool loaded = !models.running.empty();
-            if (req.kind == Dashboard::Request::load) {
-                dash.set_busy(loaded ? "Switching models" : "Loading " + base_name(req.path),
-                              loaded ? "Unloading " + base_name(models.running) + ", then the app restarts with " + base_name(req.path)
-                                     : "The app restarts to give the model the whole memory");
+            if (load) {
+                screen.set_busy(loaded ? "Switching models" : "Loading " + model_name(req.path),
+                                loaded ? "Unloading " + model_name(models.running) + ", then the app restarts with " + model_name(req.path)
+                                       : "The app restarts to give the model the whole memory");
             } else {
-                dash.set_busy("Unloading " + base_name(models.running), "The app restarts without a model, about 30 seconds");
+                screen.set_busy("Unloading " + model_name(models.running), "The app restarts without a model");
             }
             restart_at = n + 3;  // three frames with the busy screen on the TV first
         }
@@ -1280,7 +1432,7 @@ int main(int, char **) {
             frame.overlay.clear();
             frame.glass = false;
             frame.glass_texture = renderer.glass_texture();
-            dash.draw(frame);
+            screen.draw(frame);
             renderer.begin();
             renderer.backdrop(frame.backdrop);
             renderer.draw(frame.scene);
@@ -1289,14 +1441,21 @@ int main(int, char **) {
             }
             renderer.draw(frame.overlay);
             display.present(renderer);
-            if (n % 60 == 45 && !take_request_file((kDir + "/screenshot").c_str()).empty()) {
+            if (n % 20 == 15 && !take_request_file((kDir + "/screenshot").c_str()).empty()) {
                 const bool ok = save_screen((kDir + "/screen.bmp").c_str(), display.width(), display.height());
-                std::printf("ps5lm-app: screenshot %s\n", ok ? "saved" : "failed");
+                std::printf("veyra: screenshot %s\n", ok ? "saved" : "failed");
             }
         }
+        const double work_ms = (hui::sys::monotonic_us() - now) / 1000.0;
         display.swap();
         if (n == 0) {
             sceSystemServiceHideSplashScreen();  // the first picture is up
+            std::printf("veyra: first picture after %.0f ms\n", since());
+        } else {
+            pace.add(work_ms, gap_ms);
+        }
+        if (n == 240) {
+            pace.report("of the start");
         }
         if (n % 60 == 0) {
             quit_if_asked();

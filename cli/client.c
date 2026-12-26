@@ -1,15 +1,17 @@
-/* veyra status and veyra claude: the side that talks to a server, on this computer, on another one or on a PS5.
+/* veyra status, veyra connect and veyra claude: the side that talks to a server, on this computer, on another one or on a PS5.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "cli.h"
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <netdb.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -116,6 +118,7 @@ static bool json_value(const char *json, const char *name, char *out, size_t roo
     return n > 0;
 }
 
+static void settings_path(char out[PATH_ROOM]);
 static bool read_key(const char *path, struct server *s) {
     FILE *f = fopen(path, "r");
     const bool ok = f && fgets(s->key, sizeof s->key, f);
@@ -189,7 +192,7 @@ static bool ask_server(const struct server *s, struct served *m, bool *busy) {
     free(body);
     code = get(s, "/v1/models", &body, &why);
     if (code == 401) {
-        fprintf(stderr, "veyra: %s needs its API key: set VEYRA_API_KEY, or give --key-file FILE\n", s->url);
+        fprintf(stderr, "veyra: %s needs its API key. Save it once with: veyra connect %s\nOr set VEYRA_API_KEY, or give --key-file FILE\n", s->url, s->url);
         free(body);
         return false;
     }
@@ -222,6 +225,97 @@ int cmd_status(int argc, char **argv) {
     if (!ask_server(&s, &m, &busy)) return 1;
     printf("server   %s\nengine   %s %s\nmodel    %s\ncontext  %ld tokens\nstate    %s\n", s.url, m.engine, m.version, m.model, m.context,
            busy ? "working on a request" : "ready");
+    return 0;
+}
+
+/* ----------------------------------------------------- remember a server */
+
+static void settings_path(char out[PATH_ROOM]) {
+    if (getenv("VEYRA_CONFIG")) snprintf(out, PATH_ROOM, "%s", getenv("VEYRA_CONFIG"));
+    else home_path(out, "veyra.conf");
+}
+
+/* Opens a file for writing that only this user can read, and makes the folders above it. */
+static FILE *create_private(const char *path) {
+    char folder[PATH_ROOM + 8];
+    snprintf(folder, sizeof folder, "%s", path);
+    for (char *p = folder + 1; *p; p++)
+        if (*p == '/' || *p == '\\') { const char was = *p; *p = '\0', mkdir(folder, 0755), *p = was; }
+    const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    FILE *f = fd < 0 ? NULL : fdopen(fd, "w");
+    if (!f) fprintf(stderr, "veyra: cannot write %s: %s\n", path, strerror(errno));
+    return f;
+}
+
+/* Puts the server into [client] of veyra.conf and leaves every other line as it is. */
+static bool save_client(const char *url, const char *key_file) {
+    char path[PATH_ROOM], line[2048], made[PATH_ROOM + 8], name[64], keys[PATH_ROOM + 16] = "";
+    settings_path(path);
+    snprintf(made, sizeof made, "%s.new", path);
+    if (key_file) snprintf(keys, sizeof keys, "key-file = %s\n", key_file);
+    FILE *out = create_private(made), *in = fopen(path, "r");
+    if (!out) { if (in) fclose(in); return false; }
+    bool here = false, done = false, ended = true;
+    while (in && fgets(line, sizeof line, in)) {
+        const char *s = line + strspn(line, " \t");
+        if (*s == '[') here = !strncmp(s, "[client]", 8);
+        else if (here && sscanf(s, "%63[a-z-]", name) == 1 && (!strcmp(name, "url") || !strcmp(name, "key-file"))) continue;
+        fputs(line, out);
+        ended = strchr(line, '\n') != NULL;
+        if (here && *s == '[' && !done) fprintf(out, "%surl = %s\n%s", ended ? "" : "\n", url, keys), done = ended = true;
+    }
+    if (!done) fprintf(out, "%s%s[client]\nurl = %s\n%s", ended ? "" : "\n", in ? "\n" : "", url, keys);
+    if (in) fclose(in);
+    const bool wrote = !ferror(out);
+    if (!fclose(out) && wrote && !rename(made, path)) return true;
+    fprintf(stderr, "veyra: cannot write %s: %s\n", path, strerror(errno));
+    return false;
+}
+
+int cmd_connect(int argc, char **argv) {
+    if (argc < 2 || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) {
+        puts("Usage: veyra connect ADDRESS [--key-file FILE]\n\n"
+             "Remembers a server for veyra claude and veyra status. ADDRESS is 192.168.1.20, 192.168.1.20:8081 or an http:// address;\n"
+             "the port is 8081 unless you give one. If the server wants a key, this asks for it. Veyra on a PS5 shows it on its\n"
+             "Network page. The key goes to a file that only you can read, the address below [client] in veyra.conf.\n\n"
+             "  --key-file  Take the key from this file instead, and remember the file");
+        return argc < 2 ? 2 : 0;
+    }
+    char url[300], file[PATH_ROOM] = "", where[PATH_ROOM];
+    struct server s = {0};
+    snprintf(url, sizeof url, "%s%s", strstr(argv[1], "://") ? "" : "http://", argv[1]);
+    if (argc == 4 && !strcmp(argv[2], "--key-file")) snprintf(file, sizeof file, "%s", argv[3]);
+    else if (argc != 2) { fprintf(stderr, "veyra connect: unknown option %s\n", argv[2]); return 2; }
+    if (!parse_url(url, &s) || (file[0] && !read_key(file, &s))) return 2;
+
+    const char *why = "";
+    char *body, line[256];
+    int code = get(&s, "/v1/models", &body, &why);
+    free(body);
+    for (int tries = 0; code == 401 && !file[0]; tries++) {
+        if (s.key[0]) fprintf(stderr, "The server does not accept that key.\n");
+        if (tries == 3) return 1;
+        printf("Key of %s: ", s.url), fflush(stdout);
+        if (!fgets(line, sizeof line, stdin)) { fprintf(stderr, "\nveyra: no key was given\n"); return 1; }
+        size_t n = 0;
+        for (const char *p = line; *p; p++) if (!isspace((unsigned char)*p) && n + 1 < sizeof s.key) s.key[n++] = *p;
+        s.key[n] = '\0';
+        code = get(&s, "/v1/models", &body, &why);
+        free(body);
+    }
+    struct served m;
+    bool busy;
+    if (!ask_server(&s, &m, &busy)) return 1; /* says what is wrong */
+    if (s.key[0] && !file[0]) {
+        home_path(file, "api-key");
+        FILE *f = create_private(file);
+        if (!f) return 1;
+        fprintf(f, "%s\n", s.key);
+        if (fclose(f)) { fprintf(stderr, "veyra: cannot write %s: %s\n", file, strerror(errno)); return 1; }
+    }
+    if (!save_client(s.url, file[0] ? file : NULL)) return 1;
+    settings_path(where);
+    printf("Connected to %s, which runs %s with %ld tokens of context.\nSaved in %s. Start Claude Code with: veyra claude\n", s.url, m.model, m.context, where);
     return 0;
 }
 

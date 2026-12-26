@@ -15,6 +15,7 @@ int vy_engine_job(int argc, char **argv);
 
 /* client.c: a running server, here or on another machine. */
 int cmd_status(int argc, char **argv);
+int cmd_connect(int argc, char **argv);
 int cmd_claude(int argc, char **argv);
 
 /* system.c: this computer. */

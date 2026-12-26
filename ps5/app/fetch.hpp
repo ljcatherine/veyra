@@ -9,7 +9,7 @@
 #include <functional>
 #include <string>
 
-namespace ps5lm {
+namespace veyra {
 
 struct FetchResult {
     int         status = -1;  // HTTP status, or -1 when the request did not go out
@@ -31,4 +31,4 @@ FetchResult https_get(const std::string & url, const std::string & range,
 // at a time: four threads making theirs at once crashed the app.
 int https_template();
 
-}  // namespace ps5lm
+}  // namespace veyra

@@ -1,7 +1,7 @@
-// Opt-in, bearer-protected control API for the NexusAI native app.
+// Opt-in, bearer-protected control API for the PS5 app.
 // No shell, file tool, model download or path-based load endpoint is exposed.
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "nexus_control.hpp"
+#include "control.hpp"
 extern "C" {
 #include "hash/sha256/sha256.h"
 }
@@ -23,15 +23,15 @@ extern "C" {
 #include <sys/time.h>
 #include <unistd.h>
 
-#if defined(NEXUS_CONTROL_REQUIRE_PROVISIONING_PIN)
-#if !defined(__PROSPERO__) && !defined(NEXUS_CONTROL_TEST_PLATFORM)
+#if defined(VEYRA_CONTROL_REQUIRE_PROVISIONING_PIN)
+#if !defined(__PROSPERO__) && !defined(VEYRA_CONTROL_TEST_PLATFORM)
 #error Provisioning-pin policy is restricted to the PS5 title.
 #endif
-#ifndef NEXUS_CONTROL_PROVISIONING_DIGEST
+#ifndef VEYRA_CONTROL_PROVISIONING_DIGEST
 #error A pin-enabled build requires an independently provisioned digest header.
 #endif
 namespace {
-constexpr char provisioning_record[] = NEXUS_CONTROL_PROVISIONING_DIGEST;
+constexpr char provisioning_record[] = VEYRA_CONTROL_PROVISIONING_DIGEST;
 constexpr bool canonical_provisioning_record() {
     if (sizeof(provisioning_record) != 72) return false;
     constexpr char prefix[] = "sha256:";
@@ -46,12 +46,12 @@ static_assert(canonical_provisioning_record(), "Invalid provisioning digest conf
 }
 #endif
 
-namespace ps5lm {
+namespace veyra {
 namespace {
 bool startup_failure(const char * stage, int error = 0) {
     // Fixed stage names and numeric errno only: never log the credential,
     // digest, caller-controlled path or HTTP headers.
-    std::printf("ps5lm-app: Nexus control unavailable stage=%s errno=%d\n", stage, error);
+    std::printf("veyra: control unavailable stage=%s errno=%d\n", stage, error);
     return false;
 }
 std::string json_string(const std::string & input) {
@@ -105,7 +105,7 @@ bool parse_token_hash(const std::string & text, std::array<unsigned char, 32> & 
     return true;
 }
 bool valid_bearer(const std::string & supplied) {
-    return supplied.size() >= 32 && supplied.size() <= 128 &&
+    return supplied.size() >= 20 && supplied.size() <= 128 &&
         std::all_of(supplied.begin(), supplied.end(), [](unsigned char c) {
             return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
                 (c >= '0' && c <= '9') || c == '-' || c == '_';
@@ -199,16 +199,16 @@ void response(int fd, int code, const std::string & body) {
 }
 } // namespace
 
-std::string NexusControl::model_id(const std::string & path) {
+std::string Control::model_id(const std::string & path) {
     // Stable ID across app restarts; only used to look up exact enumerated paths.
     uint64_t hash = 14695981039346656037ULL;
     for (const unsigned char c : path) { hash ^= c; hash *= 1099511628211ULL; }
     char id[17]; std::snprintf(id, sizeof(id), "%016llx", (unsigned long long)hash);
     return id;
 }
-NexusControl::~NexusControl() { stop(); }
+Control::~Control() { stop(); }
 
-bool NexusControl::start(const std::string & token_file, bool allow_lan, unsigned short port) {
+bool Control::start(const std::string & token_file, bool allow_lan, unsigned short port) {
     if (!stopped_ || thread_.joinable()) return startup_failure("already_started");
     struct stat token_stat{};
     const int token_fd = open(token_file.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
@@ -217,7 +217,7 @@ bool NexusControl::start(const std::string & token_file, bool allow_lan, unsigne
     const int stat_error = stat_result == 0 ? 0 : errno;
     const uid_t process_euid = geteuid();
     bool pinned_sandbox_metadata = false;
-#if defined(NEXUS_CONTROL_REQUIRE_PROVISIONING_PIN)
+#if defined(VEYRA_CONTROL_REQUIRE_PROVISIONING_PIN)
     // The title's mounted filesystem conceals owner/link metadata. This is
     // accepted only with an independently embedded approved digest, checked
     // below before any listener exists. It is not proof of filesystem ownership.
@@ -250,7 +250,7 @@ bool NexusControl::start(const std::string & token_file, bool allow_lan, unsigne
             struct stat path_stat{};
             const int path_result = lstat(token_file.c_str(), &path_stat);
             const int path_error = path_result == 0 ? 0 : errno;
-            std::printf("ps5lm-app: Nexus control path_identity result=%d errno=%d dev=%llu ino=%llu uid=%llu mode=%u size=%lld\n",
+            std::printf("veyra: control path_identity result=%d errno=%d dev=%llu ino=%llu uid=%llu mode=%u size=%lld\n",
                         path_result, path_error,
                         static_cast<unsigned long long>(path_stat.st_dev),
                         static_cast<unsigned long long>(path_stat.st_ino),
@@ -258,10 +258,10 @@ bool NexusControl::start(const std::string & token_file, bool allow_lan, unsigne
                         static_cast<unsigned>(path_stat.st_mode),
                         static_cast<long long>(path_stat.st_size));
             // Numeric OS user IDs are diagnostic metadata, not credentials.
-            std::printf("ps5lm-app: Nexus control ownership file_uid=%llu process_euid=%llu\n",
+            std::printf("veyra: control ownership file_uid=%llu process_euid=%llu\n",
                         static_cast<unsigned long long>(token_stat.st_uid),
                         static_cast<unsigned long long>(process_euid));
-            std::printf("ps5lm-app: Nexus control identity dev=%llu ino=%llu mode=%u gid=%llu size=%lld stat_bytes=%zu\n",
+            std::printf("veyra: control identity dev=%llu ino=%llu mode=%u gid=%llu size=%lld stat_bytes=%zu\n",
                         static_cast<unsigned long long>(token_stat.st_dev),
                         static_cast<unsigned long long>(token_stat.st_ino),
                         static_cast<unsigned>(token_stat.st_mode),
@@ -274,7 +274,7 @@ bool NexusControl::start(const std::string & token_file, bool allow_lan, unsigne
             for (size_t offset = 0; offset < 32; offset += 4) {
                 uint32_t word = 0;
                 std::memcpy(&word, metadata + offset, sizeof(word));
-                std::printf("ps5lm-app: Nexus control stat_word offset=%zu value=%u\n", offset, word);
+                std::printf("veyra: control stat_word offset=%zu value=%u\n", offset, word);
             }
             return startup_failure("credential_owner");
         }
@@ -283,7 +283,7 @@ bool NexusControl::start(const std::string & token_file, bool allow_lan, unsigne
     if (read_error) return startup_failure("credential_read", read_error);
     if (token_too_large || token_length == 0) return startup_failure("credential_size");
     std::string encoded_hash(token_bytes, token_length);
-#if defined(NEXUS_CONTROL_REQUIRE_PROVISIONING_PIN)
+#if defined(VEYRA_CONTROL_REQUIRE_PROVISIONING_PIN)
     // Every pin-configured startup is bound, including owner-valid files.
     // Require the exact provisioned record and EOF, rather than trimming data.
     if ((token_stat.st_mode & 07777) != 0600 || encoded_hash.size() != 72 ||
@@ -298,7 +298,7 @@ bool NexusControl::start(const std::string & token_file, bool allow_lan, unsigne
 #endif
     std::array<unsigned char, 32> expected_hash{};
     if (!parse_token_hash(encoded_hash, expected_hash)) return startup_failure("credential_format");
-#if defined(NEXUS_CONTROL_REQUIRE_PROVISIONING_PIN)
+#if defined(VEYRA_CONTROL_REQUIRE_PROVISIONING_PIN)
     std::array<unsigned char, 32> provisioned_hash{};
     if (!parse_token_hash(provisioning_record, provisioned_hash)) return startup_failure("credential_pin");
     unsigned int difference = 0;
@@ -306,6 +306,18 @@ bool NexusControl::start(const std::string & token_file, bool allow_lan, unsigne
         difference |= expected_hash[i] ^ provisioned_hash[i];
     if (difference != 0) return startup_failure("credential_pin");
 #endif
+    return listen_on(expected_hash, allow_lan, port);
+}
+
+bool Control::start_with_key(const std::string & key, bool allow_lan, unsigned short port) {
+    if (!stopped_ || thread_.joinable()) return startup_failure("already_started");
+    if (!valid_bearer(key)) return startup_failure("credential_format");
+    std::array<unsigned char, 32> hash{};
+    sha256_hash(hash.data(), reinterpret_cast<const unsigned char *>(key.data()), key.size());
+    return listen_on(hash, allow_lan, port);
+}
+
+bool Control::listen_on(const std::array<unsigned char, 32> & expected_hash, bool allow_lan, unsigned short port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return startup_failure("socket", errno);
     const int reuse = 1;
@@ -337,10 +349,10 @@ bool NexusControl::start(const std::string & token_file, bool allow_lan, unsigne
         restart_failed_ = false;
         pending_.reset();
     }
-    thread_ = std::thread(&NexusControl::serve, this);
+    thread_ = std::thread(&Control::serve, this);
     return true;
 }
-void NexusControl::stop() {
+void Control::stop() {
     stopped_ = true;
     if (thread_.joinable()) thread_.join();
     std::lock_guard<std::mutex> lock(mutex_);
@@ -348,30 +360,30 @@ void NexusControl::stop() {
     listener_ = -1;
     token_hash_.fill(0);
 }
-void NexusControl::set_log_files(std::string app, std::string llama) {
+void Control::set_log_files(std::string app, std::string llama) {
     std::lock_guard<std::mutex> lock(mutex_);
     app_log_ = std::move(app);
     llama_log_ = std::move(llama);
 }
-unsigned short NexusControl::port() const { std::lock_guard<std::mutex> lock(mutex_); return port_; }
-void NexusControl::publish(const Live & live, const std::vector<ModelRow> & models) {
+unsigned short Control::port() const { std::lock_guard<std::mutex> lock(mutex_); return port_; }
+void Control::publish(const Live & live, const std::vector<ModelRow> & models) {
     std::lock_guard<std::mutex> lock(mutex_);
     live_ = live;
     models_ = models;
 }
-std::optional<std::string> NexusControl::take_request() {
+std::optional<std::string> Control::take_request() {
     std::lock_guard<std::mutex> lock(mutex_);
     auto answer = pending_;
     pending_.reset();
     return answer;
 }
-void NexusControl::mark_restart_failed() {
+void Control::mark_restart_failed() {
     std::lock_guard<std::mutex> lock(mutex_);
     switching_ = false;
     restart_failed_ = true;
     pending_.reset();
 }
-void NexusControl::serve() {
+void Control::serve() {
     while (!stopped_) {
         fd_set set; FD_ZERO(&set);
         int fd;
@@ -389,7 +401,7 @@ void NexusControl::serve() {
         close(client);
     }
 }
-void NexusControl::handle(int fd) {
+void Control::handle(int fd) {
     std::string request;
     char buffer[1024];
     while (request.find("\r\n\r\n") == std::string::npos && request.size() <= 8192) {
@@ -413,6 +425,7 @@ void NexusControl::handle(int fd) {
         (method != "GET" && method != "POST")) {
         response(fd, 400, "{\"error\":\"invalid request\"}"); return;
     }
+    if (path.rfind("/v1/nexus/", 0) == 0) path.replace(0, 10, "/v1/control/");  // its name in NexusAI
     std::string supplied;
     bool auth_seen = false, has_body = false;
     for (std::string line; std::getline(lines, line);) {
@@ -443,7 +456,7 @@ void NexusControl::handle(int fd) {
         if (!auth_seen || !token_matches(token_hash_, supplied)) {
             reply(401, "{\"error\":\"unauthorized\"}"); return;
         }
-        if (path == "/v1/nexus/status" && method == "GET") {
+        if (path == "/v1/control/status" && method == "GET") {
             const bool ready = live_.state == ServerState::ready || live_.state == ServerState::generating;
             reply(200, "{\"state\":" + json_string(restart_failed_ ? "restart_failed" : (switching_ ? "switching" : state_name(live_.state))) +
                 ",\"model_id\":" + json_string(live_.model_file.empty() ? "" : model_id(live_.model_file)) +
@@ -459,9 +472,9 @@ void NexusControl::handle(int fd) {
                 ",\"load_progress\":" + (live_.load_progress < 0 ? "null" : json_number(live_.load_progress)) +
                 ",\"ready\":" + (ready && !switching_ && !restart_failed_ ? "true" : "false") + "}"); return;
         }
-        if (method == "GET" && path.rfind("/v1/nexus/logs/", 0) == 0) {
+        if (method == "GET" && path.rfind("/v1/control/logs/", 0) == 0) {
             // The caller picks a source name and a cursor, never a path.
-            const size_t prefix = std::string("/v1/nexus/logs/").size();
+            const size_t prefix = std::string("/v1/control/logs/").size();
             const size_t mark = path.find('?');
             const std::string source = path.substr(prefix, mark == std::string::npos ? mark : mark - prefix);
             long after = -1;
@@ -479,7 +492,7 @@ void NexusControl::handle(int fd) {
             lock.unlock(); // the file read stays off the mutex the main thread publishes under
             response(fd, 200, log_page(file, source, after)); return;
         }
-        if (path == "/v1/nexus/models" && method == "GET") {
+        if (path == "/v1/control/models" && method == "GET") {
             std::string body = "{\"models\":[";
             for (size_t i = 0; i < models_.size(); ++i) {
                 const auto & model = models_[i];
@@ -499,8 +512,8 @@ void NexusControl::handle(int fd) {
             }
             reply(200, body + "]}"); return;
         }
-        if (method == "POST" && (path == "/v1/nexus/models/unload" ||
-             (path.rfind("/v1/nexus/models/", 0) == 0 && path.size() == std::string("/v1/nexus/models/").size() + 16 + 5 &&
+        if (method == "POST" && (path == "/v1/control/models/unload" ||
+             (path.rfind("/v1/control/models/", 0) == 0 && path.size() == std::string("/v1/control/models/").size() + 16 + 5 &&
               path.substr(path.size()-5) == "/load"))) {
             if (switching_ || pending_) { reply(409, "{\"error\":\"model switch already pending\"}"); return; }
             // Never deliberately interrupt an inference the native app has
@@ -509,10 +522,10 @@ void NexusControl::handle(int fd) {
             if (live_.state == ServerState::generating) {
                 reply(409, "{\"error\":\"inference is active\"}"); return;
             }
-            const bool unload = path == "/v1/nexus/models/unload";
+            const bool unload = path == "/v1/control/models/unload";
             std::string chosen = "none";
             if (!unload) {
-                const std::string id = path.substr(std::string("/v1/nexus/models/").size(), 16);
+                const std::string id = path.substr(std::string("/v1/control/models/").size(), 16);
                 size_t matches = 0;
                 for (const auto & model : models_) {
                     if (model.fits && model_id(model.file) == id) { chosen = model.file; ++matches; }
@@ -530,4 +543,4 @@ void NexusControl::handle(int fd) {
         reply(method == "GET" || method == "POST" ? 404 : 405, "{\"error\":\"unknown endpoint\"}");
     }
 }
-} // namespace ps5lm
+} // namespace veyra

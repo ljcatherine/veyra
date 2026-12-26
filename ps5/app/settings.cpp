@@ -5,7 +5,7 @@
 
 #include <fstream>
 
-namespace ps5lm {
+namespace veyra {
 
 Settings load_settings(const char * path) {
     Settings      s;
@@ -27,6 +27,11 @@ Settings load_settings(const char * path) {
     s.download_dir  = j.value("download_dir", s.download_dir);
     s.kernel_log    = j.value("kernel_log", s.kernel_log);
     s.debug_report_seen = j.value("debug_report_seen", s.debug_report_seen);
+    s.startup_animation = j.value("startup_animation", s.startup_animation);
+    s.startup_sound  = j.value("startup_sound", s.startup_sound);
+    s.reduced_motion = j.value("reduced_motion", s.reduced_motion);
+    s.thinking       = j.value("thinking", s.thinking);
+    s.drafts         = j.value("drafts", s.drafts);
     return s;
 }
 
@@ -36,10 +41,12 @@ bool save_settings(const char * path, const Settings & s) {
         { "kv_type", s.kv_type },     { "sounds", s.sounds },       { "tools", s.tools },
         { "scratch_limit_gib", s.scratch_limit_gib }, { "download_dir", s.download_dir },
         { "kernel_log", s.kernel_log }, { "debug_report_seen", s.debug_report_seen },
+        { "startup_animation", s.startup_animation }, { "startup_sound", s.startup_sound },
+        { "reduced_motion", s.reduced_motion }, { "thinking", s.thinking }, { "drafts", s.drafts },
     };
     std::ofstream out(path);
     out << j.dump(2) << "\n";
     return (bool) out;
 }
 
-}  // namespace ps5lm
+}  // namespace veyra

@@ -139,6 +139,8 @@ static char *xstrndup(const char *s, size_t n) {
 }
 
 #include "veyra_version.h"
+#include "vy_status.h"
+#include "vy_experts.h"
 #include "q36_tool_json.h"
 
 static bool json_int(const char **p, int *out) {
@@ -6301,6 +6303,11 @@ struct server {
     uint64_t trace_seq;
 };
 
+static server *g_status_server;
+static uint64_t g_status_requests, g_status_read, g_status_written;
+static int g_status_used;
+static double g_status_write_tps, g_status_read_tps; /* written by one thread; a screen that reads half a double shows one odd number */
+
 static void server_inference_lock(server *s) {
     pthread_mutex_lock(&s->inference_mu);
 }
@@ -9290,6 +9297,11 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                req_flags[0] ? " " : "",
                req_flags,
                now_sec() - t0);
+    const int fresh = prompt_tokens > cached ? prompt_tokens - cached : 0;
+    __atomic_add_fetch(&g_status_requests, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_status_read, (uint64_t)fresh, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_status_used, q36_session_pos(slot->session), __ATOMIC_RELAXED);
+    if (fresh >= 16) g_status_read_tps = fresh / (now_sec() - t0);
     if (cold_store_len == prompt_for_sync->len) {
         if (server_kv_store_live_prefix(s, slot, prompt_for_sync, cold_store_len, "cold")) {
             kv_cache_note_store(slot, cold_store_len);
@@ -9362,6 +9374,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
         thinking_gates_tool_markers && thinking.inside;
     size_t think_recovery_scan_from = 0;
     int drawn = -1; /* the token that was drawn in place of a draft */
+    int noted = 0;  /* tokens that vy_server_status has counted */
     qwen_tool_decode_tracker qwen_tool_tracker;
     qwen_tool_decode_tracker_init(&qwen_tool_tracker);
 
@@ -9373,6 +9386,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
             snprintf(err, sizeof(err), "client disconnected");
             break;
         }
+        __atomic_add_fetch(&g_status_written, (uint64_t)(completion - noted), __ATOMIC_RELAXED), noted = completion;
         qwen_tool_decode_state qwen_tool_state = j->req.kind == REQ_CHAT && j->req.has_tools ?
             qwen_tool_tracker.decode : QWEN_TOOL_DECODE_OUTSIDE;
         const bool in_tool_call = qwen_tool_decode_state_is_tool(qwen_tool_state);
@@ -9696,6 +9710,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
         if (stop_decode) break;
     }
 
+    __atomic_add_fetch(&g_status_written, (uint64_t)(completion - noted), __ATOMIC_RELAXED);
+    __atomic_store_n(&g_status_used, q36_session_pos(slot->session), __ATOMIC_RELAXED);
+    if (completion >= 16) g_status_write_tps = completion / (now_sec() - decode_t0);
     server_generation_leave(s);
     if (g_stop_requested && strcmp(finish, "error") != 0) {
         finish = "error";
@@ -10009,7 +10026,13 @@ static void *worker_main(void *arg) {
     for (;;) {
         job *j = dequeue(s);
         if (!j) break;
+        pthread_mutex_lock(&s->mu);
+        s->slots[0].busy = true;
+        pthread_mutex_unlock(&s->mu);
         run_job(s, &s->slots[0], j);
+        pthread_mutex_lock(&s->mu);
+        s->slots[0].busy = false;
+        pthread_mutex_unlock(&s->mu);
     }
     return NULL;
 }
@@ -10231,6 +10254,47 @@ static bool send_models(server *s, int fd) {
 }
 
 /* GET /health: open without a key, so it says no more than that the engine answers and what it runs. */
+void vy_server_status(struct vy_status *out) {
+    memset(out, 0, sizeof *out);
+    server *s = __atomic_load_n(&g_status_server, __ATOMIC_ACQUIRE);
+    if (!s) return;
+    out->loaded = 1;
+    pthread_mutex_lock(&s->mu);
+    for (int i = 0; i < s->slot_count; i++) out->busy += s->slots[i].busy;
+    pthread_mutex_unlock(&s->mu);
+    out->context = q36_session_ctx(s->session), out->used = __atomic_load_n(&g_status_used, __ATOMIC_RELAXED);
+    out->requests = __atomic_load_n(&g_status_requests, __ATOMIC_RELAXED);
+    out->read = __atomic_load_n(&g_status_read, __ATOMIC_RELAXED), out->written = __atomic_load_n(&g_status_written, __ATOMIC_RELAXED);
+    out->read_tps = g_status_read_tps, out->write_tps = g_status_write_tps;
+#ifndef Q36_NO_GPU
+    uint64_t drafts[6];
+    vy_draft_stats(drafts);
+    out->drafts = drafts[1], out->kept = drafts[2];
+#endif
+    struct vy_experts *x = q36_engine_vy_experts(s->engine);
+    if (!x) return;
+    const struct vy_expert_stats e = vy_experts_stats(x, false);
+    out->asked = e.asked, out->missed = e.missed, out->bytes = e.bytes;
+    for (uint32_t i = 0; i < vy_experts_header(x)->layers; i++) {
+        const uint32_t slots = vy_experts_slots(x, i);
+        out->experts += VY_EXPERTS, out->held += slots < VY_EXPERTS ? slots : VY_EXPERTS;
+    }
+}
+
+void vy_server_stop(void) {
+    g_stop_requested = 1;
+    /* Closing a socket does not wake a thread that waits in accept() everywhere: a connection does. */
+    struct sockaddr_in at;
+    socklen_t len = sizeof at;
+    const int door = (int)g_listen_fd;
+    if (door < 0 || getsockname(door, (struct sockaddr *)&at, &len)) return;
+    at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return;
+    if (connect(fd, (struct sockaddr *)&at, sizeof at)) server_log(Q36_LOG_DEFAULT, "veyrad: could not wake the server to stop it");
+    close(fd);
+}
+
 static bool send_health(server *s, int fd) {
     buf b = {0};
     buf_puts(&b, "{\"status\":\"ok\",\"engine\":\"veyra\",\"version\":\"" VEYRA_VERSION "\",\"model\":");
@@ -11082,6 +11146,7 @@ int main(int argc, char **argv) {
     }
     g_listen_fd = lfd;
     server_log(Q36_LOG_DEFAULT, "veyrad: listening on http://%s:%d", cfg.host, cfg.port);
+    __atomic_store_n(&g_status_server, &s, __ATOMIC_RELEASE);
 
     while (!g_stop_requested) {
         int fd = accept(lfd, NULL, NULL);
@@ -11120,6 +11185,7 @@ int main(int argc, char **argv) {
         g_listen_fd = -1;
     }
 
+    __atomic_store_n(&g_status_server, NULL, __ATOMIC_RELEASE);
     server_log(Q36_LOG_DEFAULT, "veyrad: shutdown requested, draining requests");
     pthread_mutex_lock(&s.mu);
     s.stopping = true;

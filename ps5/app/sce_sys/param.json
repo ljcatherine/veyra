@@ -6,11 +6,11 @@
     "applicationDrmType": "free",
     "attribute": 0,
     "attribute2": 0,
-    "attribute3": 0,
-    "conceptId": "99747",
+    "attribute3": 4194304,
+    "conceptId": "99748",
     "contentBadgeType": 1,
-    "contentId": "UP9000-PPSA99747_00-NEXUSPS5LM000001",
-    "contentVersion": "01.008.003",
+    "contentId": "UP9000-PPSA99748_00-VEYRAENGINE00001",
+    "contentVersion": "01.000.000",
     "downloadDataSize": 16384,
     "gameIntent": {
         "permittedIntents": [
@@ -22,17 +22,20 @@
     "localizedParameters": {
         "defaultLanguage": "en-US",
         "en-US": {
-            "titleName": "NexusAI"
+            "titleName": "Veyra"
         }
     },
     "masterVersion": "01.00",
     "pubtools": {
-        "creationDate": "2026-08-31 00:00:00",
+        "creationDate": "2026-12-26 00:00:00",
         "loudnessSnd0": "-28.00",
         "toolVersion": "2.00"
     },
     "requiredSystemSoftwareVersion": "0x0000000000000000",
     "sdkVersion": "0x0000000000000000",
-    "titleId": "PPSA99747",
-    "versionFileUri": ""
+    "titleId": "PPSA99748",
+    "versionFileUri": "",
+    "kernel": {
+        "flexibleMemorySize": 268435456
+    }
 }

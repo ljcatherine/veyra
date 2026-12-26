@@ -1,6 +1,6 @@
 // The app's screen: an OpenGL 4.6 context on the TV through ps5-opengl's EGL,
 // opened in the order ps5-homebrew-ui's display_egl.cpp uses. The GL stack is
-// linked in as one object with only its API global (scripts/build-app.sh), so
+// linked in as one object with only its API global (ps5/app/build.sh), so
 // its Mesa does not meet RADV's.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -43,11 +43,11 @@ int __wrap_sceAgcInit(uint32_t flags) {
 
 // The GL runtime's thread_local context has an initialiser function the SDK
 // does not define; it has nothing to do (ProsperoAI's runtime_shims.c).
-void ps5lm_glapi_tls_context_init(void) __asm__("_ZTH23_mesa_glapi_tls_Context");
-void ps5lm_glapi_tls_context_init(void) {}
+void veyra_glapi_tls_context_init(void) __asm__("_ZTH23_mesa_glapi_tls_Context");
+void veyra_glapi_tls_context_init(void) {}
 }
 
-namespace ps5lm {
+namespace veyra {
 
 namespace {
 
@@ -66,7 +66,7 @@ EGLSurface g_surface = EGL_NO_SURFACE;
 EGLContext g_context = EGL_NO_CONTEXT;
 
 bool fail(const char * what) {
-    std::printf("ps5lm-app: display: %s failed (egl 0x%04x)\n", what, (unsigned) eglGetError());
+    std::printf("veyra: display: %s failed (egl 0x%04x)\n", what, (unsigned) eglGetError());
     return false;
 }
 
@@ -106,7 +106,7 @@ bool Display::open(int width, int height) {
     eglQuerySurface(g_display, g_surface, EGL_WIDTH, &width_);
     eglQuerySurface(g_display, g_surface, EGL_HEIGHT, &height_);
     eglSwapInterval(g_display, 1);
-    std::printf("ps5lm-app: display: egl %d.%d, %dx%d, %s\n", major, minor, width_, height_,
+    std::printf("veyra: display: egl %d.%d, %dx%d, %s\n", major, minor, width_, height_,
                 (const char *) glGetString(GL_RENDERER));
     return true;
 }
@@ -128,4 +128,4 @@ bool Display::swap() {
     return eglSwapBuffers(g_display, g_surface) == EGL_TRUE;
 }
 
-}  // namespace ps5lm
+}  // namespace veyra

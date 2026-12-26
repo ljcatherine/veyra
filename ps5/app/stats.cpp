@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "stats.hpp"
+#include "../../engine/src/vy_status.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
-#include <sys/statvfs.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -28,7 +28,7 @@ extern "C" int  sceKernelGetSocPowerConsumption(uint64_t * out, double reserved)
 extern "C" long sceKernelGetCpuFrequency(void);
 #endif
 
-namespace ps5lm {
+namespace veyra {
 
 namespace {
 
@@ -48,21 +48,10 @@ float soc_watts(uint64_t raw) {
     return mw >= 1000 && mw <= 350000 ? (float) (mw / 1000.0) : 0.0f;
 }
 
-// Free and total GiB of the filesystem holding `path`, or zeros.
-void space(const char * path, double * free, double * total) {
-    struct statvfs v = {};
-    if (statvfs(path, &v) != 0 || v.f_blocks == 0) {
-        *free = *total = 0;
-        return;
-    }
-    *free  = (double) v.f_bavail * v.f_frsize / kGiB;
-    *total = (double) v.f_blocks * v.f_frsize / kGiB;
-}
-
 }  // namespace
 
 namespace {
-std::string internal_name = "Internal storage", internal_models = "/data/PS5LM/models", internal_mount = "/user";
+std::string internal_name = "Internal storage", internal_models = "/data/veyra/models", internal_mount = "/user";
 }
 
 void set_internal_drive(std::string name, std::string models, std::string mount) {
@@ -89,7 +78,7 @@ std::vector<Drive> drives_from_metrics(const std::string & text) {
             out[0].total = total;
         } else if ((mount.rfind("/mnt/ext", 0) == 0 || mount.rfind("/mnt/usb", 0) == 0) && total >= 1.0) {
             // ponytail: drives under 1 GiB are left out (a USB stick's small partition)
-            out.push_back({ drive_name(mount), mount + "/PS5LM/models", free, total });
+            out.push_back({ drive_name(mount), mount + "/veyra/models", free, total });
         }
     }
     return out;
@@ -273,6 +262,8 @@ void StatsCollector::set_model(const Live & m) {
     live_.model_arch  = m.model_arch;
     live_.preset      = m.preset;
     live_.model_gib   = m.model_gib;
+    live_.engine      = m.engine;
+    live_.load_gib    = m.load_gib > 0 ? m.load_gib : m.model_gib + m.kv_gib;
     live_.ctx         = m.ctx;
     live_.kv_type     = m.kv_type;
     live_.kv_gib      = m.kv_gib;
@@ -306,11 +297,18 @@ void StatsCollector::run() {
     double last_busy = 0, last_tokens = 0, last_gen_s = 0;
     bool   have_last = false, last_working = false;
     double last_ptok = 0, last_psec = 0, last_decoded = 0;
+    vy_status own_last = {};
     for (;;) {
-        std::this_thread::sleep_for(std::chrono::seconds(1));
+        // The engine in this process: at work or not, looked at ten times a second.
+        vy_status own = {};
+        float     own_busy = 0;
+        for (int i = 0; i < 10; i++) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (ask_) ask_(&own), own_busy += own.busy ? 0.1f : 0;
+        }
         const double wall = now_s(), cpu = cpu_seconds();
 
-        const std::string m = http_get(port_, "/metrics");
+        const std::string m = ask_ ? std::string() : http_get(port_, "/metrics");
         const bool        up = !m.empty();
         const double busy_s = metric(m, "prompt_seconds_total") + metric(m, "tokens_predicted_seconds_total");
         const double tokens = metric(m, "tokens_predicted_total");
@@ -357,7 +355,7 @@ void StatsCollector::run() {
             logged = true;
             int t0 = -1000, t1 = -1000;
             const int r0 = sceKernelGetSocSensorTemperature(0, &t0), r1 = sceKernelGetCpuTemperature(&t1);
-            std::printf("ps5lm-app: sensors: soc rc 0x%x t %d, cpu rc 0x%x t %d, power raw %llu, cpu hz %ld\n", r0, t0,
+            std::printf("veyra: sensors: soc rc 0x%x t %d, cpu rc 0x%x t %d, power raw %llu, cpu hz %ld\n", r0, t0,
                         r1, t1, (unsigned long long) raw[0], hz);
         }
 #endif
@@ -369,11 +367,12 @@ void StatsCollector::run() {
         std::string p;  // ps5-exporter's metrics
         if (soc_t < -100) {
             p = http_get(9100, "/metrics");
-            // Not running: hand the bundled copy to elfldr, at start and then
-            // once a minute (elfldr may come later).
-            if (p.empty() && (long) (wall - start) % 60 == 1) {
-                const bool sent = send_payload("/app0/payloads/ps5-exporter.elf", 9021);
-                std::printf("ps5lm-app: ps5-exporter not running; %s\n",
+            // Not running: hand the bundled copy to elfldr, once. While there is
+            // no elfldr, look again every minute.
+            static bool sent = false;
+            if (p.empty() && !sent && (long) (wall - start) % 60 == 1) {
+                sent = send_payload("/app0/payloads/ps5-exporter.elf", 9021);
+                std::printf("veyra: ps5-exporter not running; %s\n",
                             sent ? "sent the bundled copy to elfldr" : "no elfldr on 9021 to load it");
             }
             if (!p.empty()) {
@@ -418,11 +417,25 @@ void StatsCollector::run() {
         live_.free_gib = free;
         live_.heap_gib = heap;
         live_.cpu_use  = (float) std::min(1.0, (cpu - last_cpu) / (dt * live_.cpus));
-        if (live_.state == ServerState::loading && load_base_ >= 0 && live_.model_gib + live_.kv_gib > 0) {
+        if (live_.state == ServerState::loading && load_base_ >= 0 && live_.load_gib > 0) {
             const double added = (pool - free) - load_base_;
-            live_.load_progress = (float) std::clamp(added / (live_.model_gib + live_.kv_gib), 0.0, 0.99);
+            live_.load_progress = (float) std::clamp(added / live_.load_gib, 0.0, 0.99);
         }
         push(live_.cpu_history, live_.cpu_use);
+        if (own.loaded) {
+            if (live_.state == ServerState::loading || live_.state == ServerState::ready || live_.state == ServerState::generating)
+                live_.state = own.busy ? ServerState::generating : ServerState::ready, live_.load_progress = -1;
+            live_.gpu_busy = std::min(1.0f, own_busy);
+            live_.gen_tps = have_last && dt > 0 ? (float) ((own.written - own_last.written) / dt) : 0;
+            live_.drive_mbps = have_last && dt > 0 ? (float) ((own.bytes - own_last.bytes) / dt / 1e6) : 0;
+            live_.prompt_tps = (float) own.read_tps, live_.answer_tps = (float) own.write_tps;
+            live_.tokens = own.written, live_.prompt_tokens = own.read, live_.requests = own.requests;
+            live_.ctx = (uint32_t) own.context, live_.ctx_used = (uint32_t) own.used;
+            live_.drafts_sent = own.drafts, live_.drafts_kept = own.kept;
+            live_.experts = own.experts, live_.experts_held = own.held;
+            live_.experts_asked = own.asked, live_.experts_missed = own.missed;
+            own_last = own, have_last = true;
+        }
         if (up) {
             if (live_.state == ServerState::loading || live_.state == ServerState::ready ||
                 live_.state == ServerState::generating) {
@@ -469,4 +482,4 @@ void StatsCollector::run() {
     }
 }
 
-}  // namespace ps5lm
+}  // namespace veyra

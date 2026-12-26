@@ -30,6 +30,7 @@ static const struct command {
     {"run", "Chat with a model, or answer one prompt with -p TEXT", veyra_run_main, ENGINE},
     {"serve", "Serve a model over HTTP: OpenAI, Responses and Anthropic APIs. The program veyrad does the same", veyra_serve_main, ENGINE},
     {"claude", "Start Claude Code with a Veyra server as its model", cmd_claude, PLAIN},
+    {"connect", "Remember a server on another machine, a PS5 for example, and its key", cmd_connect, PLAIN},
     {"status", "Ask a running server how it is doing", cmd_status, PLAIN},
     {"models", "List the models on this computer", cmd_models, PLAIN},
     {"doctor", "Check what this computer can run, and what is missing", cmd_doctor, PLAIN},
@@ -50,6 +51,7 @@ static void help(FILE *f) {
         "  veyra doctor\n"
         "  veyra run Qwen4-35B-A3B\n"
         "  veyra serve Qwen4-35B-A3B --ctx 32768\n"
+        "  veyra connect 192.168.1.20:8081\n"
         "  veyra claude\n\n"
         "Settings: %s\nModels:   %s (VEYRA_MODELS names other folders)\n", conf, models);
 }

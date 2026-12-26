@@ -1,11 +1,11 @@
-// PC preview of the PS5LM dashboard: the same drawing code as the console,
+// The app's screens on a computer: the same drawing code as the console,
 // rendered off-screen through Mesa's surfaceless EGL to PNG files, with
-// sample data shaped like a real run (Qwen 3.8 27B at 64k on the GPU).
+// sample data shaped like a real run. Nothing here is a measurement.
 //
-//   scripts/preview-app-ui.sh            writes build/app-preview/*.png
+//   ps5/app/preview.sh            writes build/app-preview/*.png
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "dashboard.hpp"
+#include "screen/app_ui.hpp"
 
 #include "core/save_file.hpp"
 #include "gfx/gl_program.hpp"
@@ -51,20 +51,22 @@ bool load_font(hui::gfx::Renderer & r, const std::string & path, hui::gfx::Font 
 }
 
 // A run as the console measured it: Qwen3.8-27B UD-Q2_K_XL, 64k, q4_0 cache.
+bool  g_veyra = true;
 float g_loading = -1;  // >= 0: draw the loading state at this progress
 
-ps5lm::Live sample(float seconds, bool generating) {
-    ps5lm::Live L;
-    L.state       = generating ? ps5lm::ServerState::generating : ps5lm::ServerState::ready;
+veyra::Live sample(float seconds, bool generating) {
+    veyra::Live L;
+    L.state       = generating ? veyra::ServerState::generating : veyra::ServerState::ready;
     L.address     = "192.168.1.19:8081";
     L.model_label = "Qwen3.8-27B-UD-Q2_K_XL";
     L.model_arch  = "qwen35";
     L.preset      = "Qwen 3.8";
     L.model_gib   = 9.15;
+    L.load_gib    = 9.9;
     L.ctx         = 65536;
     L.kv_type     = "q4_0";
     L.kv_gib      = 1.13;
-    L.model_file  = "/data/PS5LM/models/Qwen3.8-27B-UD-Q2_K_XL.gguf";
+    L.model_file  = "/data/veyra/models/Qwen3.8-27B-UD-Q2_K_XL.gguf";
     L.plan        = "64k context, q4_0 cache: 11.3 of 11.4 GiB";
     L.args = { "-m", L.model_file, "-ngl", "999", "-fit", "off", "-lm", "none", "-c", "65536", "-fa", "on",
                "-ctk", "q4_0", "-ctv", "q4_0", "-b", "256", "-ub", "64", "-np", "1", "-ctxcp", "1", "-cram", "0",
@@ -78,7 +80,7 @@ ps5lm::Live sample(float seconds, bool generating) {
     L.temps = { { "cpu", 54 }, { "soc0", 61 }, { "soc1", 60 }, { "soc2", 59 }, { "soc3", 62 }, { "soc4", 61 },
                 { "soc5", 60 }, { "soc6", 58 } };
     L.cpu_ghz     = 3.5f;
-    L.drives = { { "Internal storage", "/data/PS5LM/models", 8, 825 }, { "M.2 drive", "/mnt/ext0/PS5LM/models", 1520, 1863 }, { "USB drive", "/mnt/usb0/PS5LM/models", 455, 477 } };
+    L.drives = { { "Internal storage", "/data/veyra/models", 8, 825 }, { "M.2 drive", "/mnt/ext0/veyra/models", 1520, 1863 }, { "USB drive", "/mnt/usb0/veyra/models", 455, 477 } };
     L.pool_gib    = 11.44;
     L.free_gib    = 0.31;
     L.heap_gib    = 0.76;
@@ -108,8 +110,8 @@ ps5lm::Live sample(float seconds, bool generating) {
                              "needs 11.6 GiB with a 4k context; 11.0 GiB is free" };
     const double sizes[] = { 5.77, 7.80, 6.77, 9.15, 11.3 };
     for (int i = 0; i < 5; ++i) {
-        ps5lm::ModelRow m;
-        m.file = std::string("/data/PS5LM/models/") + files[i] + ".gguf";
+        veyra::ModelRow m;
+        m.file = std::string("/data/veyra/models/") + files[i] + ".gguf";
         m.drive = "Internal storage";
         m.label = files[i];
         m.plan = plans[i];
@@ -119,8 +121,8 @@ ps5lm::Live sample(float seconds, bool generating) {
         m.preset = i < 4 ? "Qwen 3.8" : "gpt-oss";
         L.models.push_back(m);
     }
-    ps5lm::ModelRow usb;
-    usb.file = "/mnt/usb0/PS5LM/models/Ornith-1.5-9B-Q4_K_M.gguf";
+    veyra::ModelRow usb;
+    usb.file = "/mnt/usb0/veyra/models/Ornith-1.5-9B-Q4_K_M.gguf";
     usb.label = "Ornith-1.5-9B-Q4_K_M";
     usb.plan = "64k context, q8_0 cache: 8.6 of 11.0 GiB";
     usb.preset = "Ornith 1.5";
@@ -128,19 +130,29 @@ ps5lm::Live sample(float seconds, bool generating) {
     usb.fits = true;
     usb.drive = "USB drive";
     L.models.push_back(usb);
-    usb.file = "/mnt/usb0/PS5LM/models/gemma-4-12b-it-Q3_K_M.gguf";
+    usb.file = "/mnt/usb0/veyra/models/gemma-4-12b-it-Q3_K_M.gguf";
     usb.label = "gemma-4-12b-it-Q3_K_M";
     usb.plan = "64k context, q8_0 cache: 9.1 of 11.0 GiB";
     usb.preset = "Gemma 4";
     usb.size_gib = 5.30;
     L.models.push_back(usb);
     if (g_loading >= 0) {
-        L.state = ps5lm::ServerState::loading;
+        L.state = veyra::ServerState::loading;
         L.load_progress = g_loading;
         L.free_gib = 11.03 - g_loading * (L.model_gib + L.kv_gib);
         L.gen_tps = 0;
         L.gpu_busy = 0;
     }
+    if (g_veyra) {
+        L.engine = "Veyra", L.model_label = "Qwen4-35B-A3B-UD-IQ3_XXS", L.preset = "Qwen 4", L.model_gib = 13.6, L.ctx = 32768, L.kv_type = "q8_0";
+        L.gen_tps = generating ? 78.4f : 0, L.prompt_tps = 212;
+        for (float & v : L.gen_history) v *= 3.8f;
+        L.drafts_sent = 5210, L.drafts_kept = 3604, L.experts = 10240, L.experts_held = 7420, L.experts_asked = 1843200, L.experts_missed = 21400, L.drive_mbps = generating ? 611 : 0;
+        veyra::ModelRow m = L.models[0];
+        m.label = L.model_label, m.file = "/data/veyra/models/Qwen4-35B-A3B-UD-IQ3_XXS/model.gguf", m.size_gib = 13.6, m.fits = m.current = m.veyra = true, m.plan = "32k context, q8_0 and q4_0 cache. The experts used most stay in memory, the others are read when needed.", m.preset = "Qwen 4";
+        for (auto & r : L.models) r.current = false;
+        L.models.insert(L.models.begin(), m);
+    } else L.engine = "llama.cpp";
     return L;
 }
 
@@ -179,24 +191,24 @@ int main(int argc, char ** argv) {
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
 
     hui::save::ensure_directory(out);
-    ps5lm::Dashboard dash(fonts);
-    ps5lm::Settings settings;
-    settings.default_model = "/data/PS5LM/models/Qwen3.8-27B-UD-Q2_K_XL.gguf";
+    veyra::ui::Ui dash(fonts);
+    veyra::Settings settings;
+    settings.default_model = "/data/veyra/models/Qwen3.8-27B-UD-Q2_K_XL.gguf";
     dash.set_settings(settings);
     std::vector<std::string> app_log, llama_log;
     for (int i = 0; i < 60; ++i) {
         app_log.push_back("[ps5-present-perf] calls=2500 failures=0 warmup_frames=30 idle_ms=0.000898 flip_ms=0.000889");
-        app_log.push_back("ps5lm-app: model Qwen3.8-27B-UD-IQ2_XXS.gguf (qwen35): 64k context, q8_0 cache: 9.9 of 11.0 GiB");
+        app_log.push_back("veyra-app: model Qwen3.8-27B-UD-IQ2_XXS.gguf (qwen35): 64k context, q8_0 cache: 9.9 of 11.0 GiB");
         llama_log.push_back("7.15.902.312 I slot print_timing: id  0 | task 646 | n_gen =    162, tg =  20.44 t/s");
     }
-    app_log.push_back("ps5lm-app: accept failed, errno 53");
+    app_log.push_back("veyra-app: accept failed, errno 53");
     app_log.push_back("W srv          stop: cancel task, id_task = 22182");
     dash.set_logs(app_log, llama_log);
-    ps5lm::MarketView mv;
+    veyra::MarketView mv;
     const char * ids[] = { "unsloth/Qwen3.8-27B-GGUF", "unsloth/gemma-4-E4B-it-GGUF", "bartowski/Llama-3.2-3B-Instruct-GGUF",
                            "ggml-org/gpt-oss-20b-GGUF", "unsloth/Qwen3.5-9B-GGUF", "bartowski/Mistral-7B-Instruct-v0.3-GGUF" };
     for (int i = 0; i < 6; ++i) {
-        ps5lm::MarketRepo r;
+        veyra::MarketRepo r;
         r.id = ids[i];
         r.downloads = 812000 / (i + 1);
         mv.repos.push_back(r);
@@ -208,7 +220,7 @@ int main(int argc, char ** argv) {
     const char * fplans[] = { "64k context, q8_0 cache: 9.9 of 11.0 GiB", "32k context, q4_0 cache: 10.8 of 11.0 GiB",
                               "too big: the weights alone need more than is free", "too big: the weights alone need more than is free" };
     for (int i = 0; i < 4; ++i) {
-        ps5lm::MarketFile f;
+        veyra::MarketFile f;
         f.name = fnames[i];
         f.bytes = (uint64_t) (fsz[i] * 1073741824.0);
         f.fits = ffits[i];
@@ -216,36 +228,36 @@ int main(int argc, char ** argv) {
         mv.repos[0].files.push_back(f);
     }
     {
-        ps5lm::Download d;
+        veyra::Download d;
         d.repo = "unsloth/Qwen3.8-27B-GGUF";
         d.file = "Qwen3.8-27B-UD-IQ2_XXS.gguf";
-        d.dir = "/data/PS5LM/models";
+        d.dir = "/data/veyra/models";
         d.bytes = (uint64_t) (6.8 * 1073741824.0);
         d.done = (uint64_t) (2.5 * 1073741824.0);
-        d.state = ps5lm::DownloadState::running;
+        d.state = veyra::DownloadState::running;
         d.mbps = 14.2;
         mv.downloads.push_back(d);
         d.file = "gemma-4-12b-it-Q4_K_M.gguf";
         d.repo = "unsloth/gemma-4-12b-it-GGUF";
-        d.dir = "/mnt/usb0/PS5LM/models";
+        d.dir = "/mnt/usb0/veyra/models";
         d.bytes = (uint64_t) (7.1 * 1073741824.0);
         d.done = 0;
         d.mbps = 0;
-        d.state = ps5lm::DownloadState::queued;
+        d.state = veyra::DownloadState::queued;
         mv.downloads.push_back(d);
         d.file = "Llama-3.2-3B-Instruct-Q4_K_M.gguf";
         d.repo = "bartowski/Llama-3.2-3B-Instruct-GGUF";
         d.bytes = 2019377696;
         d.done = 812000000;
-        d.state = ps5lm::DownloadState::retrying;
+        d.state = veyra::DownloadState::retrying;
         d.note = "Connection lost (sceHttp2ReadData 0x804101a3); trying again in 12 s, attempt 2";
         mv.downloads.push_back(d);
         d.file = "SmolLM2-135M-Instruct-F16.gguf";
         d.repo = "unsloth/SmolLM2-135M-Instruct-GGUF";
-        d.dir = "/data/PS5LM/models";
+        d.dir = "/data/veyra/models";
         d.bytes = d.done = 270885952;
-        d.state = ps5lm::DownloadState::done;
-        d.note = "Saved to /data/PS5LM/models/SmolLM2-135M-Instruct-F16.gguf";
+        d.state = veyra::DownloadState::done;
+        d.note = "Saved to /data/veyra/models/SmolLM2-135M-Instruct-F16.gguf";
         mv.downloads.push_back(d);
     }
     dash.set_market(mv);
@@ -264,7 +276,7 @@ int main(int argc, char ** argv) {
         }
     };
     const auto shot = [&](const char * name) {
-        ps5lm::DashboardFrame frame;
+        veyra::ui::Frame frame;
         frame.glass_texture = renderer.glass_texture();
         dash.draw(frame);
         renderer.begin();
@@ -301,96 +313,68 @@ int main(int argc, char ** argv) {
         return in;
     };
 
-    g_loading = 0.45f;
-    step(90, {}, false);
-    shot("00-loading");
-    g_loading = -1;
-    step(120, {}, true);
-    shot("01-dashboard");
-    // USAGE, POWER, then down to the Model tile.
-    step(20, nav(hui::Direction::right), true);
-    step(40, press(hui::Action::confirm), true);
-    shot("02a-usage");
-    step(30, press(hui::Action::back), true);
-    step(20, nav(hui::Direction::right), true);
-    step(40, press(hui::Action::confirm), true);
-    shot("02b-power");
-    step(30, press(hui::Action::back), true);
-    step(40, nav(hui::Direction::down), false);
-    shot("02-model-focus");
-    step(60, press(hui::Action::confirm), false);
-    shot("03-details");
-    step(60, press(hui::Action::north), false);
-    shot("03-library");
-    step(30, nav(hui::Direction::up), false);
-    shot("04-library-choose");
-    for (int i = 0; i < 3; ++i) {
-        step(25, nav(hui::Direction::down), false);
+    veyra::ChatView chat;
+    using hui::Action;
+    using hui::Direction;
+    using veyra::ui::Page;
+    dash.set_key("9f3c1a7e5b2d4860c1e4f7a39b5d8e02c6a1f4837d9e0b52a8c4d6e1f3b70925");  // made up
+
+    // The startup, at the moments of the storyboard.
+    dash.start(true);
+    float at = 0;
+    for (float want : { 0.30f, 0.70f, 0.95f, 1.36f, 1.60f, 2.10f, 2.60f, 2.80f, 3.00f }) {
+        while (at < want) step(1, {}, false), at += 1.0f / 60;
+        char name[32];
+        std::snprintf(name, sizeof(name), "00-startup-%.2f", want);
+        shot(name);
     }
-    shot("05-library-usb");
-    step(30, press(hui::Action::back), false);
-    step(40, press(hui::Action::page_next), false);
-    shot("06-settings");
-    step(20, press(hui::Action::confirm), false);
-    step(30, nav(hui::Direction::down), false);
-    shot("07-settings-row");
-    step(20, press(hui::Action::back), false);
-    step(20, nav(hui::Direction::down), false);
-    step(30, press(hui::Action::confirm), false);
-    shot("08-settings-model");
-    step(20, press(hui::Action::back), false);
-    step(20, nav(hui::Direction::down), false);
-    step(20, press(hui::Action::confirm), false);
-    step(20, nav(hui::Direction::down), false);
-    step(30, nav(hui::Direction::down), false);
-    shot("08-settings-chat");
-    step(20, press(hui::Action::back), false);
-    step(20, nav(hui::Direction::down), false);
-    step(20, press(hui::Action::confirm), false);
-    step(20, nav(hui::Direction::down), false);
-    step(20, nav(hui::Direction::down), false);
-    dash.set_debug_note("Saved ps5lm-debug-20261017-061500.txt");
-    step(30, nav(hui::Direction::none), false);
-    shot("08-settings-debug");
-    step(30, press(hui::Action::confirm), false);
-    shot("08-settings-debug-popup");
-    step(20, press(hui::Action::back), false);
-    step(20, nav(hui::Direction::down), false);
-    step(30, nav(hui::Direction::none), false);
-    shot("08-settings-kernel-log");
-    step(30, press(hui::Action::confirm), false);
-    shot("08-settings-kernel-log-popup");
-    step(20, press(hui::Action::back), false);
-    step(20, press(hui::Action::back), false);
-    step(40, press(hui::Action::page_next), false);
-    shot("09-logs");
-    step(30, press(hui::Action::north), false);
-    shot("10-logs-errors");
-    step(40, press(hui::Action::page_next), false);
-    shot("11-market");
-    step(30, press(hui::Action::confirm), false);
-    step(20, nav(hui::Direction::down), false);
-    shot("12-market-files");
-    dash.set_market(mv);
-    step(30, press(hui::Action::confirm), false);
-    shot("13-market-space");
-    step(30, press(hui::Action::confirm), false);
-    shot("14-market-confirm");
-    step(20, press(hui::Action::back), false);
-    step(30, press(hui::Action::page_next), false);
-    shot("15-downloads");
-    step(20, nav(hui::Direction::down), false);
-    step(20, nav(hui::Direction::down), false);
-    step(20, press(hui::Action::west), false);
-    shot("16-downloads-cancel");
-    dash.set_busy("Applying the new limits", "Planning every model again for 32k tokens and the q8_0 cache");
-    step(20, press(hui::Action::back), false);
-    shot("17-busy");
-    dash.set_busy("");
-    dash.ask_storage("PPSA99581", "16 GiB", "12.70");
-    step(30, nav(hui::Direction::none), false);
-    shot("18-storage");
-    step(30, nav(hui::Direction::down), false);
-    shot("19-storage-app");
+    step(40, {}, false);
+    shot("01-home-empty");
+    const char * titles[] = { "Why is the sky blue?", "A packing list for five days in the mountains", "Fix the off-by-one error in calc.py", "Explain mixture of experts" };
+    for (int i = 0; i < 9; i++) chat.history.push_back({ "c" + std::to_string(i), titles[i % 4], 1790000000LL - i * 90000, 2 + i });
+    dash.set_chat(chat);
+    step(60, {}, true);
+    shot("02-home");
+    for (int i = 0; i < 2; i++) step(12, nav(Direction::right), true);
+    step(30, nav(Direction::down), true);
+    shot("03-home-focus");
+    g_loading = 0.45f, step(30, {}, false), shot("04-home-loading"), g_loading = -1;
+    dash.go(Page::chat);
+    step(40, {}, false), shot("05-chat-empty");
+    chat.id = "c0", chat.title = titles[0];
+    chat.messages = { { "user", "Why is the sky blue, and why are sunsets red? Keep it short, and show me the formula.", "", "", 0, 0, true },
+        { "assistant", "## Rayleigh scattering\n\nAir molecules are much smaller than the wavelength of light, so they scatter **short wavelengths** far more than long ones.\n\n- Blue light reaches you from every part of the sky.\n- At sunset the light crosses much more air. The blue is gone by then, and red is left.\n\n```python\ndef scattering(wavelength_nm):\n    return (550 / wavelength_nm) ** 4\n\nprint(scattering(450) / scattering(650))  # about 4.4\n```\n\nSo violet scatters even more, but the sun sends less of it and our eyes see it badly.", "The user wants a short answer.", "", 164, 78.2f, true },
+        { "user", "And on Mars?", "", "", 0, 0, true },
+        { "assistant", "", "Mars has a thin atmosphere with fine iron oxide dust. The dust grains are about the size of visible wavelengths, so Mie scattering matters more than Rayleigh scattering. The daytime sky looks butterscotch, and near the sun at sunset it is blue.", "", 0, 0, false } };
+    chat.busy = true;
+    dash.set_chat(chat), step(40, {}, true), shot("06-chat");
+    chat.messages.back() = { "assistant", "The other way round: a **butterscotch** sky by day, and a blue glow around the sun at sunset.", "x", "", 31, 81, true };
+    chat.busy = false;
+    dash.set_chat(chat), step(40, {}, false);
+    step(40, press(Action::confirm), false);
+    for (Direction d : { Direction::right, Direction::right, Direction::down }) step(4, press(Action::confirm), false), step(4, nav(d), false);
+    shot("07-keyboard");
+    step(10, press(Action::back), false);
+    dash.go(Page::history), step(30, nav(Direction::down), false), shot("08-history");
+    step(30, press(Action::west), false), shot("09-history-delete"), step(10, press(Action::back), false);
+    dash.go(Page::models), step(40, {}, false), shot("10-library");
+    step(40, press(Action::jump_next), false), shot("11-discover");
+    step(40, press(Action::confirm), false), step(30, nav(Direction::down), false), shot("12-files");
+    dash.take_request(), dash.set_market(mv);
+    step(30, press(Action::confirm), false), shot("13-files-question"), step(10, press(Action::back), false);
+    step(40, press(Action::jump_next), false), shot("14-downloads");
+    dash.go(Page::performance), step(40, {}, true), shot("15-performance");
+    for (int i = 0; i < 3; i++) step(30, nav(Direction::down), true);
+    shot("16-performance-end");
+    dash.go(Page::system), step(40, {}, true), shot("17-system");
+    dash.go(Page::network), step(40, {}, true), step(10, nav(Direction::right), true), step(30, press(Action::confirm), true), shot("18-network");
+    dash.go(Page::diagnostics), step(40, {}, true), shot("19-diagnostics");
+    dash.go(Page::settings), step(40, {}, true), shot("20-settings");
+    for (int i = 0; i < 7; i++) step(12, nav(Direction::down), true);
+    step(40, {}, true), shot("21-settings-more");
+    dash.go(Page::about), step(40, {}, true), shot("22-about");
+    step(30, press(Action::back), true), shot("23-rail");
+    dash.set_busy("Switching models", "Unloading Qwen4-35B-A3B-UD-IQ3_XXS, then the app restarts with gpt-oss-20b-MXFP4"), step(30, {}, true), shot("24-busy"), dash.set_busy("");
+    dash.ask_storage("PPSA99748", "16 GiB", "14.40"), step(30, {}, true), shot("25-storage");
     return ok ? 0 : 1;
 }

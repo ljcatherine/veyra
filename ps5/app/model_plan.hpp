@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-namespace ps5lm {
+namespace veyra {
 
 struct ModelInfo {
     std::string path;
@@ -31,6 +31,8 @@ struct ModelInfo {
     uint32_t    full_attn_every = 1;   // 1: every layer is attention
     uint32_t    n_ctx_train     = 0;
     uint32_t    n_expert        = 0;   // 0: dense
+    bool        pack            = false; // a folder of "veyra job pack": model.gguf without the experts, which are beside it
+    uint64_t    resident_bytes  = 0;   // of a pack: model.gguf alone, always in memory
     uint64_t    state_bytes     = 0;   // recurrent state, all layers (f32)
     std::string mmproj;                // a vision projector beside the model, or empty
     uint64_t    mmproj_bytes    = 0;
@@ -82,8 +84,18 @@ struct Plan {
 // kv_force: one cache type ("f16", "q8_0", "q4_0") instead of the best that fits.
 Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap = 65536, const char * kv_force = nullptr);
 
-// Every .gguf in the given folders (not recursive), sorted by name. Split
-// files are listed by their first part only.
+// The plan for a pack on Veyra's own engine. The experts take the memory that is left, so there is no size that does not
+// fit, only one that leaves too few of them in memory. table: the n-gram table of a Qwen4, from find_table, or empty.
+Plan plan_pack(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const char * kv_force, bool drafts, const std::string & table);
+
+// Whether this path is the model.gguf of a pack, and the name to show for a model: the file's, or a pack's folder's.
+bool is_pack(const std::string & path);
+std::string model_name(const std::string & path);
+// The first n-gram table in the given folders or one below them (a file or a folder with "ngram" in its name), or empty.
+std::string find_table(const std::vector<std::string> & dirs);
+
+// Every .gguf in the given folders, sorted by name, and the packs one folder
+// below them. Split files are listed by their first part only.
 std::vector<std::string> find_models(const std::vector<std::string> & dirs);
 
-}  // namespace ps5lm
+}  // namespace veyra

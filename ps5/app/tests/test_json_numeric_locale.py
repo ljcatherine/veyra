@@ -13,8 +13,7 @@ import tempfile
 
 
 HERE = pathlib.Path(__file__).resolve().parent
-INTEGRATION = HERE.parent
-PATCH = INTEGRATION / "patches" / "0002-ps5-empty-locale-decimal.patch"
+PATCH = HERE.parent / "patches" / "llama.cpp" / "0006-empty-locale-decimal.patch"
 
 
 def call(command, **kwargs):
@@ -23,16 +22,16 @@ def call(command, **kwargs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("clone", type=pathlib.Path, help="Existing offline NexusAI build tree")
+    parser.add_argument("llama", type=pathlib.Path, help="llama.cpp at the pinned commit")
     args = parser.parse_args()
-    submodule = args.clone.resolve() / "third_party" / "llama.cpp"
+    submodule = args.llama.resolve()
     if not (submodule / "vendor" / "nlohmann" / "json.hpp").is_file():
-        parser.error("clone has no initialized pinned llama.cpp vendor source")
+        parser.error("no vendor/nlohmann/json.hpp there")
     original = call(["git", "-C", str(submodule), "show", "HEAD:vendor/nlohmann/json.hpp"])
     if original.returncode:
-        raise SystemExit("could not read pristine vendored JSON header from clone commit")
+        raise SystemExit("could not read pristine vendored JSON header from the commit")
 
-    with tempfile.TemporaryDirectory(prefix="ps5lm-json-locale-regression-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="veyra-json-locale-regression-") as tmp:
         tmp = pathlib.Path(tmp)
         for variant in ("pristine", "patched"):
             header = tmp / variant / "vendor" / "nlohmann" / "json.hpp"
@@ -48,7 +47,7 @@ def main():
             # optimized build and otherwise fails under -Werror.
             cmd = ["c++", "-std=c++17", "-O1", "-g0", "-Wall", "-Wextra", "-Werror"]
             if normal_locale:
-                cmd.append("-DNEXUSAI_TEST_NORMAL_LOCALE")
+                cmd.append("-DVEYRA_TEST_NORMAL_LOCALE")
             cmd += ["-I", str(tmp / variant / "vendor"), str(HERE / "json_numeric_locale.cpp"), "-o", str(exe)]
             compiled = call(cmd)
             if compiled.returncode:

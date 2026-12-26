@@ -13,7 +13,7 @@
 #include <thread>
 #include <vector>
 
-namespace ps5lm {
+namespace veyra {
 
 struct MarketFile {
     std::string name;            // "Qwen3.8-27B-UD-Q2_K_XL.gguf"
@@ -38,7 +38,7 @@ struct MarketJob {
 
 enum class DownloadState : uint8_t { queued, running, retrying, paused, failed, done };
 
-// A queued file. The queue is kept in /data/PS5LM/downloads.json, and the
+// A queued file. The queue is kept in downloads.json in the app's folder, and the
 // partial file (name.gguf.part) stays on disk, so a download carries on
 // after a dropped connection, a pause or the app restarting.
 struct Download : MarketJob {
@@ -64,7 +64,7 @@ struct MarketView {
 class Market {
   public:
     // budget_gib: GPU memory free before any model, for the fit column.
-    void start(double budget_gib);
+    void start(double budget_gib, std::string queue_file);
     MarketView snapshot();
 
     void search(const std::string & query);
@@ -97,4 +97,4 @@ class Market {
     std::atomic<int>  stop_{ 0 };         // 1 pause, 2 cancel the running download
 };
 
-}  // namespace ps5lm
+}  // namespace veyra

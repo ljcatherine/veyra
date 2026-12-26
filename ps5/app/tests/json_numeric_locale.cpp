@@ -10,7 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
-#ifndef NEXUSAI_TEST_NORMAL_LOCALE
+#ifndef VEYRA_TEST_NORMAL_LOCALE
 extern "C" struct lconv *localeconv(void) noexcept {
     static char empty[] = "";
     static struct lconv ps5_locale{};

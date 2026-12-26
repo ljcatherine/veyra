@@ -1,4 +1,4 @@
-// Nexus's opt-in model control surface. The console continues to run llama-server
+// The opt-in model control API. The console serves the model
 // on port 8081 and uses its established restart flow for a model switch.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
@@ -12,17 +12,19 @@
 #include <thread>
 #include <vector>
 
-namespace ps5lm {
-class NexusControl {
+namespace veyra {
+class Control {
   public:
-    NexusControl() = default;
-    ~NexusControl();
-    NexusControl(const NexusControl &) = delete;
-    NexusControl & operator=(const NexusControl &) = delete;
+    Control() = default;
+    ~Control();
+    Control(const Control &) = delete;
+    Control & operator=(const Control &) = delete;
 
     // Disabled unless a strong operator-provisioned token exists. Loopback is
     // the default; the LAN opt-in marker enables access from a private gateway.
     bool start(const std::string & token_file, bool allow_lan, unsigned short port = 8082);
+    // The same with the server's own API key as the token.
+    bool start_with_key(const std::string & key, bool allow_lan, unsigned short port = 8082);
     void stop();
     // Call before start(). The logs endpoint reads these two files and no others.
     void set_log_files(std::string app, std::string llama);
@@ -33,6 +35,7 @@ class NexusControl {
 
     static std::string model_id(const std::string & path);
   private:
+    bool listen_on(const std::array<unsigned char, 32> & token_hash, bool allow_lan, unsigned short port);
     void serve();
     void handle(int fd);
     mutable std::mutex mutex_;
@@ -48,4 +51,4 @@ class NexusControl {
     unsigned short port_ = 0;
     std::thread thread_;
 };
-} // namespace ps5lm
+} // namespace veyra

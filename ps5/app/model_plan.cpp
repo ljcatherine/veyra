@@ -10,7 +10,7 @@
 #include <cstring>
 #include <map>
 
-namespace ps5lm {
+namespace veyra {
 
 namespace {
 
@@ -56,6 +56,17 @@ struct Reader {
         return s;
     }
     void skip(uint64_t n) {
+        // A vocabulary is 100,000s of short strings, and every fseek() drops the buffer: 3 s a model on a PS5.
+        char passed[4096];
+        for (; f && n && n <= 65536; n -= std::min<uint64_t>(n, sizeof(passed))) {
+            if (const size_t k = std::min<uint64_t>(n, sizeof(passed)); std::fread(passed, 1, k, f) != k) {
+                bad = true;
+                return;
+            }
+        }
+        if (n == 0) {
+            return;
+        }
         if (f ? std::fseek(f, (long) n, SEEK_CUR) != 0 : pos + n > size) {
             bad = true;
         }
@@ -279,7 +290,19 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
 ModelInfo read_model_info(const std::string & path) {
     Reader r;
     r.f = std::fopen(path.c_str(), "rb");
+    std::vector<char> buffer(1u << 20);
+    if (r.f) {
+        std::setvbuf(r.f, buffer.data(), _IOFBF, buffer.size());
+    }
     ModelInfo m = parse_model_info(r, path, 0);
+    if (m.pack = is_pack(path); m.pack) {
+        m.file_name = model_name(path);
+        m.resident_bytes = m.file_bytes;
+        char part[16];
+        struct stat st = {};
+        for (int i = 0; std::snprintf(part, sizeof(part), "part-%03d", i), stat((path.substr(0, path.find_last_of('/') + 1) + part).c_str(), &st) == 0; i++) m.file_bytes += (uint64_t) st.st_size;
+        return m;
+    }
     m.mmproj = find_mmproj(path);
     if (!m.mmproj.empty()) {
         struct stat st = {};
@@ -416,33 +439,98 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
     return p;
 }
 
-std::vector<std::string> find_models(const std::vector<std::string> & dirs) {
+bool is_pack(const std::string & path) {
+    const size_t slash = path.find_last_of('/');
+    struct stat st = {};
+    return slash != std::string::npos && path.compare(slash, std::string::npos, "/model.gguf") == 0 &&
+           stat(path.c_str(), &st) == 0 && stat((path.substr(0, slash) + "/part-000").c_str(), &st) == 0;
+}
+
+std::string model_name(const std::string & path) {
+    std::string p = path;
+    if (is_pack(p)) {
+        p.resize(p.find_last_of('/'));
+        for (const std::string end : { "-experts", "-pack" })
+            if (p.size() > end.size() && p.compare(p.size() - end.size(), end.size(), end) == 0) p.resize(p.size() - end.size());
+        return p.substr(p.find_last_of('/') + 1);
+    }
+    p = p.substr(p.find_last_of('/') + 1);
+    if (p.size() > 5 && lower(p.substr(p.size() - 5)) == ".gguf") p.resize(p.size() - 5);
+    return p;
+}
+
+namespace {
+std::vector<std::string> names_in(const std::string & dir) {
     std::vector<std::string> out;
-    for (const auto & d : dirs) {
-        DIR * dir = opendir(d.c_str());
-        if (!dir) {
-            continue;
-        }
-        while (dirent * e = readdir(dir)) {
-            const std::string n = e->d_name;
-            if (n.size() < 6 || lower(n.substr(n.size() - 5)) != ".gguf" || n[0] == '.') {
-                continue;
-            }
-            // Split models: only the first part, which llama.cpp opens.
-            const auto split = n.find("-of-");
-            if (split != std::string::npos && n.find("-00001-of-") == std::string::npos) {
-                continue;
-            }
-            // Vision projectors are not models on their own.
-            if (lower(n).find("mmproj") != std::string::npos) {
-                continue;
-            }
-            out.push_back(d + "/" + n);
-        }
-        closedir(dir);
+    if (DIR * d = opendir(dir.c_str())) {
+        while (const dirent * e = readdir(d)) if (e->d_name[0] != '.') out.push_back(e->d_name);
+        closedir(d);
     }
     std::sort(out.begin(), out.end());
     return out;
 }
+bool is_model_file(const std::string & n) {
+    if (n.size() < 6 || lower(n.substr(n.size() - 5)) != ".gguf") return false;
+    return n.find("-of-") == std::string::npos || n.find("-00001-of-") != std::string::npos;  // of a split model, the first part
+}
+}  // namespace
 
-}  // namespace ps5lm
+std::string find_table(const std::vector<std::string> & dirs) {
+    struct stat st = {};
+    for (const auto & d : dirs)
+        for (const auto & n : names_in(d)) {
+            const std::string path = d + "/" + n;
+            if (lower(n).find("ngram") == std::string::npos) continue;
+            if (is_model_file(n) || stat((path + "/part-000").c_str(), &st) == 0) return path;
+            for (const auto & inner : names_in(path)) if (is_model_file(inner)) return path + "/" + inner;
+        }
+    return {};
+}
+
+Plan plan_pack(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const char * kv_force, bool drafts, const std::string & table) {
+    Plan p;
+    const std::string k = kv_force ? kv_force : "q8_0", v = kv_force ? kv_force : "q4_0";
+    // ponytail: 32k at most. A longer context costs experts in memory and with them speed; lift it when somebody needs it
+    p.ctx = std::min({ ctx_cap, 32768u, m.n_ctx_train ? m.n_ctx_train : 32768u });
+    p.kv_type = k == v ? k : k + " and " + v;
+    p.kv_gib = (kv_bytes_per_token(m, k) + kv_bytes_per_token(m, v)) / 2 * p.ctx / kGiB;
+    p.state_gib = m.state_bytes / kGiB;
+    p.reserve_gib = 1.0;  // buffers and the CPU side, as the engine keeps back on the console
+    p.weights_gib = m.resident_bytes / kGiB;
+    const double fixed = p.weights_gib + p.kv_gib + p.state_gib + p.reserve_gib, experts = (m.file_bytes - m.resident_bytes) / kGiB;
+    const double room = budget_gib - fixed;
+    char why[200];
+    if (m.arch != "qwen4exp" && m.arch != "qwen35moe") p.why = "the engine does not know this kind of model yet (" + m.arch + ")";
+    else if (m.arch == "qwen4exp" && table.empty()) p.why = "needs its n-gram table: copy the folder with ngram in its name next to it";
+    else if (room < 1.5) {
+        std::snprintf(why, sizeof(why), "leaves %.1f GiB for its experts; %.1f GiB is free", std::max(0.0, room), budget_gib);
+        p.why = why;
+    } else {
+        p.fits = true;
+        p.total_gib = fixed + std::min(room, experts);
+        std::snprintf(why, sizeof(why), "%uk context, %s cache. %s", p.ctx / 1024, p.kv_type.c_str(),
+                      room >= experts ? "All experts stay in memory." : "The experts it needs most stay in memory, the others are read from the drive.");
+        p.why = why;
+        p.args = { "-m", m.path, "--host", "0.0.0.0", "--port", "8081", "--ctx", std::to_string(p.ctx), "-ctk", k, "-ctv", v };
+        if (drafts) p.args.insert(p.args.end(), { "--mtp", "--mtp-draft", "4" });
+    }
+    return p;
+}
+
+std::vector<std::string> find_models(const std::vector<std::string> & dirs) {
+    std::vector<std::string> out;
+    for (const auto & d : dirs)
+        for (const auto & n : names_in(d)) {
+            const std::string low = lower(n);
+            if (is_pack(d + "/" + n + "/model.gguf")) out.push_back(d + "/" + n + "/model.gguf");
+            // Vision projectors and n-gram tables are not models on their own.
+            else if (is_model_file(n) && low.find("mmproj") == std::string::npos && low.find("ngram") == std::string::npos) out.push_back(d + "/" + n);
+        }
+    std::sort(out.begin(), out.end(), [](const std::string & a, const std::string & b) {
+        const std::string x = model_name(a), y = model_name(b);
+        return x != y ? x < y : a < b;
+    });
+    return out;
+}
+
+}  // namespace veyra

@@ -5,7 +5,7 @@ namespace hui::gfx {
 class Renderer;
 }
 
-namespace ps5lm {
+namespace veyra {
 
 // The TV, through ps5-opengl: one OpenGL 4.6 context, presented at vsync.
 class Display {
@@ -23,4 +23,4 @@ class Display {
     int height_ = 0;
 };
 
-}  // namespace ps5lm
+}  // namespace veyra

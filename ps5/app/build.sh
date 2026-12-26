@@ -1,244 +1,214 @@
 #!/usr/bin/env bash
-# Builds PS5LM's native app: llama-server with ggml-vulkan on RADV, as a title
-# folder (eboot.bin, sce_sys/param.json, sce_module/libc.prx) for
-# ShadowMountPlus, in build/app-ps5/title/<TITLE_ID>. The icon and the
-# backgrounds come from ps5/app/sce_sys (sources in its source/ folder).
+# Builds Veyra's PS5 title into build/app-ps5/title/<title ID>: the app and its screen, Veyra's engine, and llama.cpp's
+# server for the models Veyra's engine does not run, all on RADV. ps5/toolchain/local.sh makes everything this needs;
+# afterwards this script alone rebuilds the title. What takes long and seldom changes (llama.cpp, the OpenGL driver, the
+# interface kit) stays in VEYRA_WORK/app/build. VEYRA_CONTROL_PIN names a header with the digest of the one control token
+# to accept.
 #
-# Needs PS5_Vulkan next to its forks (.deps/src: PS5_Vulkan, PS5_Mesa,
-# PS5_PayloadSDK), set up with its tools/setup-native-dependencies.sh,
-# tools/build-radv.sh release and `make app` (for the host tool and libc.prx).
-#
-#   scripts/build-app.sh            configure, build and package
+# The link follows PS5_Vulkan's tools/build-radv-title.sh (Mihawk-99) and PS5LM Plus's build-app.sh, both GPL-3.0.
+# SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 
-root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-vk=${PS5_VULKAN_ROOT:-$root/.deps/src/PS5_Vulkan}
-sdk="$vk/.deps/native/ps5-payload-sdk"
-radv="$vk/.deps/native/radv-release"
-archive="$radv/lib/libvulkan_radeon.ps5.a"
-tool="$vk/build/host/ps5-native-tool"
-llama="$root/third_party/llama.cpp"
-out="$root/build/app-ps5"
-headers="$root/.deps/ps5-vk-headers"
-glsdk=${PS5_OPENGL_SDK:-$root/.deps/ps5-opengl/ps5-opengl-sdk-1.0.0/sdk}
-sce_sys="$root/ps5/app/sce_sys"
-param="$sce_sys/param.json"
-
-for f in "$archive" "$tool" "$vk/runtime/libc.prx" "$sdk/bin/prospero-lld" "$glsdk/lib/libPS5OpenGL.a"; do
-    [ -e "$f" ] || { echo "build-app: missing $f" >&2; exit 2; }
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+export VEYRA_WORK=${VEYRA_WORK:-$HOME/veyra-ps5build/work}
+W=$VEYRA_WORK vk=$VEYRA_WORK/src/PS5_Vulkan app=$root/ps5/app
+sdk=$vk/.deps/native/ps5-payload-sdk tool=$vk/build/host/ps5-native-tool
+# Our build of the driver (ps5/driver/build.sh) if it is there, else the pinned one.
+[[ -n ${RADV_DIR:-} || ! -d $W/radv-veyra/lib ]] || RADV_DIR=$W/radv-veyra
+radv=${RADV_DIR:-$vk/.deps/native/radv-release}
+archive=$radv/lib/libvulkan_radeon.ps5.a
+glsdk=${PS5_OPENGL_SDK:-$W/ps5-opengl/build/sdk/ps5-opengl-gl46}
+llama=$W/app/third_party/llama.cpp kit=$W/app/third_party/ps5-homebrew-ui
+cache=$W/app/build out=$root/build/app-ps5 obj=$root/build/app-ps5/obj headers=$W/app/build/vk-headers
+if [[ -d $W/mamba/envs/ps5 ]]; then
+    export PATH=$W/shim:$W/mamba/envs/ps5/bin:/usr/bin:/bin LD_LIBRARY_PATH=$W/mamba/envs/ps5/lib
+fi
+export PS5_PAYLOAD_SDK=$sdk PS5_VULKAN_ROOT=$vk
+for f in "$archive" "$tool" "$vk/runtime/libc.prx" "$sdk/bin/prospero-lld" "$glsdk/lib/libPS5OpenGL.a" "$llama/CMakeLists.txt" "$kit/src"; do
+    [[ -e $f ]] || { echo "ps5/app: missing $f: run ps5/toolchain/local.sh" >&2; exit 2; }
 done
-export PS5_PAYLOAD_SDK="$sdk" PS5_VULKAN_ROOT="$vk"
+mkdir -p "$obj" "$out/stubs" "$cache/gl" "$cache/kit"
+cc() { sh "$app/ps5cc" -march=znver2 -O2 -ffunction-sections -fdata-sections "$@"; }
+cxx() { sh "$app/ps5cxx" -march=znver2 -std=c++20 -O2 -ffunction-sections -fdata-sections -fexceptions -fcxx-exceptions "$@"; }
 
-# radv-link.sh takes Clang's builtins from <resource dir>/lib/linux/, where
-# Debian and Arch put them; Fedora keeps them under the target triple. A clang
-# that reports a resource dir with that layout covers both.
-builtins=$(clang --print-file-name=libclang_rt.builtins.a)
-[ -f "$builtins" ] || builtins="$(clang --print-resource-dir)/lib/linux/libclang_rt.builtins-x86_64.a"
-shim="$root/.deps/clang-shim"
-mkdir -p "$shim/resource/lib/linux"
-ln -sf "$builtins" "$shim/resource/lib/linux/libclang_rt.builtins-x86_64.a"
-printf '#!/bin/sh\n[ "$1" = --print-resource-dir ] && { echo "%s"; exit 0; }\nexec clang "$@"\n' \
-    "$shim/resource" > "$shim/clang"
-chmod +x "$shim/clang"
+# ---- what seldom changes
 
-# The Vulkan and SPIR-V headers, copied out of the host's /usr/include so the
-# cross build never sees the host's libc headers next to them.
-if [ ! -f "$headers/include/vulkan/vulkan.hpp" ]; then
+# The Vulkan and SPIR-V headers by themselves, so that the cross build never sees the host's libc headers beside them.
+if [[ ! -f $headers/include/vulkan/vulkan.hpp ]]; then
+    from=${VEYRA_HOST_INCLUDE:-$W/mamba/envs/ps5/include}
+    [[ -d $from/vulkan ]] || from=/usr/include
     mkdir -p "$headers/include" "$headers/cmake"
-    cp -r /usr/include/vulkan /usr/include/vk_video /usr/include/spirv "$headers/include/"
-    cat > "$headers/cmake/SPIRV-HeadersConfig.cmake" <<EOF
-add_library(SPIRV-Headers::SPIRV-Headers INTERFACE IMPORTED)
-set_target_properties(SPIRV-Headers::SPIRV-Headers PROPERTIES
-    INTERFACE_INCLUDE_DIRECTORIES "$headers/include")
-set(SPIRV-Headers_FOUND TRUE)
-EOF
+    cp -r "$from"/{vulkan,vk_video,spirv} "$headers/include/"
+    printf 'add_library(SPIRV-Headers::SPIRV-Headers INTERFACE IMPORTED)\nset_target_properties(SPIRV-Headers::SPIRV-Headers PROPERTIES\n    INTERFACE_INCLUDE_DIRECTORIES "%s")\nset(SPIRV-Headers_FOUND TRUE)\n' \
+        "$headers/include" > "$headers/cmake/SPIRV-HeadersConfig.cmake"
 fi
 
-# The PS5 changes to llama.cpp (patches/), as scripts/build-llama.sh applies them.
-for p in "$root"/patches/*.patch; do
-    git -C "$llama" apply --reverse --check "$p" 2>/dev/null || git -C "$llama" apply "$p"
-done
-
-flags="-DSUBPROCESS_HAVE_CWD=0 -I$headers/include"
-# llama.cpp throws, catches and uses dynamic_cast; the PS5 target turns
-# exceptions and RTTI off by default.
-cxxflags="$flags -fexceptions -fcxx-exceptions -frtti"
-cmake -S "$llama" -B "$out/llama" -G Ninja \
-    -DCMAKE_TOOLCHAIN_FILE="$root/ps5/app/toolchain.cmake" \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$cxxflags" \
-    -DBUILD_SHARED_LIBS=OFF -DGGML_BACKEND_DL=OFF -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=OFF \
-    -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON -DGGML_AVX512=OFF \
-    -DGGML_OPENMP=OFF -DGGML_CCACHE=OFF -DGGML_VULKAN=ON \
-    -DVulkan_INCLUDE_DIR="$headers/include" -DVulkan_LIBRARY="$archive" \
-    -DVulkan_GLSLC_EXECUTABLE="$(command -v glslc)" -DSPIRV-Headers_DIR="$headers/cmake" \
-    -DMATH_LIBRARY=SceLibcInternal \
-    -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
-    -DLLAMA_BUILD_UI=ON -DLLAMA_USE_PREBUILT_UI=OFF \
-    -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON > "$out.configure.log" 2>&1 ||
-    { tail -30 "$out.configure.log" >&2; exit 1; }
-cmake --build "$out/llama" --target llama-server-impl
-
-# The app's own objects, and the title's start code from PS5_Vulkan.
-obj="$out/obj"
-mkdir -p "$obj" "$out/stubs"
-cxx() { "$root/ps5/app/ps5cxx" -std=c++17 -O2 -ffunction-sections -fdata-sections "$@"; }
-cxx -std=c++20 -fexceptions -fcxx-exceptions -frtti -I "$headers/include" -I "$llama/ggml/include" -I "$root/third_party/ps5-homebrew-ui/src" \
-    -I "${PS5_OPENGL_SDK:-$root/.deps/ps5-opengl/ps5-opengl-sdk-1.0.0/sdk}/include" -DGL_GLEXT_PROTOTYPES=1 \
-    -c "$root/ps5/app/main.cpp" -o "$obj/main.o"
-nexus_control_pin_flags=()
-if [[ -n "${NEXUS_PS5_CONTROL_PIN_HEADER:-}" ]]; then
-    [[ -f "$NEXUS_PS5_CONTROL_PIN_HEADER" && ! -L "$NEXUS_PS5_CONTROL_PIN_HEADER" &&
-       "$(stat -c %u "$NEXUS_PS5_CONTROL_PIN_HEADER")" == "$(id -u)" &&
-       "$(stat -c %a "$NEXUS_PS5_CONTROL_PIN_HEADER")" == 600 ]] || {
-        echo "build-app: provisioning header must be an owner-private regular file" >&2; exit 2;
-    }
-    nexus_control_pin_flags=(-DNEXUS_CONTROL_REQUIRE_PROVISIONING_PIN=1 -include "$NEXUS_PS5_CONTROL_PIN_HEADER")
+# llama.cpp with our patches, built again when the commit or a patch changes.
+stamp=$({ git -C "$llama" rev-parse HEAD; cat "$app"/patches/llama.cpp/*.patch; } | sha256sum | cut -d' ' -f1)
+if [[ $(cat "$cache/llama.stamp" 2> /dev/null) != "$stamp" ]]; then
+    git -C "$llama" checkout -q -- .
+    for p in "$app"/patches/llama.cpp/*.patch; do git -C "$llama" apply "$p"; done
+    flags="-DSUBPROCESS_HAVE_CWD=0 -I$headers/include"
+    # It throws, catches and uses dynamic_cast; the PS5 target turns exceptions and RTTI off by default.
+    cmake -S "$llama" -B "$cache/llama" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$app/toolchain.cmake" -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags -fexceptions -fcxx-exceptions -frtti" \
+        -DBUILD_SHARED_LIBS=OFF -DGGML_BACKEND_DL=OFF -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=OFF \
+        -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON -DGGML_AVX512=OFF \
+        -DGGML_OPENMP=OFF -DGGML_CCACHE=OFF -DGGML_VULKAN=ON \
+        -DVulkan_INCLUDE_DIR="$headers/include" -DVulkan_LIBRARY="$archive" \
+        -DVulkan_GLSLC_EXECUTABLE="$(command -v glslc)" -DSPIRV-Headers_DIR="$headers/cmake" -DMATH_LIBRARY=SceLibcInternal \
+        -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+        -DLLAMA_BUILD_UI=ON -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON \
+        > "$cache/llama.log" 2>&1 || { tail -30 "$cache/llama.log" >&2; exit 1; }
+    cmake --build "$cache/llama" --target llama-server-impl
+    echo "$stamp" > "$cache/llama.stamp"
 fi
-cxx -std=c++20 -fexceptions -fcxx-exceptions -I "$llama/vendor" "${nexus_control_pin_flags[@]}" -c "$root/ps5/app/nexus_control.cpp" -o "$obj/nexus_control.o"
-cxx -fexceptions -fcxx-exceptions -c "$root/ps5/app/model_plan.cpp" -o "$obj/model_plan.o"
-cxx -std=c++20 -fexceptions -fcxx-exceptions -I "$llama/vendor" -c "$root/ps5/app/settings.cpp" -o "$obj/settings.o"
-cxx -std=c++20 -fexceptions -fcxx-exceptions -c "$root/ps5/app/fetch.cpp" -o "$obj/fetch.o"
-cxx -std=c++20 -fexceptions -fcxx-exceptions -I "$llama/vendor" -c "$root/ps5/app/market.cpp" -o "$obj/market.o"
-"$root/ps5/app/ps5cc" -O2 -I "$llama/vendor/hash" -c "$llama/vendor/hash/sha256/sha256.c" -o "$obj/sha256.o"
-"$root/ps5/app/ps5cc" -O2 -c "$root/ps5/app/compat_app.c" -o "$obj/compat_app.o"
-# In an archive, so --exclude-libs keeps them local: a stub module defines some
-# of the same names, and lld would otherwise export ours to interpose them,
-# which the title converter refuses.
-rm -f "$obj/libps5app_compat.a"
-"$sdk/bin/llvm-ar" rcs "$obj/libps5app_compat.a" "$obj/compat_app.o"
-cxx -std=c++20 -fno-exceptions -fno-rtti -c "$vk/tooling/native/app_crt.cpp" -o "$obj/app_crt.o"
-cxx -std=c++20 -fexceptions -fcxx-exceptions -c "$root/ps5/app/cpp_runtime.cpp" -o "$obj/app_cpp_runtime.o"
 
-# The screen: ps5-opengl (EGL, OpenGL 4.6) is a Mesa of its own, and shares
-# thousands of symbol names with RADV's. Linked into one object with only the
-# GL and EGL API left global, the two never meet. Rebuilt when the SDK changes.
-gl="$out/gl/gl_api.o"
-if [ ! -f "$gl" ] || [ "$glsdk/lib/libPS5OpenGL.a" -nt "$gl" ]; then
-    mkdir -p "$out/gl"
+# The screen: ps5-opengl (EGL, OpenGL 4.6) is a Mesa of its own, and shares thousands of symbol names with RADV's. Linked
+# into one object with only the GL and EGL functions left global, the two never meet.
+gl=$cache/gl/gl_api.o
+if [[ ! -f $gl || $glsdk/lib/libPS5OpenGL.a -nt $gl ]]; then
     gllibs=()
-    for l in $(sed -n '/GROUP (/,/)/p' "$glsdk/lib/libPS5OpenGL.a" | grep -oE 'lib[a-z0-9_.]+\.a'); do
-        gllibs+=("$glsdk/lib/$l")
-    done
-    "$sdk/bin/llvm-nm" --defined-only -g "$glsdk/lib/libps5_opengl_core33.a" "$glsdk/lib/libglapi_bridge.a" \
-        "$glsdk/lib/libglapi.a" 2>/dev/null | awk 'NF>=3 && $2 ~ /[TW]/ {print $3}' |
-        grep -E '^(gl|egl)[A-Z]|^ps5_opengl' | sort -u > "$out/gl/api.txt"
+    for l in $(sed -n '/GROUP (/,/)/p' "$glsdk/lib/libPS5OpenGL.a" | grep -oE 'lib[a-z0-9_.]+\.a'); do gllibs+=("$glsdk/lib/$l"); done
+    "$sdk/bin/llvm-nm" --defined-only -g "$glsdk"/lib/lib{ps5_opengl_core33,glapi_bridge,glapi}.a 2> /dev/null |
+        awk 'NF>=3 && $2 ~ /[TW]/ {print $3}' | grep -E '^(gl|egl)[A-Z]|^ps5_opengl' | sort -u > "$cache/gl/api.txt"
     us=()
-    while read -r name; do us+=(-u "$name"); done < "$out/gl/api.txt"
-    "$sdk/bin/ld.lld" -r "${us[@]}" -u ps5_agc_gate2_run --start-group "${gllibs[@]}" --end-group \
-        -o "$out/gl/gl_all.o"
-    "$sdk/bin/llvm-objcopy" --keep-global-symbols="$out/gl/api.txt" "$out/gl/gl_all.o" "$gl"
-    rm -f "$out/gl/gl_all.o" "$out/gl/libps5lm_gl.a"
-    # In an archive, so --exclude-libs keeps the API local: SDK stub modules
-    # define EGL names too, and lld would export ours to interpose them.
-    "$sdk/bin/llvm-ar" rcs "$out/gl/libps5lm_gl.a" "$gl"
+    while read -r name; do us+=(-u "$name"); done < "$cache/gl/api.txt"
+    "$sdk/bin/ld.lld" -r "${us[@]}" -u ps5_agc_gate2_run --start-group "${gllibs[@]}" --end-group -o "$cache/gl/all.o"
+    "$sdk/bin/llvm-objcopy" --keep-global-symbols="$cache/gl/api.txt" "$cache/gl/all.o" "$gl"
+    rm -f "$cache/gl/all.o"
 fi
-# The dashboard: ps5-homebrew-ui's kit (gfx, ui, core, audio and its console
-# platform layer, without its shell, designs or demo), drawn through ps5-opengl.
-kit="$root/third_party/ps5-homebrew-ui"
-kitflags=(-std=c++20 -O2 -ffunction-sections -fdata-sections -DGL_GLEXT_PROTOTYPES=1 -I "$kit/src" -I "$kit/third_party"
-    -I "$glsdk/include" -I "$root/ps5/app")
-mkdir -p "$obj/kit"
-mapfile -t kit_sources < <(find "$kit/src/gfx" "$kit/src/ui" "$kit/src/core" "$kit/src/audio" "$kit/src/third_party" \
-    "$kit/src/platform/ps5" -type f \( -name '*.cpp' -o -name '*.c' \) ! -name display_egl.cpp | sort)
-kit_objects=()
-for src in "${kit_sources[@]}"; do
-    o="$obj/kit/$(echo "${src#"$kit/src/"}" | tr '/' '_').o"
-    kit_objects+=("$o")
-    [ -f "$o" ] && [ "$o" -nt "$src" ] && continue
-    if [[ $src == *.c ]]; then
-        "$root/ps5/app/ps5cc" -std=c11 -O2 -w -I "$kit/src" -c "$src" -o "$o" &
-    else
-        cxx "${kitflags[@]}" -w -c "$src" -o "$o" &
-    fi
-    (( $(jobs -r | wc -l) >= $(nproc) )) && wait -n
-done
-wait
-rm -f "$obj/libps5lm_kit.a"
-"$sdk/bin/llvm-ar" rcs "$obj/libps5lm_kit.a" "${kit_objects[@]}"
-for src in display dashboard stats; do
-    cxx -fexceptions -fcxx-exceptions "${kitflags[@]}" -c "$root/ps5/app/$src.cpp" -o "$obj/$src.o"
-done
 
-# AGC comes from system modules; these stubs only name the imports, every
-# one either driver (the GL object, RADV) makes.
-agc_imports=$("$sdk/bin/llvm-nm" -u "$gl" "$archive" 2>/dev/null | awk '{print $NF}' | grep -E '^sceAgc' | sort -u)
-for lib in libSceAgc libSceAgcDriver; do
-    stub_c="$out/stubs/$lib.c"
-    : > "$stub_c"
-    for name in $agc_imports; do
-        case $lib:$name in
-            libSceAgcDriver:sceAgcDriver*) echo "void $name(void) {}" >> "$stub_c" ;;
-            libSceAgc:sceAgcDriver*) ;;
-            libSceAgc:*) echo "void $name(void) {}" >> "$stub_c" ;;
-        esac
-    done
-    "$root/ps5/app/ps5cc" -O2 -fPIC -c "$stub_c" -o "$obj/${lib}_stub.o"
+# ps5-homebrew-ui's kit: drawing, controls, sound and its console platform layer, without its shell, designs or demo.
+kitflags=(-DGL_GLEXT_PROTOTYPES=1 -I "$kit/src" -I "$kit/third_party" -I "$glsdk/include")
+mapfile -t sources < <(find "$kit"/src/{gfx,ui,core,audio,third_party,platform/ps5} -type f \( -name '*.cpp' -o -name '*.c' \) \
+    ! -name display_egl.cpp | sort)
+kit_objects=() pids=()
+for src in "${sources[@]}"; do
+    o=$cache/kit/$(echo "${src#"$kit/src/"}" | tr / _).o
+    kit_objects+=("$o")
+    [[ -f $o && $o -nt $src ]] && continue
+    if [[ $src == *.c ]]; then cc -std=c11 -w -I "$kit/src" -c "$src" -o "$o" & else cxx "${kitflags[@]}" -w -c "$src" -o "$o" & fi
+    pids+=($!)
+done
+for p in "${pids[@]}"; do wait "$p"; done
+
+# ---- Veyra's engine
+
+# One object with three functions global: its other names must not meet llama.cpp's or the drivers'.
+bash "$root/ps5/lab/build-engine.sh" objects
+cc -std=gnu11 -Wall -Wextra -I "$radv/include" -I "$root/engine/src" -c "$root/engine/src/vy_vk.c" -o "$obj/vy_vk.o"
+"$sdk/bin/ld.lld" -r "$root"/build/ps5/obj/*.o "$obj/vy_vk.o" -o "$obj/engine_all.o"
+"$sdk/bin/llvm-objcopy" --keep-global-symbol=vy_engine_job --keep-global-symbol=vy_server_status --keep-global-symbol=vy_server_stop \
+    "$obj/engine_all.o" "$obj/engine.o"
+rm -f "$obj/engine_all.o"
+
+# ---- the app
+
+pids=()
+pin=()
+if [[ -n ${VEYRA_CONTROL_PIN:-} ]]; then
+    [[ -f $VEYRA_CONTROL_PIN && ! -L $VEYRA_CONTROL_PIN && $(stat -c %u:%a "$VEYRA_CONTROL_PIN") == "$(id -u):600" ]] || {
+        echo "ps5/app: VEYRA_CONTROL_PIN must be a regular file only you can read" >&2; exit 2; }
+    pin=(-DVEYRA_CONTROL_REQUIRE_PROVISIONING_PIN=1 -include "$VEYRA_CONTROL_PIN")
+fi
+warn=(-Wall -Wextra -isystem "$llama/vendor")
+cxx "${warn[@]}" "${kitflags[@]}" -frtti -I "$app" -I "$headers/include" -I "$llama/ggml/include" -c "$app/main.cpp" -o "$obj/main.o" & pids+=($!)
+cxx "${warn[@]}" "${pin[@]}" -c "$app/control.cpp" -o "$obj/control.o" & pids+=($!)
+for f in model_plan settings fetch market chat; do cxx "${warn[@]}" -c "$app/$f.cpp" -o "$obj/$f.o" & pids+=($!); done
+for f in display stats screen/app_ui screen/screens screen/startup screen/theme; do
+    cxx "${warn[@]}" "${kitflags[@]}" -I "$app" -c "$app/$f.cpp" -o "$obj/${f#screen/}.o" & pids+=($!)
+done
+cc -I "$llama/vendor/hash" -c "$llama/vendor/hash/sha256/sha256.c" -o "$obj/sha256.o" & pids+=($!)
+cc -c "$app/compat_app.c" -o "$obj/compat_app.o" & pids+=($!)
+cxx -fno-exceptions -fno-rtti -c "$vk/tooling/native/app_crt.cpp" -o "$obj/app_crt.o" & pids+=($!)
+cxx -c "$app/cpp_runtime.cpp" -o "$obj/app_cpp_runtime.o" & pids+=($!)
+for p in "${pids[@]}"; do wait "$p"; done
+# In archives, so that --exclude-libs keeps their names local: the SDK's stub modules define some of the same ones, and
+# lld would otherwise export ours to interpose them, which the title converter refuses.
+rm -f "$obj"/lib*.a
+"$sdk/bin/llvm-ar" rcs "$obj/libcompat.a" "$obj/compat_app.o"
+"$sdk/bin/llvm-ar" rcs "$obj/libgl.a" "$gl"
+"$sdk/bin/llvm-ar" rcs "$obj/libkit.a" "${kit_objects[@]}"
+"$sdk/bin/llvm-ar" rcs "$obj/libengine.a" "$obj/engine.o"
+
+# AGC and AMPR come from system modules: these stubs only name the functions the drivers and the engine import.
+imports=$("$sdk/bin/llvm-nm" -u "$gl" "$archive" "$obj/engine.o" 2> /dev/null | awk '{print $NF}' | grep -E '^sce(Agc|Ampr)' | sort -u)
+for lib in libSceAgc libSceAgcDriver libSceAmpr; do
+    for name in $imports; do
+        case $name in sceAgcDriver*) owner=libSceAgcDriver ;; sceAmpr*) owner=libSceAmpr ;; *) owner=libSceAgc ;; esac
+        [[ $owner != "$lib" ]] || echo "void $name(void) {}"
+    done > "$out/stubs/$lib.c"
+    cc -fPIC -c "$out/stubs/$lib.c" -o "$obj/${lib}_stub.o"
     "$sdk/bin/prospero-lld" --shared -soname "$lib.prx" -o "$out/stubs/$lib.so" "$obj/${lib}_stub.o"
 done
 
+# radv-link.sh looks for Clang's builtins where Debian and Arch keep them.
+builtins=$(find "$(clang --print-resource-dir)" -name 'libclang_rt.builtins*.a' | grep x86_64 | head -1)
+mkdir -p "$out/clang/lib/linux"
+ln -sf "$builtins" "$out/clang/lib/linux/libclang_rt.builtins-x86_64.a"
+printf '#!/bin/sh\n[ "$1" = --print-resource-dir ] && { echo "%s"; exit 0; }\nexec clang "$@"\n' "$out/clang" > "$out/clang/clang"
+chmod +x "$out/clang/clang"
 # shellcheck source=/dev/null
 source "$vk/tools/radv-link.sh"
-PS5_CLANG="$shim/clang" radv_link_recipe "$vk" "$sdk" "$archive" || exit 2
-# The platform's getaddrinfo always fails; ps5/app/compat_app.c has a numeric one.
-flags=()
-for f in "${radv_link_flags[@]}"; do
-    case $f in --defsym=getaddrinfo=*|--defsym=freeaddrinfo=*) ;; *) flags+=("$f") ;; esac
-done
-radv_link_flags=("${flags[@]}" --wrap=sceAgcInit)
-mapfile -t libs < <(find "$out/llama" -name '*.a' | sort)
-"$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" \
-    --version-script "$vk/tooling/native/app-symbols.map" --exclude-libs=ALL \
-    -e _start -o "$out/llvm-pie.elf" \
-    "$obj/app_crt.o" "$obj/app_cpp_runtime.o" "$obj/main.o" "$obj/nexus_control.o" "$obj/display.o" "$obj/model_plan.o" "$obj/settings.o" "$obj/fetch.o" "$obj/market.o" "$obj/sha256.o" "$obj/dashboard.o" "$obj/stats.o" \
-    --start-group "${libs[@]}" "$obj/libps5lm_kit.a" "$obj/libps5app_compat.a" "$out/gl/libps5lm_gl.a" --end-group \
-    "$out/stubs/libSceAgc.so" "$out/stubs/libSceAgcDriver.so" \
-    "${radv_link_inputs[@]}" \
-    --as-needed "$sdk"/target/lib/*.so
-"$tool" link --in "$out/llvm-pie.elf" --out "$out/eboot.elf" \
-    --stub-dir "$sdk/target/lib" --stub "$out/stubs/libSceAgc.so" \
-    --stub "$out/stubs/libSceAgcDriver.so" --module-sdk 0x02000009 \
-    --companion-sdk 0x08050001 --file-name eboot.elf
+PS5_CLANG=$out/clang/clang radv_link_recipe "$vk" "$sdk" "$archive"
+flags=() # the platform's getaddrinfo always fails; compat_app.c has a numeric one
+for f in "${radv_link_flags[@]}"; do case $f in --defsym=getaddrinfo=*|--defsym=freeaddrinfo=*) ;; *) flags+=("$f") ;; esac; done
+mapfile -t libs < <(find "$cache/llama/" -name '*.a' | sort)
+"$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${flags[@]}" --wrap=sceAgcInit \
+    --version-script "$vk/tooling/native/app-symbols.map" --exclude-libs=ALL -e _start -o "$out/pie.elf" \
+    "$obj"/{app_crt,app_cpp_runtime,main,control,model_plan,settings,fetch,market,chat,display,stats,app_ui,screens,startup,theme,sha256}.o \
+    --start-group "${libs[@]}" "$obj"/lib{engine,kit,compat,gl}.a --end-group "$out"/stubs/*.so \
+    "${radv_link_inputs[@]}" --as-needed "$sdk"/target/lib/*.so
+"$tool" link --in "$out/pie.elf" --out "$out/eboot.elf" --stub-dir "$sdk/target/lib" --stub "$out/stubs/libSceAgc.so" \
+    --stub "$out/stubs/libSceAgcDriver.so" --stub "$out/stubs/libSceAmpr.so" --module-sdk 0x02000009 --companion-sdk 0x08050001 --file-name eboot.elf
 
-title_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["titleId"])' "$param")
-app="$out/title/$title_id"
-rm -rf -- "$app"
-mkdir -p "$app/sce_sys" "$app/sce_module"
-"$tool" self --sign --in "$out/eboot.elf" --out "$app/eboot.bin" --magic 0x1D3D154F
-cp "$param" "$app/sce_sys/param.json"
-# The home screen backgrounds (3840x2160 BC7 DDS) are made from the SVG in
-# ps5/app/sce_sys/source by PS5_Vulkan's asset tools, and only when it changes.
-if [ ! -f "$sce_sys/pic0.dds" ] || [ "$sce_sys/source/background.svg" -nt "$sce_sys/pic0.dds" ]; then
-    mkdir -p "$out/assets"
-    magick "$sce_sys/source/background.svg" "$out/assets/background.png"
-    (cd "$vk" && bash tools/setup-asset-dependencies.sh > /dev/null &&
-        bash tools/prepare-assets.sh --icon "$sce_sys/icon0.png" --background "$out/assets/background.png" \
-            --output-directory "$out/assets" > /dev/null)
-    cp "$out/assets/pic0.dds" "$out/assets/pic1.dds" "$sce_sys/"
+# ---- the title
+
+title_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["titleId"])' "$app/sce_sys/param.json")
+title=$out/title/$title_id
+rm -rf -- "$out/title"
+mkdir -p "$title"/{sce_sys,sce_module,assets/fonts,assets/audio,payloads}
+"$tool" self --sign --in "$out/eboot.elf" --out "$title/eboot.bin" --magic 0x1D3D154F
+"$tool" self --inspect --file "$title/eboot.bin" > /dev/null
+cp "$app/sce_sys/param.json" "$title/sce_sys/"
+cp "$root/assets/brand/icon-512.png" "$title/sce_sys/icon0.png"
+background=$app/sce_sys/source/background.cpp
+if [[ ! -f $out/background.dds || $background -nt $out/background.dds ]]; then
+    env -u LD_LIBRARY_PATH "${VEYRA_HOST_CXX:-/usr/bin/g++}" -std=c++20 -O2 "$background" -o "$out/background"
+    env -u LD_LIBRARY_PATH "$out/background" "$out/background.dds"
 fi
-cp "$sce_sys/icon0.png" "$sce_sys/pic0.dds" "$sce_sys/pic1.dds" "$app/sce_sys/"
-cp "$vk/runtime/libc.prx" "$app/sce_module/libc.prx"
-# The dashboard's fonts and interface sounds (ps5-homebrew-ui's, with their licences).
-mkdir -p "$app/assets/fonts" "$app/assets/audio"
-for font in inter-regular inter-semibold montserrat-medium dejavu-sans-mono; do
-    cp "$root/third_party/ps5-homebrew-ui/assets/fonts/$font.huifont" "$app/assets/fonts/"
-done
-cp "$root/third_party/ps5-homebrew-ui/assets/fonts/"*LICENSE* "$app/assets/fonts/"
-cp -r "$root/third_party/ps5-homebrew-ui/assets/audio/sfx" "$app/assets/audio/"
-# ps5-exporter (Marice, GPL-3.0): a title may not read the temperature, fan or
-# SoC power sensors, a payload may. The app sends it to elfldr when it is not
-# running. Pinned by version and hash, downloaded once into .deps.
-exporter="$root/.deps/ps5-exporter-0.2.0.elf"
-exporter_sha=0d19f7a293eeb30178ba562a3712abfdc50f6b6ebbe180ceaad92dc557948ba8
-if [ ! -f "$exporter" ]; then
-    curl -sSfL -o "$exporter.part" https://github.com/Marice/ps5-exporter/releases/download/v0.2.0/ps5-exporter.elf
+cp "$out/background.dds" "$title/sce_sys/pic0.dds"
+cp "$out/background.dds" "$title/sce_sys/pic1.dds"
+cp "$vk/runtime/libc.prx" "$title/sce_module/"
+cp -r "$root/build/ps5/assets/." "$title/" # the engine's kernels, and licences
+cp "$llama/LICENSE" "$title/licenses/llama.cpp.txt"
+# The screen's fonts and sounds are ps5-homebrew-ui's, with their licences.
+for font in inter-regular inter-semibold montserrat-medium dejavu-sans-mono; do cp "$kit/assets/fonts/$font.huifont" "$title/assets/fonts/"; done
+cp "$kit/assets/fonts/"*LICENSE* "$title/assets/fonts/"
+cp -r "$kit/assets/audio/sfx" "$title/assets/audio/"
+# ps5-exporter (Marice, GPL-3.0): a title may not read the temperature, fan or power sensors, a payload may. The app
+# sends it to elfldr when it is not running.
+exporter=$cache/ps5-exporter-0.2.0.elf
+[[ ! -x $W/llvm21/bin/llvm-config ]] || export LLVM_CONFIG=$W/llvm21/bin/llvm-config
+if [[ -n ${VEYRA_PAYLOAD_SDK:-} ]]; then # the release was built with an SDK that does not know firmware 14.40
+    exporter=$cache/ps5-exporter/ps5-exporter.elf
+    [[ -d $cache/ps5-exporter/.git ]] || git clone -q https://github.com/Marice/ps5-exporter "$cache/ps5-exporter"
+    git -C "$cache/ps5-exporter" checkout -q --detach 5a0b3b67c2a8bbc901bc4768e3e36712456588f7
+    make -s -C "$cache/ps5-exporter" PS5_PAYLOAD_SDK="$VEYRA_PAYLOAD_SDK"
+elif [[ ! -f $exporter ]]; then
+    env -u LD_LIBRARY_PATH curl -sSfL -o "$exporter.part" https://github.com/Marice/ps5-exporter/releases/download/v0.2.0/ps5-exporter.elf
+    echo "0d19f7a293eeb30178ba562a3712abfdc50f6b6ebbe180ceaad92dc557948ba8  $exporter.part" | sha256sum -c --quiet
     mv "$exporter.part" "$exporter"
 fi
-echo "$exporter_sha  $exporter" | sha256sum -c --quiet || { echo "build-app: ps5-exporter hash mismatch" >&2; exit 1; }
-mkdir -p "$app/payloads"
-cp "$exporter" "$app/payloads/ps5-exporter.elf"
+cp "$exporter" "$title/payloads/ps5-exporter.elf"
 printf '%s\n' "ps5-exporter v0.2.0 by Marice, GPL-3.0-or-later: https://github.com/Marice/ps5-exporter" \
-    "Source: https://github.com/Marice/ps5-exporter/tree/v0.2.0" > "$app/payloads/ps5-exporter-NOTICE.txt"
-"$tool" self --inspect --file "$app/eboot.bin" > /dev/null
-chmod 0755 "$app/eboot.bin" "$app/sce_module/libc.prx"
-echo "build-app: $app ($(stat -c %s "$app/eboot.bin") bytes)"
+    "Source: https://github.com/Marice/ps5-exporter/tree/v0.2.0" > "$title/payloads/ps5-exporter-NOTICE.txt"
+# The launcher is a payload, and needs a ps5-payload-sdk that knows the console's firmware; the driver's own is older and
+# stops at once on 14.40. Without one, start Veyra from the home screen.
+if [[ -n ${VEYRA_PAYLOAD_SDK:-} ]]; then
+    PS5_PAYLOAD_SDK=$VEYRA_PAYLOAD_SDK "$VEYRA_PAYLOAD_SDK/bin/prospero-clang" -O1 "-DTITLE=\"$title_id\"" "$root/ps5/tools/launch.c" \
+        -o "$out/launch.elf" -lSceSystemService -lSceUserService
+fi
+chmod 755 "$title/eboot.bin" "$title/sce_module/libc.prx"
+echo "title: $title ($(stat -c %s "$title/eboot.bin") bytes)"

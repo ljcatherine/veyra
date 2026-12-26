@@ -1,6 +1,6 @@
 // Run on Linux host: c++ -std=c++20 -pthread ...
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "nexus_control.hpp"
+#include "control.hpp"
 #include "model_plan.hpp"
 extern "C" {
 #include "hash/sha256/sha256.h"
@@ -97,19 +97,19 @@ static void test_gguf_metadata() {
             {{6, little_endian(0x7fc00000, 4)}}, // NaN must be skipped without integer conversion.
             {{4, little_endian(18, 4)}, {4, little_endian(2, 4)}},
             {{4, little_endian(1024, 4)}}}) {
-        const auto info = ps5lm::read_model_header("misleading-Q6_K.gguf", gguf_header(types), 123456);
+        const auto info = veyra::read_model_header("misleading-Q6_K.gguf", gguf_header(types), 123456);
         assert(info.ok && !info.file_type.has_value());
     }
     for (const uint32_t type : {0u, 18u, 999u}) {
-        const auto info = ps5lm::read_model_header("misleading-Q4_K_M.gguf",
+        const auto info = veyra::read_model_header("misleading-Q4_K_M.gguf",
             gguf_header({{4, little_endian(type, 4)}}), 123456);
         assert(info.ok && info.file_type == type && info.file_bytes == 123456);
     }
     std::string truncated = gguf_header({{4, little_endian(18, 4)}});
     truncated.pop_back();
-    const auto bad = ps5lm::read_model_header("Q6_K.gguf", truncated, 123456);
+    const auto bad = veyra::read_model_header("Q6_K.gguf", truncated, 123456);
     assert(!bad.ok && !bad.file_type.has_value());
-    const auto array = ps5lm::read_model_header("Q6_K.gguf",
+    const auto array = veyra::read_model_header("Q6_K.gguf",
         gguf_header({{9, little_endian(6, 4) + little_endian(1, 8) + little_endian(0x7fc00000, 4)}}), 123456);
     assert(!array.ok && !array.file_type.has_value());
 #if defined(__linux__)
@@ -118,7 +118,7 @@ static void test_gguf_metadata() {
     const auto header = gguf_header({{4, little_endian(18, 4)}});
     assert(write(descriptors[1], header.data(), header.size()) == static_cast<ssize_t>(header.size()));
     close(descriptors[1]);
-    const auto nonseekable = ps5lm::read_model_info("/proc/self/fd/" + std::to_string(descriptors[0]));
+    const auto nonseekable = veyra::read_model_info("/proc/self/fd/" + std::to_string(descriptors[0]));
     close(descriptors[0]);
     assert(!nonseekable.ok && nonseekable.file_bytes == 0 && !nonseekable.file_type.has_value());
 #endif
@@ -135,7 +135,7 @@ int main() {
         stored += hex[byte >> 4];
         stored += hex[byte & 0x0f];
     }
-    char directory_pattern[] = "/tmp/ps5lm-nexus-control-XXXXXX";
+    char directory_pattern[] = "/tmp/veyra-control-XXXXXX";
     const char * directory = mkdtemp(directory_pattern);
     assert(directory != nullptr);
     const std::string filename = std::string(directory) + "/token";
@@ -144,7 +144,7 @@ int main() {
     fflush(stdout);
     const int original_stdout = dup(STDOUT_FILENO);
     assert(original_stdout >= 0 && dup2(fileno(diagnostics), STDOUT_FILENO) >= 0);
-    ps5lm::NexusControl api;
+    veyra::Control api;
     assert(!api.start(filename, false, 0)); // fail closed without token
     const std::string fifo_name = filename + ".fifo";
     assert(mkfifo(fifo_name.c_str(), 0600) == 0);
@@ -173,7 +173,7 @@ int main() {
     fail_credential_read = true;
     assert(!api.start(filename, false, 0));
     fail_credential_read = false;
-#if defined(NEXUS_CONTROL_REQUIRE_PROVISIONING_PIN)
+#if defined(VEYRA_CONTROL_REQUIRE_PROVISIONING_PIN)
     // Even a correctly owned private file cannot substitute another digest.
     { std::ofstream out(filename); out << "sha256:" << std::string(64, '0') << "\n"; }
     assert(!api.start(filename, false, 0));
@@ -189,7 +189,7 @@ int main() {
     chmod(filename.c_str(), 0600);
 #endif
     sanitized_stat = true;
-#if defined(NEXUS_CONTROL_REQUIRE_PROVISIONING_PIN)
+#if defined(VEYRA_CONTROL_REQUIRE_PROVISIONING_PIN)
     sanitized_euid = 2;
     assert(!api.start(filename, false, 0));
     sanitized_euid = 1;
@@ -206,10 +206,10 @@ int main() {
     chmod(filename.c_str(), 0600);
     assert(api.start(filename, false, 0));
     const auto pinned_port = api.port();
-    assert(query(pinned_port, "GET", "/v1/nexus/status", "").find("401 Unauthorized") != std::string::npos);
-    assert(query(pinned_port, "GET", "/v1/nexus/status", "wrong-token").find("401 Unauthorized") != std::string::npos);
-    assert(query(pinned_port, "GET", "/v1/nexus/status", stored.substr(7)).find("401 Unauthorized") != std::string::npos);
-    assert(query(pinned_port, "GET", "/v1/nexus/status", token).find("200 OK") != std::string::npos);
+    assert(query(pinned_port, "GET", "/v1/control/status", "").find("401 Unauthorized") != std::string::npos);
+    assert(query(pinned_port, "GET", "/v1/control/status", "wrong-token").find("401 Unauthorized") != std::string::npos);
+    assert(query(pinned_port, "GET", "/v1/control/status", stored.substr(7)).find("401 Unauthorized") != std::string::npos);
+    assert(query(pinned_port, "GET", "/v1/control/status", token).find("200 OK") != std::string::npos);
     api.stop();
     { std::ofstream out(filename); out << "sha256:" << std::string(64, '0') << "\n"; }
     assert(!api.start(filename, false, 0));
@@ -240,8 +240,8 @@ int main() {
     assert(startup_log.find(filename) == std::string::npos);
     auto port = api.port(); assert(port != 0);
     std::locale::global(std::locale(std::locale::classic(), new comma_decimal));
-    ps5lm::Live live;
-    live.state = ps5lm::ServerState::ready;
+    veyra::Live live;
+    live.state = veyra::ServerState::ready;
     live.ctx = 32768;
     live.ctx_used = 2113;
     live.gen_tps = 18.5f;
@@ -253,7 +253,7 @@ int main() {
     live.load_progress = -1.0f;
     live.model_file = "/data/PS5LM/models/active.gguf";
     live.model_label = "Qwen \"active\"";
-    ps5lm::ModelRow active;
+    veyra::ModelRow active;
     active.file = live.model_file;
     active.label = live.model_label;
     active.fits = true;
@@ -261,7 +261,7 @@ int main() {
     const std::string model_path = std::string(directory) + "/misleading-Q4_K_M.gguf";
     const std::string model_data = gguf_header({{4, little_endian(18, 4)}}) + std::string(256, '\0');
     { std::ofstream out(model_path, std::ios::binary); out.write(model_data.data(), model_data.size()); }
-    const auto model_info = ps5lm::read_model_info(model_path);
+    const auto model_info = veyra::read_model_info(model_path);
     assert(model_info.ok && model_info.file_bytes == model_data.size() && model_info.file_type == 18);
     active.arch = model_info.arch;
     active.file = model_path;
@@ -269,48 +269,56 @@ int main() {
     active.file_bytes = model_info.file_bytes;
     active.file_type = model_info.file_type;
     unlink(model_path.c_str());
-    ps5lm::ModelRow other;
+    veyra::ModelRow other;
     other.file = "/mnt/usb0/PS5LM/models/other.gguf";
     other.label = "other";
     other.fits = true;
     api.publish(live, {active, other});
-    assert(query(port, "GET", "/v1/nexus/models", "").find("401 Unauthorized") != std::string::npos);
-    assert(query(port, "GET", "/v1/nexus/models", "wrong").find("401 Unauthorized") != std::string::npos);
-    assert(query(port, "GET", "/v1/nexus/models", token + "\xc3\xa9").find("401 Unauthorized") != std::string::npos);
+    assert(query(port, "GET", "/v1/control/models", "").find("401 Unauthorized") != std::string::npos);
+    assert(query(port, "GET", "/v1/control/models", "wrong").find("401 Unauthorized") != std::string::npos);
+    assert(query(port, "GET", "/v1/control/models", token + "\xc3\xa9").find("401 Unauthorized") != std::string::npos);
+    assert(query(port, "GET", "/v1/nexus/status", token).find("200 OK") != std::string::npos);  // the old name
+    {
+        veyra::Control keyed;
+        assert(!keyed.start_with_key("short", false, 0));
+        assert(keyed.start_with_key("abcd-efgh-2345-6789-wxyz", false, 0));
+        assert(query(keyed.port(), "GET", "/v1/control/status", token).find("401 Unauthorized") != std::string::npos);
+        assert(query(keyed.port(), "GET", "/v1/control/status", "abcd-efgh-2345-6789-wxyz").find("200 OK") != std::string::npos);
+    }
     const auto duplicate_auth = request(port,
-        "GET /v1/nexus/status HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " + token +
+        "GET /v1/control/status HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " + token +
         "\r\nAuthorization: Bearer " + token + "\r\nContent-Length: 0\r\n\r\n");
     assert(duplicate_auth.find("401 Unauthorized") != std::string::npos);
     // Logs: only the two named files, whole lines, a byte cursor, valid JSON.
-    assert(query(port, "GET", "/v1/nexus/logs/app", token).find("404 Not Found") != std::string::npos);
+    assert(query(port, "GET", "/v1/control/logs/app", token).find("404 Not Found") != std::string::npos);
     const std::string log_name = std::string(directory) + "/app.log";
     { std::ofstream log(log_name, std::ios::binary); log << "first \"line\"\r\nbad \xff" " byte\npartial"; }
     api.set_log_files(log_name, std::string(directory) + "/missing.log");
-    assert(query(port, "GET", "/v1/nexus/logs/app", "").find("401 Unauthorized") != std::string::npos);
-    assert(query(port, "GET", "/v1/nexus/logs/app", token)
+    assert(query(port, "GET", "/v1/control/logs/app", "").find("401 Unauthorized") != std::string::npos);
+    assert(query(port, "GET", "/v1/control/logs/app", token)
         .find("\"next\":25,\"lines\":[\"first \\\"line\\\"\",\"bad ? byte\"]}") != std::string::npos);
     { std::ofstream log(log_name, std::ios::binary | std::ios::app); log << " done\n"; }
-    assert(query(port, "GET", "/v1/nexus/logs/app?after=25", token)
+    assert(query(port, "GET", "/v1/control/logs/app?after=25", token)
         .find("\"next\":38,\"lines\":[\"partial done\"]}") != std::string::npos);
-    assert(query(port, "GET", "/v1/nexus/logs/app?after=38", token).find("\"next\":38,\"lines\":[]}") != std::string::npos);
-    assert(query(port, "GET", "/v1/nexus/logs/app?after=999999", token).find("\"lines\":[\"first") != std::string::npos);
-    assert(query(port, "GET", "/v1/nexus/logs/llama", token).find("\"next\":0,\"lines\":[]}") != std::string::npos);
-    assert(query(port, "GET", "/v1/nexus/logs/app?after=-1", token).find("400 Bad Request") != std::string::npos);
-    assert(query(port, "GET", "/v1/nexus/logs/app?path=/etc/passwd", token).find("400 Bad Request") != std::string::npos);
-    assert(query(port, "GET", "/v1/nexus/logs/../token", token).find("404 Not Found") != std::string::npos);
-    assert(query(port, "POST", "/v1/nexus/logs/app", token).find("404 Not Found") != std::string::npos);
+    assert(query(port, "GET", "/v1/control/logs/app?after=38", token).find("\"next\":38,\"lines\":[]}") != std::string::npos);
+    assert(query(port, "GET", "/v1/control/logs/app?after=999999", token).find("\"lines\":[\"first") != std::string::npos);
+    assert(query(port, "GET", "/v1/control/logs/llama", token).find("\"next\":0,\"lines\":[]}") != std::string::npos);
+    assert(query(port, "GET", "/v1/control/logs/app?after=-1", token).find("400 Bad Request") != std::string::npos);
+    assert(query(port, "GET", "/v1/control/logs/app?path=/etc/passwd", token).find("400 Bad Request") != std::string::npos);
+    assert(query(port, "GET", "/v1/control/logs/../token", token).find("404 Not Found") != std::string::npos);
+    assert(query(port, "POST", "/v1/control/logs/app", token).find("404 Not Found") != std::string::npos);
     unlink(log_name.c_str());
     const auto body_request = request(port,
-        "POST /v1/nexus/models/unload HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " + token +
+        "POST /v1/control/models/unload HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " + token +
         "\r\nContent-Length: 1\r\n\r\nx");
     assert(body_request.find("400 Bad Request") != std::string::npos);
     assert(!api.take_request());
     const auto chunked_request = request(port,
-        "POST /v1/nexus/models/unload HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " + token +
+        "POST /v1/control/models/unload HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " + token +
         "\r\nTransfer-Encoding: chunked\r\n\r\n");
     assert(chunked_request.find("400 Bad Request") != std::string::npos);
     assert(!api.take_request());
-    const auto models = query(port, "GET", "/v1/nexus/models", token);
+    const auto models = query(port, "GET", "/v1/control/models", token);
     assert(models.find("200 OK") != std::string::npos);
     assert(models.find("\"architecture\":\"qwen35\"") != std::string::npos);
     assert(models.find("\"file_size_bytes\":" + std::to_string(model_data.size())) != std::string::npos);
@@ -324,16 +332,16 @@ int main() {
     unknown.file_bytes = std::numeric_limits<uint64_t>::max();
     unknown.arch = "bad\narchitecture";
     api.publish(live, {unknown});
-    const auto future = query(port, "GET", "/v1/nexus/models", token);
+    const auto future = query(port, "GET", "/v1/control/models", token);
     assert(future.find("\"quantization_type\":999") != std::string::npos);
     assert(future.find("\"file_size_bytes\":null") != std::string::npos);
     assert(future.find("\"architecture\":null") != std::string::npos);
     unknown.file_type = 1024;
     api.publish(live, {unknown});
-    assert(query(port, "GET", "/v1/nexus/models", token).find("\"quantization_type\":null") != std::string::npos);
+    assert(query(port, "GET", "/v1/control/models", token).find("\"quantization_type\":null") != std::string::npos);
     api.publish(live, {active, other});
     assert(models.find("Qwen \\\"active\\\"") != std::string::npos);
-    const auto status = query(port, "GET", "/v1/nexus/status", token);
+    const auto status = query(port, "GET", "/v1/control/status", token);
     assert(status.find("\"ready\":true") != std::string::npos);
     assert(status.find("\"context_size\":32768") != std::string::npos);
     assert(status.find("\"context_used\":2113") != std::string::npos);
@@ -348,29 +356,29 @@ int main() {
     live.prompt_tps = std::numeric_limits<float>::infinity();
     live.free_gib = -1.0;
     api.publish(live, {active, other});
-    const auto unavailable = query(port, "GET", "/v1/nexus/status", token);
+    const auto unavailable = query(port, "GET", "/v1/control/status", token);
     assert(unavailable.find("\"generation_tps\":null") != std::string::npos);
     assert(unavailable.find("\"prompt_tps\":null") != std::string::npos);
     assert(unavailable.find("\"memory_free_gib\":null") != std::string::npos);
-    assert(query(port, "POST", "/v1/nexus/models/not-valid/load", token).find("404 Not Found") != std::string::npos);
-    const auto id = ps5lm::NexusControl::model_id(other.file);
-    live.state = ps5lm::ServerState::generating;
+    assert(query(port, "POST", "/v1/control/models/not-valid/load", token).find("404 Not Found") != std::string::npos);
+    const auto id = veyra::Control::model_id(other.file);
+    live.state = veyra::ServerState::generating;
     api.publish(live, {active, other});
-    assert(query(port, "POST", "/v1/nexus/models/"+id+"/load", token).find("409 Conflict") != std::string::npos);
+    assert(query(port, "POST", "/v1/control/models/"+id+"/load", token).find("409 Conflict") != std::string::npos);
     assert(!api.take_request());
-    live.state = ps5lm::ServerState::ready;
+    live.state = veyra::ServerState::ready;
     api.publish(live, {active, other});
-    assert(query(port, "POST", "/v1/nexus/models/"+id+"/load", token).find("202 Accepted") != std::string::npos);
-    assert(query(port, "POST", "/v1/nexus/models/unload", token).find("409 Conflict") != std::string::npos);
+    assert(query(port, "POST", "/v1/control/models/"+id+"/load", token).find("202 Accepted") != std::string::npos);
+    assert(query(port, "POST", "/v1/control/models/unload", token).find("409 Conflict") != std::string::npos);
     const auto selected = api.take_request();
     assert(selected && *selected == other.file);
     assert(!api.take_request());
-    assert(query(port, "GET", "/v1/nexus/status", token).find("\"state\":\"switching\"") != std::string::npos);
+    assert(query(port, "GET", "/v1/control/status", token).find("\"state\":\"switching\"") != std::string::npos);
     api.mark_restart_failed();
-    assert(query(port, "GET", "/v1/nexus/status", token).find("\"state\":\"restart_failed\"") != std::string::npos);
-    assert(query(port, "POST", "/v1/nexus/models/"+id+"/load", token).find("202 Accepted") != std::string::npos);
+    assert(query(port, "GET", "/v1/control/status", token).find("\"state\":\"restart_failed\"") != std::string::npos);
+    assert(query(port, "POST", "/v1/control/models/"+id+"/load", token).find("202 Accepted") != std::string::npos);
     api.stop();
     unlink(filename.c_str());
     assert(rmdir(directory) == 0);
-    puts("Nexus native PS5 control tests passed");
+    puts("control: OK");
 }

@@ -15,7 +15,7 @@ import gguf
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 VEYRA = os.environ.get("VEYRA", str(ROOT / "build" / "cpu" / "veyra"))
-COMMANDS = ["run", "serve", "claude", "status", "models", "doctor", "bench", "job"]
+COMMANDS = ["run", "serve", "claude", "connect", "status", "models", "doctor", "bench", "job"]
 
 
 class Base(unittest.TestCase):
@@ -26,11 +26,11 @@ class Base(unittest.TestCase):
         self.models = self.home / "models"
         self.models.mkdir()
 
-    def veyra(self, *args, program=VEYRA, **env):
+    def veyra(self, *args, program=VEYRA, stdin="", **env):
         """Runs with none of the user's own settings."""
         clean = {k: v for k, v in os.environ.items() if not k.startswith(("VEYRA", "Q36_", "ANTHROPIC", "CLAUDE"))}
-        clean.update(VEYRA_HOME=str(self.home), VEYRA_MODELS=str(self.models), **env)
-        r = subprocess.run([program, *args], env=clean, capture_output=True, text=True, encoding="utf-8", timeout=60, stdin=subprocess.DEVNULL)
+        clean.update({"VEYRA_HOME": str(self.home), "VEYRA_MODELS": str(self.models), **env})
+        r = subprocess.run([program, *args], env=clean, capture_output=True, text=True, encoding="utf-8", timeout=60, input=stdin)
         return r.returncode, r.stdout, r.stderr
 
 
@@ -228,6 +228,31 @@ class Client(Base):
         conf.write_text(f"[client]\nurl = {url}\nkey-file = {file}\n")
         self.assertEqual(self.veyra("status", VEYRA_CONFIG=str(conf))[0], 0)
         self.assertEqual(self.veyra("status", "--url", other, VEYRA_CONFIG=str(conf))[0], 1)  # the key is not for this one
+
+    def test_connect_asks_for_the_key_and_remembers_it(self):
+        url = self.serve(key="abcd-efgh-2345-6789-wxyz")
+        conf = self.home / "deep" / "veyra.conf"
+        conf.parent.mkdir()
+        conf.write_text("ctx = 8192\n[client]\n# mine\nurl = http://10.0.0.1:1\nkey-file = old\n[serve]\nport = 9000")
+        env = dict(VEYRA_CONFIG=str(conf), VEYRA_HOME=str(self.home / "new" / "folder"))
+        code, out, err = self.veyra("connect", url.removeprefix("http://"), stdin="wrong\nabcd-efgh-2345-6789-wxyz\n", **env)
+        self.assertEqual((code, "does not accept" in err), (0, True), err)
+        self.assertIn("test-model", out)
+        self.assertNotIn("abcd-efgh", out)
+        key = self.home / "new" / "folder" / "api-key"
+        self.assertEqual(key.read_text().strip(), "abcd-efgh-2345-6789-wxyz")
+        if os.name != "nt":
+            self.assertEqual(key.stat().st_mode & 0o77, 0)
+        self.assertEqual(conf.read_text().replace("\\", "/"), f"ctx = 8192\n[client]\nurl = {url}\nkey-file = {key}\n# mine\n[serve]\nport = 9000".replace("\\", "/"))
+        self.assertEqual(self.veyra("status", **env)[0], 0)
+
+    def test_connect_without_a_key_or_a_server(self):
+        env = dict(VEYRA_HOME=str(self.home / "h"))
+        self.assertEqual(self.veyra("connect", "127.0.0.1:9", **env)[0], 1)
+        self.assertFalse((self.home / "h" / "veyra.conf").exists())
+        url = self.serve()
+        self.assertEqual(self.veyra("connect", url, **env)[0], 0)
+        self.assertEqual((self.home / "h" / "veyra.conf").read_text(), f"[client]\nurl = {url}\n")
 
     def test_claude_shows_what_it_would_do(self):
         url = self.serve(key="0123456789abcdef")
