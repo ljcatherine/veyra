@@ -349,7 +349,9 @@ int main(int argc, char ** argv) {
     chat.busy = true;
     dash.set_chat(chat), step(40, {}, true), shot("06-chat");
     chat.messages.back() = { "assistant", "The other way round: a **butterscotch** sky by day, and a blue glow around the sun at sunset.", "x", "", 31, 81, true };
-    chat.busy = false;
+    chat.busy = chat.compacting = true, chat.summed_up = 2;
+    dash.set_chat(chat), step(40, {}, true), shot("06-chat-summed-up");
+    chat.busy = chat.compacting = false, chat.summed_up = 0;
     dash.set_chat(chat), step(40, {}, false);
     step(40, press(Action::confirm), false);
     for (Direction d : { Direction::right, Direction::right, Direction::down }) step(4, press(Action::confirm), false), step(4, nav(d), false);

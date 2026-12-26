@@ -266,6 +266,7 @@ class Client(Base):
         self.assertIn(f"ANTHROPIC_BASE_URL={url}", out)
         self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=test-model", out)
         self.assertIn("CLAUDE_CODE_MAX_CONTEXT_TOKENS=32768", out)
+        self.assertIn("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=100.0", out)
         self.assertIn("ANTHROPIC_API_KEY is unset", out)
         self.assertNotIn("0123456789abcdef", out)
         self.assertNotIn("the user's own", out)
@@ -276,6 +277,10 @@ class Client(Base):
         code, out, _ = self.veyra("claude", "--url", self.serve(), "--ask", "--show")
         self.assertEqual(code, 0)
         self.assertNotIn("skip-permissions", out)
+
+    def test_claude_compacts_at_four_fifths(self):
+        out = self.veyra("claude", "--url", self.serve(context=524288), "--show")[1]
+        self.assertIn("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=81.3", out)  # 419,430 of the 516,096 tokens beside the answer
 
     def test_claude_needs_a_large_context(self):
         code, _, err = self.veyra("claude", "--url", self.serve(context=4096), "--show")

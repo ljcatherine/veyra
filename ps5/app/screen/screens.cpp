@@ -302,7 +302,7 @@ void Ui::draw_home(DrawList & l) const {
 
 // ---- chat -----------------------------------------------------------------------------------------------------------
 
-constexpr float kTextSize = 25, kLineH = 37, kCodeH = 32, kBubble = 980;
+constexpr float kTextSize = 25, kLineH = 37, kCodeH = 32, kBubble = 980, kSummedH = 56;
 
 const Ui::Laid & Ui::laid(size_t i) const {
     if (laid_for_ != chat_.id || laid_.size() > chat_.messages.size()) laid_.clear(), laid_for_ = chat_.id;
@@ -356,7 +356,7 @@ const Ui::Laid & Ui::laid(size_t i) const {
 float Ui::chat_height() const {
     float h = 0;
     for (size_t i = 0; i < chat_.messages.size(); i++) h += laid(i).h + (chat_.messages[i].role == "user" ? 68 : 84);
-    return h;
+    return h + (chat_.summed_up ? kSummedH : 0);
 }
 
 void Ui::draw_chat(DrawList & l) const {
@@ -373,11 +373,18 @@ void Ui::draw_chat(DrawList & l) const {
         l.push_clip({ v.x - 8, v.y - 8, v.w + 16, v.h + 8 });
         const float all = chat_height();
         float y = (all < v.h ? v.y : v.y + v.h - all) + scroll_[(size_t) page_].offset();
+        const auto summed_up_line = [&](float top) {  // what is above it, the model knows as a summary
+            const char * say = "Summed up for the model, to make room";
+            const float w = f_.regular.measure(say, 20), mid = v.x + v.w / 2;
+            text(l, f_.regular, say, mid, top + 26, 20, kFaint, Align::center);
+            l.rounded_rect({ v.x + 4, top + 19, (v.w - w) / 2 - 32, 1.5f }, 0, kEdge), l.rounded_rect({ mid + w / 2 + 24, top + 19, (v.w - w) / 2 - 40, 1.5f }, 0, kEdge);
+        };
         for (size_t i = 0; i < chat_.messages.size(); i++) {
             const ChatMessage & m = chat_.messages[i];
             const Laid & d = laid(i);
             const bool  user = m.role == "user";
             const float h = d.h + (user ? 68 : 84);
+            if (chat_.summed_up && (int) i == chat_.summed_up) summed_up_line(y), y += kSummedH;
             if (y + h > v.y - 20 && y < v.y + v.h) {
                 float at = y + (user ? 20 : 40), x = v.x + 4;
                 if (user) {
@@ -388,7 +395,7 @@ void Ui::draw_chat(DrawList & l) const {
                 } else {
                     logo(l, v.x + 4, y + 8, 28, kIndigo, kIndigo);
                     std::string note;
-                    if (!m.done) note = m.text.empty() ? (m.thinking.empty() ? "Reading" : "Thinking") : "Writing";
+                    if (!m.done) note = chat_.compacting ? "Making room" : m.text.empty() ? (m.thinking.empty() ? "Reading" : "Thinking") : "Writing";
                     else {
                         if (m.tokens) note = with_commas((unsigned) m.tokens) + " tokens";
                         if (m.tps > 0) note += std::string(kDot) + fmt("%.0f per second", m.tps);
@@ -418,6 +425,7 @@ void Ui::draw_chat(DrawList & l) const {
             }
             y += h;
         }
+        if (chat_.summed_up && chat_.summed_up == (int) chat_.messages.size()) summed_up_line(y);
         l.pop_clip();
         if (all > v.h) {  // where in the conversation this is
             const float k = v.h / all, up = scroll_[(size_t) page_].offset() / all;
@@ -426,7 +434,7 @@ void Ui::draw_chat(DrawList & l) const {
     }
     panel(l, box);
     const bool draft = !keys_.search && !keys_.text.empty();
-    line_of(l, f_.regular, none ? "Load a model to chat" : chat_.busy ? "Answering" : draft ? keys_.text : "Write a message", box.x + 28, box.y + 47, 25, box.w - 420, draft && !chat_.busy ? kInk : kFaint);
+    line_of(l, f_.regular, none ? "Load a model to chat" : chat_.compacting ? "Summing up the conversation to make room" : chat_.busy ? "Answering" : draft ? keys_.text : "Write a message", box.x + 28, box.y + 47, 25, box.w - 420, draft && !chat_.busy ? kInk : kFaint);
     if (live_.ctx && !none) text(l, f_.regular, with_commas(live_.ctx_used) + " of " + with_commas(live_.ctx) + " tokens in use", box.x + box.w - 28, box.y + 46, 20, kFaint, Align::right);
 }
 

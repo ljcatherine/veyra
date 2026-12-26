@@ -83,6 +83,9 @@ is not Claude: give it small, clear tasks.
 **It works without asking.** `veyra claude` starts Claude Code with `--dangerously-skip-permissions`: it changes files and runs
 commands on its own. Start it in a folder whose contents you can restore, or use `veyra claude --ask`.
 
+When the model's context is 80 % full, Claude Code sums the conversation up and goes on with the summary. Below about 100,000
+tokens of context it does so earlier.
+
 [DeepSeek Harness](integrations/deepseek-harness/README.md) has a helper too.
 
 ## Security in short

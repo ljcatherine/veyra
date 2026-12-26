@@ -2,6 +2,13 @@
 
 Veyra follows [semantic versioning](https://semver.org). Breaking changes are marked.
 
+## Unreleased
+
+### Added
+
+- Long conversations are summed up when they fill 80 % of the context. The chat on the TV asks the model for a summary and
+  goes on with it; the screen and the saved file keep every word. `veyra claude` tells Claude Code to do the same at 80 %.
+
 ## 1.0.0 (2026-12-26)
 
 The first version under this name. Coming from NexusAI, read [docs/MIGRATION.md](docs/MIGRATION.md).

@@ -29,6 +29,8 @@ struct ChatView {
     std::vector<ChatMessage> messages;
     std::vector<ChatHead>    history;  // newest first
     bool        busy = false;
+    bool        compacting = false;  // the model is summing up what came before
+    int         summed_up = 0;       // this many messages, from the first, reach the model as a summary only
 };
 
 }  // namespace veyra

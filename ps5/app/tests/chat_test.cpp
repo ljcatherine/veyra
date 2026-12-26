@@ -13,6 +13,7 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "chat_test: line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
 
@@ -23,7 +24,72 @@ static std::string chunk(const std::string & s) {
 }
 static std::string event(const std::string & delta) { return "data: {\"choices\":[{\"index\":0,\"delta\":{" + delta + "}}]}\n\n"; }
 
+// A conversation that fills the context: a server that counts, and what it is asked.
+static void compaction() {
+    const int door = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in at = {};
+    at.sin_family = AF_INET, at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof(at);
+    CHECK(bind(door, (sockaddr *) &at, sizeof(at)) == 0 && listen(door, 4) == 0 && getsockname(door, (sockaddr *) &at, &len) == 0);
+    std::vector<std::string> asked;
+    // Used after each answer, "" as a summary fails: 79 %, 80 % and a summary, then a summary that fails and one that works.
+    const struct { int prompt, tokens; const char * text; } turns[] = { { 780, 10, "First answer" }, { 790, 10, "Second answer" }, { 0, 40, "THE SUMMARY" },
+        { 100, 10, "Third answer" }, { 850, 10, "Fourth answer" }, { 0, 0, "" }, { 0, 40, "SUMMARY TWO" }, { 200, 5, "Fifth answer" }, { 0, 30, "SMALL" }, { 50, 5, "Sixth answer" } };
+    std::thread server([&] {
+        for (const auto & turn : turns) {
+            const int fd = accept(door, nullptr, nullptr);
+            std::string r;
+            char buf[4096];
+            for (size_t want = 0; want == 0 || r.size() < want;) {
+                const ssize_t n = recv(fd, buf, sizeof(buf), 0);
+                if (n <= 0) break;
+                r.append(buf, (size_t) n);
+                const size_t end = r.find("\r\n\r\n");
+                if (end != std::string::npos) want = end + 4 + (size_t) std::atol(r.c_str() + r.find("Content-Length: ") + 16);
+            }
+            asked.push_back(r.substr(r.find("\r\n\r\n") + 4));
+            const std::string out = !*turn.text ? "HTTP/1.1 500 No\r\n\r\n" : "HTTP/1.1 200 OK\r\n\r\n" + event("\"content\":\"" + std::string(turn.text) + "\"") +
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":" + std::to_string(turn.prompt) + ",\"completion_tokens\":" + std::to_string(turn.tokens) + "}}\n\ndata: [DONE]\n\n";
+            ::send(fd, out.data(), out.size(), 0);
+            close(fd);
+        }
+    });
+    const auto has = [&](size_t i, const char * s) { return asked.at(i).find(s) != std::string::npos; };
+    const auto folder = std::filesystem::temp_directory_path() / ("veyra-compact-" + std::to_string(getpid()));
+    const auto say = [](veyra::Chat & c, const std::string & s) { c.send(s, false); while (c.view().busy) usleep(1000); };
+    std::string id;
+    {
+        veyra::Chat c;
+        c.start(folder, ntohs(at.sin_port)), c.set_context(1000);
+        say(c, "Question one");
+        CHECK(asked.size() == 1 && c.view().summed_up == 0);  // 790 of 1000: not yet
+        say(c, "Q2");                                          // 800: summed up behind the answer
+        CHECK(asked.size() == 3 && has(2, "Question one") && has(2, "Sum up our conversation") && has(2, "max_tokens") && !has(1, "max_tokens"));
+        CHECK(!has(2, "Second answer") && c.view().summed_up == 2 && !c.view().compacting);  // the last question and answer stay as they are
+        say(c, "Q3");
+        CHECK(asked.size() == 4 && has(3, "THE SUMMARY") && has(3, "Q2") && has(3, "Second answer") && has(3, "Q3") && !has(3, "Question one") && !has(3, "First answer"));
+        CHECK(c.view().messages.size() == 6 && c.view().messages[0].text == "Question one");  // the screen keeps every word
+        say(c, "Q4");  // full again, but the summary fails
+        CHECK(asked.size() == 6 && has(5, "THE SUMMARY") && c.view().summed_up == 2 && c.view().messages.back().text == "Fourth answer" && c.view().messages.back().error.empty());
+        id = c.view().id;
+    }
+    veyra::Chat c;  // after a new start: the summary is kept, and what is full is summed up before the question
+    c.start(folder, ntohs(at.sin_port)), c.set_context(1000), c.open(id);
+    CHECK(c.view().summed_up == 2 && c.view().messages.size() == 8);
+    say(c, "Q5");
+    CHECK(asked.size() == 8 && has(6, "THE SUMMARY") && !has(6, "Q5") && has(7, "SUMMARY TWO") && has(7, "Q5") && !has(7, "THE SUMMARY") && c.view().summed_up == 6);
+    c.set_context(200);  // a smaller model
+    say(c, "Q6");
+    CHECK(asked.size() == 10 && has(9, "SMALL") && has(9, "Q6") && c.view().messages.back().text == "Sixth answer");
+    c.fresh();
+    CHECK(c.view().summed_up == 0);
+    server.join();
+    close(door);
+    std::filesystem::remove_all(folder);
+}
+
 int main() {
+    compaction();
     const int door = socket(AF_INET, SOCK_STREAM, 0);
     sockaddr_in at = {};
     at.sin_family = AF_INET, at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);

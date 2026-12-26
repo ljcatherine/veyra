@@ -352,7 +352,8 @@ int cmd_claude(int argc, char **argv) {
     if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
         puts("Usage: veyra claude [--url http://HOST:PORT] [--key-file FILE] [--ask] [--full] [--own-settings] [--show] [--] [Claude Code's options]\n\n"
              "Starts Claude Code with the model of a Veyra server. Only the started program sees the change: your Claude login,\n"
-             "settings and other sessions stay as they are.\n\n"
+             "settings and other sessions stay as they are. When the model's context is 80 % full, Claude Code sums the\n"
+             "conversation up and goes on with the summary.\n\n"
              "  --url           The server. Default: VEYRA_URL, else url below [client] in veyra.conf,\n"
              "                  else " DEFAULT_URL ". A PS5 with Veyra: http://ITS-ADDRESS:8081\n"
              "  --key-file      File with the server's API key. Default: VEYRA_API_KEY, else key-file below [client]\n"
@@ -385,9 +386,14 @@ int cmd_claude(int argc, char **argv) {
         return 1;
     }
 
-    char context[32], output[32], folder[PATH_ROOM];
-    snprintf(context, sizeof context, "%ld", m.context ? m.context : 32768);
-    snprintf(output, sizeof output, "%ld", (m.context ? m.context : 32768) / 4 < 8192 ? (m.context ? m.context : 32768) / 4 : 8192);
+    char context[32], output[32], compact[32], folder[PATH_ROOM];
+    const long room = m.context ? m.context : 32768, answer = room / 4 < 8192 ? room / 4 : 8192;
+    snprintf(context, sizeof context, "%ld", room);
+    snprintf(output, sizeof output, "%ld", answer);
+    /* Claude Code sums the conversation up when the context is 80 % full. It counts from what the answer leaves free. Below
+     * about 100,000 tokens it does so earlier, because it always keeps 13,000 more free. */
+    const double percent = 80.0 * (double)room / (double)(room - answer);
+    snprintf(compact, sizeof compact, "%.1f", percent < 100 ? percent : 100.0);
     home_path(folder, "claude");
     const struct { const char *name, *value; } environment[] = {
         {"ANTHROPIC_BASE_URL", s.url},
@@ -402,6 +408,7 @@ int cmd_claude(int argc, char **argv) {
         {"CLAUDE_CODE_SUBAGENT_MODEL", m.model},
         {"CLAUDE_CODE_MAX_CONTEXT_TOKENS", context},
         {"CLAUDE_CODE_MAX_OUTPUT_TOKENS", output},
+        {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", compact},
         /* The line it puts before its instructions differs from request to request, and would spoil the server's prompt cache. */
         {"CLAUDE_CODE_ATTRIBUTION_HEADER", "0"},
         {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"},

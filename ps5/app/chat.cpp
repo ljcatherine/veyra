@@ -117,6 +117,11 @@ void Chat::set_key(std::string key) {
     key_ = std::move(key);
 }
 
+void Chat::set_context(int tokens) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    context_ = tokens;
+}
+
 ChatView Chat::view() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return view_;
@@ -125,7 +130,7 @@ ChatView Chat::view() const {
 void Chat::fresh() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (view_.busy) return;
-    view_.id.clear(), view_.title.clear(), view_.messages.clear();
+    view_.id.clear(), view_.title.clear(), view_.messages.clear(), view_.summed_up = 0, summary_.clear(), used_ = 0;
     version_++;
 }
 
@@ -144,6 +149,10 @@ void Chat::open(const std::string & id) {
         if (m.contains("tps") && m["tps"].is_number()) out.tps = m["tps"].get<float>();
         view_.messages.push_back(std::move(out));
     }
+    const auto count = [&](const char * k) { return j.contains(k) && j[k].is_number_integer() ? j[k].get<int>() : 0; };
+    summary_ = text_of(j, "summary");
+    view_.summed_up = summary_.empty() ? 0 : std::clamp(count("summed_up"), 0, (int) view_.messages.size());
+    used_ = count("used") > 0 ? count("used") : guess_locked((size_t) view_.summed_up, view_.messages.size());
     version_++;
 }
 
@@ -152,13 +161,14 @@ void Chat::remove(const std::string & id) {
     if (!only_id(id) || (view_.busy && view_.id == id)) return;
     unlink(path(id).c_str());
     std::erase_if(view_.history, [&](const ChatHead & h) { return h.id == id; });
-    if (view_.id == id) view_.id.clear(), view_.title.clear(), view_.messages.clear();
+    if (view_.id == id) view_.id.clear(), view_.title.clear(), view_.messages.clear(), view_.summed_up = 0, summary_.clear(), used_ = 0;
     version_++;
 }
 
 // Under the mutex. Written beside the old file and renamed, so that a console that is switched off keeps one of the two.
 void Chat::save_locked() {
-    json j = { { "id", view_.id }, { "title", view_.title }, { "when", (long long) std::time(nullptr) }, { "messages", json::array() } };
+    json j = { { "id", view_.id }, { "title", view_.title }, { "when", (long long) std::time(nullptr) }, { "messages", json::array() }, { "used", used_ } };
+    if (!summary_.empty()) j["summary"] = summary_, j["summed_up"] = view_.summed_up;
     for (const auto & m : view_.messages)
         j["messages"].push_back({ { "role", m.role }, { "text", m.text }, { "thinking", m.thinking }, { "error", m.error }, { "tokens", m.tokens }, { "tps", m.tps } });
     const std::string to = path(view_.id), part = to + ".part";
@@ -170,8 +180,34 @@ void Chat::save_locked() {
     view_.history.insert(view_.history.begin(), { view_.id, view_.title, j["when"].get<long long>(), (int) view_.messages.size() });
 }
 
+// About how many tokens messages take. Only for what the server has not counted: 3 bytes a token is on the high side.
+int Chat::guess_locked(size_t from, size_t end) const {
+    size_t bytes = 0;
+    for (size_t i = from; i < end; i++) bytes += view_.messages[i].text.size() + view_.messages[i].thinking.size() + 24;
+    return (int) (bytes / 3);
+}
+
+// The request for the messages from `from` to `end`: after the summary of those before, and with `extra` as a last message.
+std::string Chat::body_locked(size_t from, size_t end, bool thinking, const std::string & extra, int longest) const {
+    json messages = json::array();
+    std::string before = summary_.empty() ? "" : "Summary of our conversation so far:\n" + summary_ + "\n\n";
+    const auto user = [&](const std::string & text) { messages.push_back({ { "role", "user" }, { "content", before + text } }), before.clear(); };
+    for (size_t i = from; i < end; i++) {
+        const ChatMessage & m = view_.messages[i];
+        if (m.role == "user") { user(m.text); continue; }
+        if (m.text.empty()) continue;  // it was stopped or failed before the first word
+        json one = { { "role", m.role }, { "content", m.text } };
+        if (!m.thinking.empty()) one["reasoning_content"] = m.thinking;  // so that the server knows the text it already read
+        messages.push_back(std::move(one));
+    }
+    if (!extra.empty()) user(extra);
+    json j = { { "model", "veyra" }, { "stream", true }, { "stream_options", { { "include_usage", true } } }, { "messages", messages },
+               { "chat_template_kwargs", { { "enable_thinking", thinking } } } };
+    if (longest) j["max_tokens"] = longest;
+    return j.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
 void Chat::send(const std::string & text, bool thinking) {
-    std::string body, key;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (view_.busy || text.empty()) return;
@@ -185,21 +221,83 @@ void Chat::send(const std::string & text, bool thinking) {
         }
         view_.messages.push_back({ "user", text, "", "", 0, 0, true });
         save_locked();
-        json messages = json::array();
-        for (const auto & m : view_.messages) {
-            if (m.role == "assistant" && m.text.empty()) continue;  // it was stopped or failed before the first word
-            json one = { { "role", m.role }, { "content", m.text } };
-            if (!m.thinking.empty()) one["reasoning_content"] = m.thinking;  // so that the server knows the text it already read
-            messages.push_back(std::move(one));
-        }
-        body = json{ { "model", "veyra" }, { "stream", true }, { "stream_options", { { "include_usage", true } } }, { "messages", messages },
-                     { "chat_template_kwargs", { { "enable_thinking", thinking } } } }.dump(-1, ' ', false, json::error_handler_t::replace);
         view_.messages.push_back({ "assistant", "", "", "", 0, 0, false });
-        view_.busy = true, stopped_ = false, key = key_;
+        view_.busy = true, stopped_ = false;
         version_++;
     }
     if (worker_.joinable()) worker_.join();  // it has ended: busy was false
-    worker_ = std::thread([this, body = std::move(body), key = std::move(key)] { answer(body, key); });
+    worker_ = std::thread([this, thinking] { work(thinking); });
+}
+
+// Answers the last question. When the conversation fills four fifths of the context, before or after, the model sums it up.
+void Chat::work(bool thinking) {
+    const auto full = [](int tokens, int context) { return context > 0 && (long long) tokens * 5 >= (long long) context * 4; };
+    size_t question, summed;
+    bool   early;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        question = view_.messages.size() - 2, summed = (size_t) view_.summed_up;
+        early = question > summed && full(used_ + guess_locked(question, question + 1), context_);
+    }
+    if (early) compact(question);
+    std::string body;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        body = body_locked((size_t) view_.summed_up, question + 1, thinking, "", 0);
+    }
+    const Reply r = ask(body, true);
+    bool late;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ChatMessage & m = view_.messages.back();
+        m.done = true, m.error = stopped_ ? "" : r.error, m.tokens = r.tokens, m.tps = r.tps;
+        used_ = r.prompt ? r.prompt + r.tokens : used_ + guess_locked(question, view_.messages.size());
+        late = !stopped_ && r.whole && full(used_, context_);
+        save_locked();
+        version_++;
+    }
+    if (late) compact(view_.messages.size());
+    std::lock_guard<std::mutex> lock(mutex_);
+    view_.busy = false;
+    save_locked();
+    version_++;
+}
+
+// Puts a summary in place of the messages before `end`, for the model only: the screen and the file keep every word. The last
+// question and answer stay as they are if they are short. Without a summary, nothing changes.
+void Chat::compact(size_t end) {
+    std::string body;
+    size_t from = end;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_) return;
+        size_t last = end;
+        while (last > (size_t) view_.summed_up && view_.messages[--last].role != "user") {}
+        if (last > (size_t) view_.summed_up && guess_locked(last, end) < context_ / 10) from = last;
+        const int longest = std::clamp(context_ / 16, 256, 4096);
+        // Too much even for that, as after a change to a model with less room: without the oldest messages.
+        size_t start = (size_t) view_.summed_up;
+        const double each = (double) used_ / std::max(1, guess_locked(start, end));
+        while (start < from && each * guess_locked(start, from) + 2 * longest > context_ * 0.95) start++;
+        // Otherwise the same text as in the last request comes first, so that the server has already read it.
+        body = body_locked(start, from, false, "Sum up our conversation so far, so that you can go on from the summary alone. Keep what I asked for, facts, names, "
+                                        "numbers, decisions, code that is still needed, and what is open. Write only the summary, in the language we use.",
+                           longest);
+        view_.compacting = true;
+        version_++;
+    }
+    Reply r = ask(body, false);
+    std::lock_guard<std::mutex> lock(mutex_);
+    view_.compacting = false;
+    version_++;
+    if (stopped_ || !r.whole || r.text.empty()) {
+        if (!stopped_) std::printf("veyra: the conversation could not be summed up: %s\n", r.error.empty() ? "no text" : r.error.c_str());
+        return;
+    }
+    std::printf("veyra: %zu messages summed up in %d tokens, %d of %d were in use\n", from, r.tokens, used_, context_);
+    summary_ = std::move(r.text), view_.summed_up = (int) from;
+    used_ = r.tokens + guess_locked(from, end);
+    save_locked();
 }
 
 void Chat::stop() {
@@ -209,10 +307,12 @@ void Chat::stop() {
     if (socket_ >= 0) shutdown(socket_, SHUT_RDWR);  // the server notices and ends its work
 }
 
-void Chat::answer(std::string body, std::string key) {
-    std::string error;
+Chat::Reply Chat::ask(const std::string & body, bool live) {
+    Reply r;
+    std::string & error = r.error;
+    std::string key;
     double first = 0, last = 0;
-    int    pieces = 0, tokens = 0;
+    int    pieces = 0;
     bool   ended = false;
     Body in([&](const std::string & line) {
         if (line.compare(0, 5, "data:") != 0) return;
@@ -221,8 +321,10 @@ void Chat::answer(std::string body, std::string key) {
         const json j = json::parse(data, nullptr, false);
         if (!j.is_object()) return;
         if (j.contains("error")) error = j["error"].is_object() ? text_of(j["error"], "message") : "The engine reported an error.";
-        if (j.contains("usage") && j["usage"].is_object() && j["usage"].contains("completion_tokens") && j["usage"]["completion_tokens"].is_number())
-            tokens = j["usage"]["completion_tokens"].get<int>();
+        if (j.contains("usage") && j["usage"].is_object()) {
+            const auto count = [&](const char * k, int & n) { if (j["usage"].contains(k) && j["usage"][k].is_number()) n = j["usage"][k].get<int>(); };
+            count("completion_tokens", r.tokens), count("prompt_tokens", r.prompt);
+        }
         if (!j.contains("choices") || !j["choices"].is_array() || j["choices"].empty()) return;
         const json & c = j["choices"][0];
         if (text_of(c, "finish_reason") == "length") error = "The answer reached the longest length there is room for.";
@@ -231,6 +333,8 @@ void Chat::answer(std::string body, std::string key) {
         if (text.empty() && thinking.empty()) return;
         last = seconds();
         if (!pieces++) first = last;
+        r.text += text, r.thinking += thinking;
+        if (!live) return;
         std::lock_guard<std::mutex> lock(mutex_);
         view_.messages.back().text += text, view_.messages.back().thinking += thinking;
         version_++;
@@ -247,7 +351,7 @@ void Chat::answer(std::string body, std::string key) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         to.sin_port = htons((uint16_t) port_);
-        socket_ = fd, stopped = stopped_;
+        socket_ = fd, stopped = stopped_, key = key_;
     }
     bool sent = !stopped && fd >= 0 && connect(fd, (sockaddr *) &to, sizeof(to)) == 0;
     if (sent) {
@@ -273,12 +377,10 @@ void Chat::answer(std::string body, std::string key) {
         const std::string said = j.is_object() && j.contains("error") && j["error"].is_object() ? text_of(j["error"], "message") : "";
         error = !said.empty() ? said : in.status ? "The engine refused the question (" + std::to_string(in.status) + ")." : "The engine stopped while it answered.";
     } else if (!ended && error.empty()) error = "The engine stopped while it answered.";
-    ChatMessage & m = view_.messages.back();
-    m.done = true, m.error = error, m.tokens = tokens ? tokens : pieces;
-    if (m.tokens > 1 && last > first) m.tps = (float) ((m.tokens - 1) / (last - first));
-    view_.busy = false;
-    save_locked();
-    version_++;
+    if (!r.tokens) r.tokens = pieces;
+    if (r.tokens > 1 && last > first) r.tps = (float) ((r.tokens - 1) / (last - first));
+    r.whole = ended && in.status == 200;
+    return r;
 }
 
 }  // namespace veyra

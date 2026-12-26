@@ -1189,6 +1189,7 @@ int main(int, char **) {
         screen.set_live(live);
         // With llama.cpp the server takes requests without a key, as it always has.
         screen.set_key(live.engine == "llama.cpp" ? std::string() : api_key);
+        chat.set_context((int) live.ctx);
         if (chat.version() != chat_seen) {
             chat_seen = chat.version();
             screen.set_chat(chat.view());

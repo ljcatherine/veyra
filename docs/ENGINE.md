@@ -30,7 +30,11 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
 8. **The context grows.** Its cache takes 10.5 KiB a token (K q8_0, V q4_0): 0.33 GiB for 32k, 5.2 GiB for 512k. It starts at
    32k and takes 32k or more at a time from the experts, which are read again in about 3 seconds. A long prompt takes it in
    pieces of 64k. From 256k, batches have 256 rows instead of 512, because each row scores the whole index.
-9. **A title of its own** (PPSA99748), so that NexusAI and PS5LM stay installed and untouched.
+9. **Conversations are summed up at 80 % of the context, by the client.** The chat on the TV and Claude Code do it, because they
+   know what was said; the server never changes what another client sends and answers `context_length_exceeded`. The request
+   for the summary starts with the text the server has already read. Tested against small servers on a computer, not yet on
+   the console.
+10. **A title of its own** (PPSA99748), so that NexusAI and PS5LM stay installed and untouched.
 
 ## Findings that shaped it
 
