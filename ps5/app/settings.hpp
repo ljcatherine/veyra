@@ -29,9 +29,11 @@ struct Settings {
     // The chat on the TV, and Veyra's own engine.
     bool        thinking = true;    // the model may think before it answers
     bool        drafts = true;      // guess tokens ahead; the text stays the same, only faster
-    // Only in the file, until they are measured on the console:
-    bool        muse_on_veyra = false;    // Muse Glimmer on Veyra's own engine instead of llama.cpp
-    uint32_t    saved_texts_gib = 16;     // what that engine may keep of texts it has read, on the drive; 0: nothing
+    // Only in the file:
+    bool        muse_on_veyra = true;     // Muse Glimmer on Veyra's own engine; llama.cpp has no room for it
+    // What that engine may keep of texts it has read, on the drive. 0, nothing: a text of 100,000 tokens took half a minute
+    // to save, and at 1.9 GB the drive fell to about 1 MB/s.
+    uint32_t    saved_texts_gib = 0;
 
     bool operator==(const Settings &) const = default;
 };

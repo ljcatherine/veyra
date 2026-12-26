@@ -587,9 +587,9 @@ Plan plan_muse(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const c
     const auto reserve = [](uint32_t ctx) { return ctx > kPiece ? 0.70 : 0.85; };
     const auto row = [&](const std::string & type) { return 13.0 * 256 * (type == "f16" ? 2.0 : type == "q8_0" ? 34.0 / 32 : 18.0 / 32); };
     Plan p;
-    const std::string k = kv_force ? kv_force : "q8_0", v = kv_force ? kv_force : "q4_0";
+    std::string k = kv_force ? kv_force : "q8_0";
+    const std::string v = kv_force ? kv_force : "q4_0";
     const uint32_t cap = std::min({ ctx_cap, 524288u, m.n_ctx_train ? m.n_ctx_train : kPiece });
-    p.kv_type = k == v ? k : k + " and " + v;
     p.weights_gib = m.resident_bytes / kGiB;
     // The projector's weights stay on the drive; 0.25 GiB for an image's buffers is a guess, as in plan_model.
     const double base = budget_gib - p.weights_gib - (m.mmproj.empty() ? 0.0 : 0.25);
@@ -600,6 +600,10 @@ Plan plan_muse(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const c
             if (ctx <= cap && ctx * bytes_per_token / kGiB + reserve(ctx) <= base) return ctx;
         return 0;
     };
+    // 4-bit keys cost this model nothing that could be measured (docs/BENCHMARKS.md), so they are taken where they give
+    // more context.
+    if (!kv_force && longest(2 * row("q4_0")) > longest(row(k) + row(v))) k = "q4_0";
+    p.kv_type = k == v ? k : k + " and " + v;
     const double token = row(k) + row(v);
     p.ctx = longest(token);
     p.reserve_gib = reserve(p.ctx) + (m.mmproj.empty() ? 0.0 : 0.25);
@@ -621,9 +625,6 @@ Plan plan_muse(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const c
     if (const double until = (room - drafter) * kGiB / token; drafts && until < p.ctx)
         n += std::snprintf(why + n, sizeof(why) - n, " Drafts up to about %.0fk.", std::floor(until / 10240) * 10);
     if (wanted && !drafts) n += std::snprintf(why + n, sizeof(why) - n, " No room for drafts.");
-    // The loss from 4-bit keys is not measured for this model, so they are the user's choice.
-    if (const uint32_t more = kv_force ? 0 : longest(2 * row("q4_0")); more > p.ctx)
-        std::snprintf(why + n, sizeof(why) - n, " With the q4_0 cache up to %uk.", more / 1024);
     p.why = why;
     p.args = { "-m", m.path, "--host", "0.0.0.0", "--port", "8081", "--ctx", std::to_string(p.ctx), "-ctk", k, "-ctv", v };
     if (drafts) p.args.insert(p.args.end(), { "--mtp", m.drafter, "--mtp-draft", "4" });

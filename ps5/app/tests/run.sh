@@ -18,6 +18,9 @@ flags=(-std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -I "$app" -isystem "$lla
 "$cxx" "${flags[@]}" -fsanitize=address,undefined "$app/chat.cpp" "$here/chat_test.cpp" -o "$out/chat"
 "$out/chat"
 
+"$cxx" "${flags[@]}" -fsanitize=address,undefined "$app"/{manage,market,settings,control,model_plan}.cpp "$here/manage_test.cpp" "$out/sha256.o" -o "$out/manage"
+(cd "$out" && "$out/manage")
+
 control() {
     "$cxx" "${flags[@]}" "$@" "$app/control.cpp" "$app/model_plan.cpp" "$here/control_test.cpp" "$out/sha256.o" \
         -Wl,--wrap=geteuid -Wl,--wrap=fstat -Wl,--wrap=read -o "$out/control"

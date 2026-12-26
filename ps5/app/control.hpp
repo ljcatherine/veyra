@@ -6,10 +6,12 @@
 #include "stats.hpp"
 #include <array>
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace veyra {
@@ -28,6 +30,9 @@ class Control {
     void stop();
     // Call before start(). The logs endpoint reads these two files and no others.
     void set_log_files(std::string app, std::string llama);
+    // Call before start(). Asked for every path this class does not know, once the token was right. Nothing: 404.
+    using More = std::function<std::optional<std::pair<int, std::string>>(const std::string & method, const std::string & path, const std::string & query)>;
+    void set_more(More more) { more_ = std::move(more); }
     unsigned short port() const;
     void publish(const Live & live, const std::vector<ModelRow> & models);
     std::optional<std::string> take_request(); // "none" to unload, model path to load
@@ -43,6 +48,7 @@ class Control {
     Live live_;
     std::vector<ModelRow> models_;
     std::string app_log_, llama_log_;
+    More more_;
     std::optional<std::string> pending_;
     bool switching_ = false;
     bool restart_failed_ = false;

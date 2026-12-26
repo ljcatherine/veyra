@@ -33,7 +33,8 @@ A standalone AI engine that runs large language models on hardware you own, with
 | | State |
 | --- | --- |
 | PS5 app: engine, server, screen, chat, model library | Works, tested on firmware 14.40 |
-| `veyra` on Windows and Linux as a client: `connect`, `status`, `claude` | Works |
+| Veyra Engine on the PS5: the same without a screen, worked from a computer | New |
+| `veyra` on Windows and Linux as a client: `connect`, `status`, `claude`, `ps5` | Works |
 | Engine on Linux, processor | Works; the reference for correct results |
 | Engine on Linux with a Vulkan card | Builds; not tested on a card by us. Quarkstar's authors use theirs on a BC-250 |
 | Engine on Windows with a Vulkan card | Loads a model on an RTX 3070; not tested further |

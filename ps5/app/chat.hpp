@@ -35,7 +35,7 @@ class Chat {
     Reply ask(const std::string & body, bool live);
     void  work(bool thinking);
     void  compact(size_t end);
-    std::string body_locked(size_t from, size_t end, bool thinking, const std::string & extra, int longest) const;
+    std::string body_locked(size_t from, size_t end, bool thinking, const std::string & extra, int longest, size_t answers = 0) const;
     int   guess_locked(size_t from, size_t end) const;
     void  save_locked();
     std::string path(const std::string & id) const { return folder_ + "/" + id + ".json"; }

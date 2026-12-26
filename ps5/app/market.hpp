@@ -68,6 +68,10 @@ class Market {
     void start(double budget_gib, std::string queue_file, bool muse_on_veyra = false);
     MarketView snapshot();
 
+    // Ask Hugging Face and wait for the answer; `error` says why there is none.
+    std::vector<MarketRepo> find(const std::string & query, std::string * error);
+    std::vector<MarketFile> files_of(const std::string & repo, std::string * error);
+
     void search(const std::string & query);
     void open_repo(int index);
     void plan_file(int repo, int file);  // reads its header (16 MiB range request)

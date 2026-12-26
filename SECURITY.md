@@ -11,12 +11,13 @@ the commit. Problems in llama.cpp or another part listed in [THIRD_PARTY.md](THI
 | --- | --- |
 | 8081, Veyra's engine | This computer. Others only with the API key; without one the server refuses to listen for them, unless you pass `--no-api-key` |
 | 8081, llama.cpp on the PS5 | **Everyone in your network, without a key.** Kept as NexusAI had it, for its clients |
-| 8082, control API on the PS5 | The console itself. Others only if `/data/veyra/control.lan` exists. Always with a token |
+| 8082, control API on the PS5 | The console itself. Others only if `/data/veyra/control.lan` exists, or with Veyra Engine, which has no screen. Always with a token |
 
 - `/health` answers without a key. It says that a model is loaded, how busy the server is and how fast.
 - The PS5 makes a random key of its own at the first start and shows it under System > Connect when asked.
 - `veyra connect` keeps the key in a file that only you can read, and sends it to that server only.
-- The control API loads and unloads models that are already installed and reads two logs. It takes no paths and runs nothing.
+- The control API loads and unloads installed models, reads two logs, changes a few settings, downloads GGUF files that a
+  Hugging Face repository lists, and ends Veyra. It takes no paths and runs nothing.
 
 ## Know this before you use it
 

@@ -1159,6 +1159,13 @@ static bool q36_q4_gpu_room(q36_session *s, uint32_t need, uint32_t rows) {
     uint64_t want=((uint64_t)need+Q36_Q4_CONTEXT_ROOM+Q36_Q4_CONTEXT_LESS+Q36_Q4_CONTEXT_STEP-1)/Q36_Q4_CONTEXT_STEP*Q36_Q4_CONTEXT_STEP-Q36_Q4_CONTEXT_LESS;
     if (want<start) want=start;
     if (want>ctx) want=ctx;
+    /* A cache moves with a copy of its rows beside it. Near the end a size may fit, but not the step from it to the next
+     * one, so the whole context is taken a step early, while the copy is smaller. */
+    const q36_engine *e=s->engine;
+    if (need>cap && want<ctx) {
+        const uint32_t next=ctx-want>2*Q36_Q4_CONTEXT_STEP ? (uint32_t)want+2*Q36_Q4_CONTEXT_STEP : ctx;
+        if (q36_q4_cache_bytes(e,next)+(64ull<<20)>q36_q4_paged_budget(e,(uint32_t)want)) want=ctx;
+    }
     /* A new text that needs far less gives memory back. */
     if (need<=cap && (cap<2*want || cap-want<2*Q36_Q4_CONTEXT_STEP)) return true;
     return q36_q4_gpu_resize(s,(uint32_t)want,rows) || need<=((q36_q4_state *)s->runtime)->cap;

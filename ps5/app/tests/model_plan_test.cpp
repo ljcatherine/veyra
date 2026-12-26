@@ -141,18 +141,18 @@ static void test_muse() {
     sized(9478, 2565);
     veyra::Plan p = veyra::plan_muse(m, budget, 524288, nullptr, true);
     std::printf("muse, IQ3_XXS: %s\n", p.why.c_str());
-    assert(p.fits && p.ctx >= 262144 && p.ctx < 524288 && p.ctx % 32768 == 0);
-    assert(p.weights_gib + p.reserve_gib + cache(p.ctx, 272, 144) <= budget && p.weights_gib + p.reserve_gib + cache(p.ctx + 32768, 272, 144) > budget);
-    assert(has(p, "-ctk", "q8_0") && has(p, "-ctv", "q4_0") && has(p, "--ctx", std::to_string(p.ctx)) && has(p, "--mtp", m.drafter) && has(p, "--mtp-draft", "4"));
-    assert(p.why.find("Drafts up to about") != std::string::npos && p.why.find("q4_0 cache up to 512k") != std::string::npos);
+    // 512k with 4-bit keys, which 8-bit ones would not leave room for.
+    assert(p.fits && p.ctx == 524288 && p.weights_gib + p.reserve_gib + cache(p.ctx, 144, 144) <= budget && p.weights_gib + p.reserve_gib + cache(p.ctx, 272, 144) > budget);
+    assert(has(p, "-ctk", "q4_0") && has(p, "-ctv", "q4_0") && has(p, "--ctx", std::to_string(p.ctx)) && has(p, "--mtp", m.drafter) && has(p, "--mtp-draft", "4"));
+    assert(p.why.find("Drafts up to about") != std::string::npos);
     // Loading takes the first 32k of the cache and the drafter; that is what the progress bar counts to.
     assert(p.total_gib <= budget && p.kv_gib < 0.2 && p.total_gib > p.weights_gib + 0.55 + p.kv_gib);
-    // 4-bit keys only if the settings say so, and then 512k.
-    p = veyra::plan_muse(m, budget, 524288, "q4_0", true);
-    std::printf("muse, IQ3_XXS, q4_0: %s\n", p.why.c_str());
-    assert(p.fits && p.ctx == 524288 && has(p, "-ctk", "q4_0") && has(p, "-ctv", "q4_0"));
+    // Another type if the settings say so: less context.
+    p = veyra::plan_muse(m, budget, 524288, "q8_0", true);
+    std::printf("muse, IQ3_XXS, q8_0: %s\n", p.why.c_str());
+    assert(p.fits && p.ctx < 524288 && has(p, "-ctk", "q8_0") && has(p, "-ctv", "q8_0"));
     p = veyra::plan_muse(m, budget, 131072, nullptr, true);  // the settings' longest context
-    assert(p.ctx == 131072 && p.why.find("Drafts up to") == std::string::npos && p.why.find("With the") == std::string::npos);
+    assert(p.ctx == 131072 && has(p, "-ctk", "q8_0") && p.why.find("Drafts up to") == std::string::npos);
     p = veyra::plan_muse(m, budget, 524288, nullptr, false);
     assert(p.fits && !std::count(p.args.begin(), p.args.end(), "--mtp"));
     sized(8694, 2565);
@@ -166,7 +166,7 @@ static void test_muse() {
     sized(11200, 700);
     p = veyra::plan_muse(m, budget, 524288, nullptr, true);
     std::printf("muse, 11200 MiB: %s\n", p.why.c_str());
-    assert(p.fits && p.ctx == 65536 && !std::count(p.args.begin(), p.args.end(), "--mtp") && p.why.find("No room for drafts") != std::string::npos);
+    assert(p.fits && p.ctx > 65536 && has(p, "-ctk", "q4_0") && !std::count(p.args.begin(), p.args.end(), "--mtp") && p.why.find("No room for drafts") != std::string::npos);
     sized(11795, 721);
     p = veyra::plan_muse(m, budget, 524288, nullptr, true);
     std::printf("muse, UD-IQ3_XXS: %s\n", p.why.c_str());

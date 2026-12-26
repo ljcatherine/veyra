@@ -1,14 +1,15 @@
 """Works Veyra on a PS5 from a computer, without a controller: python veyra_ps5.py HOST COMMAND [ARGUMENT]
 
   deploy FOLDER     upload build/app-ps5/title/<title ID> to /data/homebrew and compare every byte
-  launch FILE       start it, with build/app-ps5/launch.elf
+  launch FILE       start it, with build/app-ps5/launch-<title ID>.elf
   quit              ask it to end, and wait until it has
-  cycle FOLDER      quit, deploy, and launch with the launch.elf of the same build
+  cycle FOLDER      quit, deploy, and launch with the launch-<title ID>.elf of the same build
   press BUTTON      up down left right cross circle triangle square l1 r1 l2 r2; several are pressed one after the other
   screenshot FILE   what the television shows, as a BMP
   say TEXT          send a message in the app's chat
   load PATH         restart with this model; "unload" restarts without one
   log [NAME]        app.log, or engine.log
+  key FILE          save the server's key in a file here: veyra connect HOST --key-file FILE
   report | pace | search WORDS
 
 HOST may be the environment variable PS5_HOST instead. The app is asked to end and never killed: killing a title that is
@@ -54,7 +55,8 @@ class Console:
 
     def ask(self, name, text="-", wait=20.0):
         """Leaves a request in the app's folder and waits until the app has taken it."""
-        self.write(f"{HOME}/{name}", text.encode() + b"\n")
+        self.write(f"{HOME}/{name}.new", text.encode() + b"\n")
+        self.ftp.rename(f"{HOME}/{name}.new", f"{HOME}/{name}")  # or the app could read it half written
         end = time.time() + wait
         while time.time() < end:
             time.sleep(0.25)
@@ -89,6 +91,17 @@ def deploy(console, folder):
     print(f"{title.name}: {len(files)} files, {sum(p.stat().st_size for p in files) / 1e6:.0f} MB, every byte compared")
 
 
+def wait_for_title(console, title, wait=60.0):
+    """A title that is new on this console starts only once its scanner has registered it in /user/app."""
+    end = time.time() + wait
+    while title not in console.names("/user/app"):
+        if time.time() > end:
+            sys.exit(f"{title} was sent, but the console has not registered it after {wait:.0f} s: "
+                     "does its homebrew loader mount /data/homebrew?")
+        time.sleep(1)
+    time.sleep(3)
+
+
 def launch(console, payload):
     with socket.create_connection((console.host, int(os.environ.get("PS5_PORT", 9021))), 5) as s:
         s.sendall(pathlib.Path(payload).read_bytes())
@@ -113,13 +126,13 @@ def end(console):
 
 def main():
     args = sys.argv[1:]
-    known = "deploy launch quit cycle press screenshot say load unload log report pace search".split()
+    known = "deploy launch quit cycle press screenshot say load unload log key report pace search".split()
     if args and args[0] in known and os.environ.get("PS5_HOST"):
         args.insert(0, os.environ["PS5_HOST"])
     if len(args) < 2 or args[1] not in known:
         sys.exit(__doc__)
     console, command, rest = Console(args[0]), args[1], args[2:]
-    if command in ("deploy", "launch", "cycle", "press", "screenshot", "say", "load", "search") and not rest:
+    if command in ("deploy", "launch", "cycle", "press", "screenshot", "say", "load", "key", "search") and not rest:
         sys.exit(__doc__)
     taken = True
     if command == "deploy":
@@ -131,8 +144,9 @@ def main():
     elif command == "cycle":
         end(console)
         deploy(console, rest[0])
-        time.sleep(3)
-        launch(console, pathlib.Path(rest[0]).resolve().parent.parent / "launch.elf")
+        title = pathlib.Path(rest[0]).resolve()
+        wait_for_title(console, title.name)
+        launch(console, title.parent.parent / f"launch-{title.name}.elf")
     elif command == "press":
         for button in rest:
             if button not in BUTTONS:
@@ -146,6 +160,11 @@ def main():
             pathlib.Path(rest[0]).write_bytes(console.read(f"{HOME}/screen.bmp"))
     elif command == "log":
         print(console.read(f"{HOME}/{rest[0] if rest else 'app.log'}").decode("utf-8", "replace"))
+    elif command == "key":
+        file = os.open(rest[0], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(file, "wb") as f:
+            f.write(console.read(f"{HOME}/api-key"))
+        print(f"saved in {rest[0]}")
     elif command in ("say", "load", "search"):
         taken = console.ask(command, " ".join(rest))
     else:

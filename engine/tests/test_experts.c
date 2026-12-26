@@ -54,9 +54,14 @@ static bool holds(const struct vy_expert_header *h, uint32_t layer, uint32_t exp
     if (!plain(l->offset + (uint64_t)place * l->record, want, bytes)) { printf("cannot read expert %u of layer %u\n", expert, layer); return false; }
     uint32_t from = 0, wrong = 0, last = 0;
     for (uint32_t i = 0; i < bytes; i++) if (want[i] != memory[i] && (last = i, !wrong++)) from = i;
-    if (wrong) printf("expert %u of layer %u, place %u at %llu: %u of %u bytes differ, from %u to %u\n", expert, layer, place,
-                      (unsigned long long)(l->offset + (uint64_t)place * l->record), wrong, bytes, from, last);
-    return !wrong;
+    if (!wrong) return true;
+    /* The first wrong byte, and then both read again: a single other bit that has gone or moved is the computer's memory. */
+    const uint8_t file = want[from], slot = memory[from];
+    const bool again = plain(l->offset + (uint64_t)place * l->record, want, bytes);
+    printf("expert %u of layer %u, place %u at %llu: %u of %u bytes differ, from %u to %u; %02x in the file, %02x in the slot, then %02x and %02x\n",
+           expert, layer, place, (unsigned long long)(l->offset + (uint64_t)place * l->record), wrong, bytes, from, last, file, slot,
+           again ? want[from] : 0, memory[from]);
+    return false;
 }
 
 /* Six layers with records of two sizes that cross the edge between two pieces.

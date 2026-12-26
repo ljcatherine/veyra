@@ -17,16 +17,25 @@ Veyra follows [semantic versioning](https://semver.org). Breaking changes are ma
 - PS5 app: a plan for Muse Glimmer on Veyra's engine, with its drafter and up to 512k of context. Off until it is measured:
   `"muse_on_veyra": true` in `settings.json`.
 - `bench -empty` measures a long Muse text without reading it, and `-file` checks a saved cache.
+- **Veyra Engine** for the PS5, a second title without a screen: the television stays black, and servers, Claude Code, model
+  switch and downloads work as in the app. It installs beside it and shares its folder.
+- `veyra ps5`: models, downloads, settings and logs of a PS5 from a computer.
+- The control API also changes settings, searches and downloads models, reads the models again and ends Veyra.
+- `ps5/tools/veyra_ps5.py key FILE` saves the server's key on the computer.
 
 ### Changed
 
 - The disk cache saves a growing Muse text every 32,768 tokens instead of every 10,240, because each file holds the whole
   text. `--kv-cache-continued-interval-tokens` still sets another distance.
+- The build makes `launch-PPSA99748.elf` and `launch-PPSA99749.elf` instead of `launch.elf`.
 
 ### Fixed
 
 - PS5 app: a drafter file is no longer listed as a model.
 - The disk cache removes files that a program left unfinished when it ended while saving. They counted for no limit.
+- Qwen4 stopped at 458,740 tokens: the last step to 524,288 needed the old cache and the new one at once. The cache now takes
+  its full size one step earlier.
+- `ps5/tools/veyra_ps5.py`: the app could read a request before it was written.
 
 ## 1.0.0 (2026-12-26)
 

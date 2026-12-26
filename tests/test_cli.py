@@ -15,7 +15,7 @@ import gguf
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 VEYRA = os.environ.get("VEYRA", str(ROOT / "build" / "cpu" / "veyra"))
-COMMANDS = ["run", "serve", "claude", "connect", "status", "models", "doctor", "bench", "job"]
+COMMANDS = ["run", "serve", "claude", "connect", "ps5", "status", "models", "doctor", "bench", "job"]
 
 
 class Base(unittest.TestCase):
@@ -185,7 +185,88 @@ class Fake(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class Console(http.server.BaseHTTPRequestHandler):
+    """The control API of a PS5, as far as veyra ps5 uses it."""
+    key, asked = "abcd-efgh-2345-6789-wxyz", None
+
+    def answer(self):
+        self.asked.append(f"{self.command} {self.path}")
+        models = [{"id": "00000000000000a%d" % i, "label": label, "drive": "Internal storage", "file_size_bytes": 3 << 30, "fits": fits, "current": i == 1}
+                  for i, (label, fits) in enumerate([("Qwen4 {odd} \"name\"", True), ("Muse-30B", True), ("Muse-70B", False)], 1)]
+        settings = {"longest_context": 131072, "kv_type": "auto", "drafts": True, "tools": True, "scratch_limit_gib": 2, "auto_load": False, "default_model": ""}
+        known = {
+            "GET /v1/control/status": {"state": "ready", "model": "Muse-30B", "context_size": 8192, "soc_power_w": None},
+            "GET /v1/control/models": {"models": models},
+            "POST /v1/control/models/00000000000000a2/load": {"status": "switching"},
+            "POST /v1/control/quit": {"status": "closing"},
+            "GET /v1/control/settings": settings,
+            "POST /v1/control/settings?drafts=off&longest_context=131072": settings,
+            "GET /v1/control/market?search=muse%20gguf": {"repos": [{"repo": "a/Muse-GGUF", "downloads": 5}]},
+            "GET /v1/control/market?repo=a/Muse-GGUF": {"repo": "a/Muse-GGUF", "files": [{"name": "Q 2.gguf", "bytes": 1 << 30, "too_big": False}]},
+            "POST /v1/control/downloads?repo=a/Muse-GGUF&file=Q%202.gguf": {"status": "queued"},
+            "GET /v1/control/downloads": {"downloads": [{"number": 0, "repo": "a/Muse-GGUF", "file": "Q 2.gguf", "state": "running", "bytes": 1 << 30,
+                                                         "done": 1 << 29, "bytes_per_second": 5000000, "note": ""}]},
+            "POST /v1/control/downloads/0/pause": {"status": "pause"},
+            "GET /v1/control/logs/app": {"source": "app", "next": 9, "lines": ["one, \"two\"", "three"]},
+        }
+        body = known.get(f"{self.command} {self.path}")
+        code = 401 if self.headers.get("Authorization") != "Bearer " + self.key else 200 if body else 404
+        raw = json.dumps(body if code == 200 else {"error": "unknown endpoint"}, separators=(",", ":")).encode()
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    do_GET = do_POST = answer
+
+    def log_message(self, *args):
+        pass
+
+
 class Client(Base):
+    def console(self):
+        """A PS5 without a model: only its control API answers. Gives the address its server would have."""
+        asked = []
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), type("Handler", (Console,), {"asked": asked}))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port - 1}", asked
+
+    def test_ps5(self):
+        url, asked = self.console()
+        ps5 = lambda *args, key=Console.key: self.veyra("ps5", "--url", url, *args, VEYRA_API_KEY=key)
+        for args, parts in ((("status",), ("Muse-30B", "8192")), (("models",), ("Qwen4 {odd} \"name\"", "* Qwen4", "Muse-70B", "too big")),
+                            (("settings",), ("131072", "auto")), (("settings", "drafts=off", "longest_context=131072"), ("131072",)),
+                            (("search", "muse", "gguf"), ("a/Muse-GGUF",)), (("files", "a/Muse-GGUF"), ("Q 2.gguf", "1.0 GiB")),
+                            (("download", "a/Muse-GGUF", "Q 2.gguf"), ("Queued",)), (("downloads",), ("running", "50 %", "5.0 MB/s")),
+                            (("downloads", "pause", "0"), ("running",)), (("log",), ('one, "two"\nthree',)), (("load", "muse"), ("Muse-30B is ready",)),
+                            (("close",), ("Closing",))):
+            with self.subTest(args):
+                code, out, err = ps5(*args)
+                self.assertEqual(code, 0, err)
+                for part in parts:
+                    self.assertIn(part, out)
+        self.assertIn("POST /v1/control/models/00000000000000a2/load", asked)
+        for args, part in ((("load", "nothing"), "no model"), (("load", "Muse-70B"), "no model that fits"), (("files", "x/y"), "unknown endpoint")):
+            with self.subTest(args):
+                code, _, err = ps5(*args)
+                self.assertEqual(code, 1)
+                self.assertIn(part, err)
+        self.assertEqual(ps5("load")[0], 2)
+        self.assertEqual(ps5("dance")[0], 2)
+        self.assertIn("does not accept the key", ps5("status", key="wrong")[2])
+        self.assertIn("no control API", self.veyra("ps5", "--url", "http://127.0.0.1:9", "status")[2])
+
+    def test_connect_to_a_ps5_without_a_model(self):
+        url, _ = self.console()
+        env = dict(VEYRA_HOME=str(self.home / "h"))
+        self.assertEqual(self.veyra("connect", url, stdin="no\nno\nno\nno\n", **env)[0], 1)
+        code, out, err = self.veyra("connect", url, stdin=Console.key + "\n", **env)
+        self.assertEqual(code, 0, err)
+        self.assertIn("no model loaded", out)
+        self.assertEqual(self.veyra("ps5", "status", **env)[0], 0)
+
     def serve(self, **settings):
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), type("Handler", (Fake,), settings))
         threading.Thread(target=server.serve_forever, daemon=True).start()
