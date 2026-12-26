@@ -48,7 +48,14 @@ static void vy_q8_note(const q36_gpu_tensor *x, const q36_gpu_tensor *out, uint3
     vy_q8_in[tokens > 1] = vy_input_now(x, out, width, tokens);
 }
 
-static q36_vk_kernel vy_muse_attn[2][2], vy_muse_fold;   /* [q4_0 keys][two rows] */
+static q36_vk_kernel vy_muse_attn[2][2], vy_muse_fold, vy_muse_store[2];   /* [q4_0 keys][two rows] */
+static const struct { uint8_t type, bytes; const char *path; } vy_dense_types[] = {   /* bytes of a block of 256 weights */
+    {10, 84, "vulkan/vy_dense_10.spv"}, {11, 110, "vulkan/vy_dense_11.spv"}, {16, 66, "vulkan/vy_dense_16.spv"},
+    {17, 74, "vulkan/vy_dense_17.spv"}, {18, 98, "vulkan/vy_dense_18.spv"}, {19, 50, "vulkan/vy_dense_19.spv"},
+    {21, 110, "vulkan/vy_dense_21.spv"}, {22, 82, "vulkan/vy_dense_22.spv"}, {29, 56, "vulkan/vy_dense_29.spv"}};
+enum { VY_DENSE_TYPES = sizeof vy_dense_types / sizeof *vy_dense_types, VY_DENSE_TOGETHER = 4 };
+static q36_vk_kernel vy_dense[VY_DENSE_TYPES][2][2][VY_DENSE_TOGETHER];   /* [type][four sets][input widened before][rows - 1] */
+static bool vy_dense_sets = true;   /* only the kernel laboratory tries without */
 
 static q36_gpu_tensor *vy_side[VY_SIDES];
 static uint32_t vy_side_rows;
@@ -69,6 +76,50 @@ static void vy_fused_free(void) {
     for (unsigned i = 0; i < 8; i++) q36_vk_kernel_destroy(&vy_q8_down[i]);
     for (unsigned i = 0; i < 4; i++) q36_vk_kernel_destroy(&vy_muse_attn[i / 2][i % 2]);
     q36_vk_kernel_destroy(&vy_muse_fold);
+    for (unsigned i = 0; i < 2; i++) q36_vk_kernel_destroy(&vy_muse_store[i]);
+    for (unsigned i = 0; i < VY_DENSE_TYPES * 4 * VY_DENSE_TOGETHER; i++) q36_vk_kernel_destroy(&vy_dense[0][0][0][i]);
+}
+
+/* VEYRA_MUSE_MM=1: matrices of the types above with vy_dense.comp, for the rows of a generated or a checked step. A
+ * row has the same bits in any number of them. Off by default. The input is made 16 bits wide in the kernel for one
+ * row, and before it for more; 2 does the first always, 3 the second. Neither changes a bit.
+ * Gives 0 if it is switched off or does not know the matrix, and for a few rows of a prompt: these must have the bits
+ * they would have in a longer piece of it. */
+int q36_gpu_vy_dense(q36_gpu_tensor *out, const void *map, uint64_t size, uint64_t offset, uint32_t type, uint32_t width, uint32_t rows,
+                     const q36_gpu_tensor *q8, uint32_t n) {
+    const char *on = getenv("VEYRA_MUSE_MM");
+    const int set = on ? atoi(on) : 0;
+    unsigned t = 0;
+    while (t < VY_DENSE_TYPES && vy_dense_types[t].type != type) t++;
+    if (set < 1 || set > 3 || t == VY_DENSE_TYPES || !n || (n > 1 && !q36_vk_micro_batch) || !width || width % 256 || !rows || rows % 16 ||
+        rows / 16 > q36_vk.props.limits.maxComputeWorkGroupCount[0]) return 0;
+    if (q36_vk.subgroup_size != 64 || !q36_vk.subgroup_arithmetic || !q36_vk.have_storage16 || !q36_vk.have_int16 || !q36_vk.have_f16) return 0;
+    const uint32_t blocks = width / 256, row_bytes = blocks * vy_dense_types[t].bytes;
+    const uint64_t bytes = (uint64_t)rows * row_bytes;
+    if (bytes > q36_vk.props.limits.maxStorageBufferRange || !q36_gpu_tensor_range_ok(out, 0, (uint64_t)n * rows * 4) ||
+        !q36_gpu_tensor_range_ok(q8, 0, (uint64_t)n * blocks * sizeof(q36_vk_block_q8_K))) return 0;
+    const unsigned char *source = q36_gpu_weight_bytes(map, size, offset, bytes);
+    if (!source) return 0;
+    pthread_mutex_lock(&q36_vk_mu);
+    q36_gpu_tensor *tables = q36_vk_iq_tables_unlocked(), *weights = tables ? q36_vk_weight_get_unlocked(source, bytes) : NULL;
+    const bool before = set == 3 || (set == 1 && n > 1);
+    /* A wave has 8 blocks at a time. With 26 in a row it would be a quarter full in the last round of four, so it
+     * takes four sets of rows and does what is left of them at once. This changes the order of the sum, so it goes
+     * by the matrix alone. */
+    const bool sets = vy_dense_sets && blocks >= 8 && blocks <= 32 && (blocks % 8 == 0 || blocks % 8 == 2) && rows % 64 == 0;
+    const q36_gpu_tensor *x = before && weights ? q36_vk_predequant_b16_unlocked(q8, n, blocks, Q36_PANEL_WIDE) : q8;
+    int ok = weights && x;
+    for (uint32_t first = 0; ok && first < n; first += VY_DENSE_TOGETHER) {
+        const uint32_t some = n - first < VY_DENSE_TOGETHER ? n - first : VY_DENSE_TOGETHER, push[4] = {rows, blocks, row_bytes, first};
+        q36_vk_kernel *k = &vy_dense[t][sets][before][some - 1];
+        if (!k->path) *k = Q36_VK_KERNEL(vy_dense_types[t].path, 5, 16, 1u << 2), k->tokens = some + (before ? 0 : 16) + (sets ? 32 : 0), k->wave = 64;
+        /* Each part has its own rows of the output, so the second need not wait for the first. */
+        const uint64_t row = (uint64_t)rows * 4;
+        const q36_gpu_tensor y = {.owner = out, .offset = first * row, .bytes = some * row}, *b[5] = {weights, q8, &y, tables, x};
+        ok = q36_vk_run_unlocked(q36_vk_prof_matmul_shape(type, n, width, rows, "vy_dense", 0), k, b, push, sizeof push, rows / (sets ? 64 : 16), 1, 1);
+    }
+    pthread_mutex_unlock(&q36_vk_mu);
+    return ok;
 }
 
 /* VEYRA_MUSE_ATTN=1: attention of Muse with vy_muse_attn.comp, for q8_0 or q4_0 keys and q4_0
@@ -152,6 +203,22 @@ int q36_gpu_vy_muse_attention(q36_gpu_tensor *out, q36_gpu_tensor *partials, con
         ok = vy_muse_rows(&y, partials, &x, k, v, &g, key_type == 2, pos + first, count, ring, span);
         first += count;
     }
+    pthread_mutex_unlock(&q36_vk_mu);
+    return ok;
+}
+
+/* VEYRA_MUSE_STORE=1, with VEYRA_MUSE_ATTN=1: n rows of 256 keys and values into a cache with aligned rows, from place
+ * row on, with vy_muse_store.comp. It adds in 32 bits, so now and then a scale is the next 16-bit float. Off by
+ * default. Gives 0 if it is switched off or does not know the types. */
+int q36_gpu_vy_muse_store(q36_gpu_tensor *kc, q36_gpu_tensor *vc, const q36_gpu_tensor *k, const q36_gpu_tensor *v, uint32_t key_type, uint32_t row, uint32_t n) {
+    if (!n || n > q36_vk.props.limits.maxComputeWorkGroupCount[1] || (key_type != 1 && key_type != 2) || !q36_gpu_vy_muse_attn() || !vy_setting("VEYRA_MUSE_STORE", false)) return 0;
+    const uint64_t end = (uint64_t)row + n, bytes = (uint64_t)n * 1024, key = key_type == 1 ? 272 : 144;
+    if (!q36_gpu_tensor_range_ok(kc, 0, end * key) || !q36_gpu_tensor_range_ok(vc, 0, end * 144) || !q36_gpu_tensor_range_ok(k, 0, bytes) || !q36_gpu_tensor_range_ok(v, 0, bytes)) return 0;
+    const q36_gpu_tensor *b[4] = {kc, vc, k, v};
+    pthread_mutex_lock(&q36_vk_mu);
+    q36_vk_kernel *s = &vy_muse_store[key_type - 1];
+    if (!s->path) *s = Q36_VK_KERNEL("vulkan/vy_muse_store.spv", 4, 4, 3), s->tokens = key_type == 1 ? 8 : 4, s->wave = 64;
+    const int ok = q36_vk_run_unlocked("vy_muse_store", s, b, &row, sizeof row, 8, n, 1);
     pthread_mutex_unlock(&q36_vk_mu);
     return ok;
 }

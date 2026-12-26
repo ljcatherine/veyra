@@ -1,0 +1,307 @@
+#version 460
+/* A matrix of a dense model times 1 to 4 rows of activations, for the types of Muse's small files.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * A lane has 32 weights of a block and four rows of the matrix. It takes the weights apart once, eight at a time, into
+ * packed 16-bit numbers, and multiplies them with every row of activations, which vy_wide.comp has made 16 bits wide.
+ * So a row more costs half an operation for a weight, and what the sums need.
+ *
+ * Sums inside a block are exact whole numbers. Only the blocks are added as floats, in the same order for any number
+ * of rows. So a checked row has the bits of a generated one.
+ *
+ * Pairs: of four values a b c d, (a, c) share a word and (b, d) the next. Grids and signs lie in shared memory in the
+ * same order; four waves use one copy. */
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_clustered : require
+layout(local_size_x=256) in;
+/* Rows of activations; 16 to widen their bytes here; 32 for a wave with four times four rows of the matrix. Such a row
+ * has few blocks. If two are left over after the last eight, those of all four sets fill one more round together. */
+layout(constant_id=0) const uint FORM=1;
+const uint NT=FORM&15, SETS=(FORM&32)!=0 ? 4 : 1;
+const bool RAW=(FORM&16)!=0;
+
+layout(binding=0) readonly buffer Weights { uint16_t wh[]; };
+layout(binding=0) readonly buffer Words { uint ww[]; };
+layout(binding=1) readonly buffer Q8K { uint q8[]; };           /* a block: scale, 64 words of bytes, 8 words of sums */
+layout(binding=2) writeonly buffer Output { float y[]; };
+layout(binding=3) readonly buffer Tables { uint tables[]; };
+layout(binding=4) readonly buffer Wide { uvec4 wide[]; };       /* 32 for a block */
+layout(push_constant) uniform Params { uint out_dim, blocks, row_bytes, first; } p;   /* first: of the rows of activations */
+
+const uint ROWS=4;
+#if TYPE==10                    /* Q2_K */
+const uint BLOCK=42;            /* halfwords */
+#define K_QUANT
+#elif TYPE==11                  /* Q3_K */
+const uint BLOCK=55;
+#define K_QUANT
+#elif TYPE==16                  /* IQ2_XXS */
+const uint BLOCK=33, GRID=0, ENTRIES=256;
+const float FACTOR=0.125;
+#define EIGHTS                  /* a grid entry is eight weights, of 8, 25 and 43 */
+#elif TYPE==17                  /* IQ2_XS */
+const uint BLOCK=37, GRID=7456, ENTRIES=512;
+const float FACTOR=0.125;
+#define EIGHTS
+#elif TYPE==22                  /* IQ2_S */
+const uint BLOCK=41, GRID=544, ENTRIES=1024;
+const float FACTOR=0.125;
+#define EIGHTS
+#elif TYPE==18                  /* IQ3_XXS: the grid's numbers are even, and used by half */
+const uint BLOCK=49, GRID=3104, ENTRIES=256;
+const float FACTOR=0.5;
+#elif TYPE==21                  /* IQ3_S */
+const uint BLOCK=55, GRID=2592, ENTRIES=512;
+const float FACTOR=1.0;
+#elif TYPE==19                  /* IQ1_S: a grid entry is eight of -1, 0, 1; with their shift they are eighths */
+const uint BLOCK=25, GRID=3360, ENTRIES=2048;
+const float FACTOR=0.125;
+#define TERNARY
+#elif TYPE==29                  /* IQ1_M */
+const uint BLOCK=28, GRID=3360, ENTRIES=2048;
+const float FACTOR=0.125;
+#define TERNARY
+#endif
+
+#if defined(TERNARY)
+shared uvec2 grid[ENTRIES];     /* bytes: eight times the entry, plus 16 */
+#elif defined(EIGHTS)
+shared uvec4 grid[ENTRIES];
+#elif !defined(K_QUANT)
+shared uvec2 grid[ENTRIES];
+#endif
+#if !defined(K_QUANT) && !defined(TERNARY)
+shared uvec4 signs[256];        /* 1 or -1 */
+#endif
+
+#if TYPE==10
+uint word(uint half_at) { return ww[half_at>>1]; }      /* only these blocks are whole words */
+#else
+uint word(uint half_at) { return uint(wh[half_at])|uint(wh[half_at+1])<<16; }
+#endif
+uvec2 pairs(uint bytes) { return uvec2(bytes&0x00ff00ffu, bytes>>8&0x00ff00ffu); }
+i16vec2 times(uint a, uint b) { return unpackInt2x16(int(a))*unpackInt2x16(int(b)); }
+
+void tables_make() {
+#ifndef K_QUANT
+    for (uint i=gl_LocalInvocationIndex;i<ENTRIES;i+=256) {
+#if defined(TERNARY)
+        const uvec2 g=uvec2(tables[GRID+2*i],tables[GRID+2*i+1]);
+        grid[i]=((g&0x07070707u)+0x02020202u&0x07070707u)<<3;   /* -1 is 255; cut to three bits first, or it would carry */
+#elif defined(EIGHTS)
+        grid[i]=uvec4(pairs(tables[GRID+2*i]),pairs(tables[GRID+2*i+1]));
+#elif TYPE==18
+        grid[i]=pairs(tables[GRID+i]>>1);
+#else
+        grid[i]=pairs(tables[GRID+i]);
+#endif
+    }
+#ifndef TERNARY
+    uvec4 s;
+#if TYPE==21 || TYPE==22
+    const uint bits=gl_LocalInvocationIndex;
+#else
+    const uint low=gl_LocalInvocationIndex&127, bits=low|(bitCount(low)&1)<<7;
+#endif
+    [[unroll]] for (uint i=0;i<4;i++) {
+        const uint a=(i&2)*2+(i&1);
+        s[i]=((bits>>a&1)!=0 ? 0xffffu : 1u)|((bits>>(a+2)&1)!=0 ? 0xffff0000u : 0x10000u);
+    }
+    signs[gl_LocalInvocationIndex]=s;
+#endif
+    barrier();
+#endif
+}
+
+/* Pairs of the four bytes in word i of a block's 64, and the word after it. */
+uvec4 two(uint block, uint i) {
+    if (!RAW) return wide[block*32+i/2];
+    const uvec2 q=uvec2(q8[block*74+2+i],q8[block*74+3+i]);
+    const i16vec4 v=i16vec4(unpackInt2x16(int(q.x)),unpackInt2x16(int(q.y))), low=(v<<int16_t(8))>>int16_t(8), high=v>>int16_t(8);
+    return uvec4(packInt2x16(low.xy),packInt2x16(high.xy),packInt2x16(low.zw),packInt2x16(high.zw));
+}
+
+void main() {
+    tables_make();
+    const uint lane=gl_SubgroupInvocationID, g=lane&7, first=(gl_WorkGroupID.x*4+gl_SubgroupID)*SETS*ROWS;
+    float acc[NT][ROWS], whole[NT][ROWS];                       /* whole: of the set that this lane has in the last round */
+    [[unroll]] for (uint t=0;t<NT;t++) [[unroll]] for (uint r=0;r<ROWS;r++) acc[t][r]=whole[t][r]=0;
+    const uint rounds=SETS==1 ? p.blocks+7>>3 : p.blocks>>3, all=SETS*rounds+(SETS==1 ? 0 : p.blocks>>1&1);
+    const uint step=p.row_bytes>>1;
+    uint set=0, round=0;
+#ifdef K_QUANT
+    /* Half h of the block, 16 bytes of it, and two of the four pairs of bits in a byte: two groups of 16 weights. */
+    const uint h=g>>2, part=g>>1&1, high=g&1;
+#endif
+
+    for (uint i=0;i<all;i++) {
+        const bool rest=SETS>1 && i==SETS*rounds;
+        const uint b=rest ? rounds*8+(lane>>3&1) : round*8+(lane>>3), line=(first+(rest ? lane>>4 : set)*ROWS)*step+b*BLOCK;
+        if (SETS==1 && b>=p.blocks) break;
+        uvec4 x[NT][4];
+        float yd[NT];
+#ifdef K_QUANT
+        ivec2 sums[NT];
+#endif
+        [[unroll]] for (uint t=0;t<NT;t++) {
+            const uint block=(p.first+t)*p.blocks+b;
+            yd[t]=uintBitsToFloat(q8[block*74]);
+#ifdef K_QUANT
+            const uint at=h*32+high*16+part*4;
+            x[t][0]=two(block,at); x[t][1]=two(block,at+2); x[t][2]=two(block,at+8); x[t][3]=two(block,at+10);
+            const uint s=block*74+66+h*4+high*2;
+            sums[t]=ivec2(bitfieldExtract(int(q8[s]),int(16*part),16),bitfieldExtract(int(q8[s+1]),int(16*part),16));
+#else
+            [[unroll]] for (uint i=0;i<4;i++) x[t][i]=two(block,g*8+2*i);
+#endif
+        }
+        [[unroll]] for (uint r=0;r<ROWS;r++) {
+            const uint base=line+r*step;
+            vec2 scale;                                         /* of the first and the last 16 weights */
+            float d;
+            i16vec2 part16[NT][2];
+            int sum[NT][2];
+            [[unroll]] for (uint t=0;t<NT;t++) [[unroll]] for (uint i=0;i<2;i++) part16[t][i]=i16vec2(0), sum[t][i]=0;
+#if TYPE==10
+            const uint s=word(base+h*4+high*2)>>8*part;
+            d=unpackHalf2x16(uint(wh[base+40])).x*0.25;
+            const float least=unpackHalf2x16(uint(wh[base+41])).x;
+            scale=vec2(float(s<<2&60u),float(s>>16&15u));
+            const vec2 less=vec2(float(s>>4&15u),float(s>>20&15u));
+#elif TYPE==11
+            const uint sl=word(base+48+high*2)>>(8*part+4*h), sh=word(base+52)>>(8*part+4*h+2*high);
+            const uint sc=(sl&0x000f000fu)|(sh<<4&0x00300030u);
+            d=unpackHalf2x16(uint(wh[base+54])).x*0.25;
+            scale=vec2(float(int(sc&63u)-32)*4.0,float(int(sc>>16)-32));
+            /* The weights are 0 to 7 less 4. Half of that goes to each half of a sum, which then cannot overflow. */
+            [[unroll]] for (uint t=0;t<NT;t++) {
+                part16[t][0]=i16vec2(int16_t(sums[t].x*-2)); part16[t][1]=i16vec2(int16_t(sums[t].y*-8));
+            }
+#elif TYPE==16
+            const uint index=word(base+1+g*4), sign=word(base+3+g*4);
+            d=unpackHalf2x16(uint(wh[base])).x*FACTOR;
+            scale=vec2(float((sign>>28)*2+1));
+#elif TYPE==17
+            const uvec2 index=uvec2(word(base+1+g*4),word(base+3+g*4));
+            const uint s=uint(wh[base+33+g/2])>>8*(g&1);
+            d=unpackHalf2x16(uint(wh[base])).x*FACTOR;
+            scale=vec2(float((s&15)*2+1),float((s>>4&15)*2+1));
+#elif TYPE==22
+            const uint index=word(base+1+g*2), sign=word(base+17+g*2);
+            const uint more=uint(wh[base+33+g/2])>>8*(g&1), s=uint(wh[base+37+g/2])>>8*(g&1);
+            d=unpackHalf2x16(uint(wh[base])).x*FACTOR;
+            scale=vec2(float((s&15)*2+1),float((s>>4&15)*2+1));
+#elif TYPE==18
+            const uvec2 index=uvec2(word(base+1+g*4),word(base+3+g*4));
+            const uint sign=word(base+33+g*2);
+            d=unpackHalf2x16(uint(wh[base])).x*FACTOR;
+            scale=vec2(float((sign>>28)*2+1));
+#elif TYPE==21
+            const uvec2 index=uvec2(word(base+1+g*4),word(base+3+g*4));
+            const uint sign=word(base+37+g*2), more=uint(wh[base+33+g/2])>>8*(g&1);
+            const uint s=word(base+53)>>4*g;
+            d=unpackHalf2x16(uint(wh[base])).x*FACTOR;
+            scale=vec2(float((s&15)*2+1));
+#elif TYPE==19
+            const uint index=word(base+1+g*2), more=uint(wh[base+17+g]);
+            d=unpackHalf2x16(uint(wh[base])).x*FACTOR;
+            scale=vec2(float((more>>12&7)*2+1));
+#elif TYPE==29
+            const uint index=word(base+g*2), more=uint(wh[base+16+g]), s=uint(wh[base+24+g/2])>>6*(g&1);
+            const uvec2 top=uvec2(word(base+24),word(base+26));
+            d=unpackHalf2x16((top.x>>12&15u)|(top.x>>24&0xf0u)|(top.y>>4&0xf00u)|(top.y>>16&0xf000u)).x*FACTOR;
+            scale=vec2(float((s&7)*2+1),float((s>>3&7)*2+1));
+#endif
+            [[unroll]] for (uint u=0;u<4;u++) {
+                i16vec2 w[4];
+#if TYPE==10
+                const uint q=word(base+8+h*16+part*8+u*2)>>4*high, o=q>>8;
+                w[0]=unpackInt2x16(int(q&0x00030003u)); w[1]=unpackInt2x16(int(o&0x00030003u));
+                w[2]=unpackInt2x16(int(q&0x000c000cu)); w[3]=unpackInt2x16(int(o&0x000c000cu));
+#elif TYPE==11
+                /* The third bit of a weight comes from a mask, turned to where it belongs. */
+                const uint q=word(base+16+h*16+part*8+u*2)>>4*high, m=word(base+part*8+u*2), turn=4*h+2*high;
+                const uint m0=m>>turn<<2, m1=m>>turn<<3;
+                const uint a=(q&0x03030303u)|(m0&~0x03030303u), c=(q&0x0c0c0c0cu)|(m1&~0x0c0c0c0cu);
+                w[0]=unpackInt2x16(int(a&0x00070007u)); w[1]=unpackInt2x16(int(a>>8&0x00070007u));
+                w[2]=unpackInt2x16(int(c&0x001c001cu)); w[3]=unpackInt2x16(int(c>>8&0x001c001cu));
+#elif defined(TERNARY)
+                const uint nibble=more>>(TYPE==19 ? 3*u : 4*u);
+                const uvec2 e=grid[(index>>8*u&255u)|(nibble&7u)<<8];
+                /* 8 w + 16, less 15 or 17 */
+                const uint less=(TYPE==19 ? (more&0x8000u)!=0 : (nibble&8u)!=0) ? 0x00110011u : 0x000f000fu;
+                const uvec2 e0=pairs(e.x), e1=pairs(e.y);
+                w[0]=unpackInt2x16(int(e0.x))-unpackInt2x16(int(less)); w[1]=unpackInt2x16(int(e0.y))-unpackInt2x16(int(less));
+                w[2]=unpackInt2x16(int(e1.x))-unpackInt2x16(int(less)); w[3]=unpackInt2x16(int(e1.y))-unpackInt2x16(int(less));
+#else
+#if defined(EIGHTS)
+#if TYPE==17
+                const uint entry=index[u/2]>>16*(u&1);
+                const uvec4 e=grid[entry&511u], n=signs[entry>>9&127u];
+#elif TYPE==16
+                const uvec4 e=grid[index>>8*u&255u], n=signs[sign>>7*u&127u];
+#else
+                const uvec4 e=grid[(index>>8*u&255u)|(more<<(8-2*u)&768u)], n=signs[sign>>8*u&255u];
+#endif
+#else
+                const uint both=index[u/2]>>16*(u&1);
+#if TYPE==21
+                const uvec4 e=uvec4(grid[(both&255u)|(more<<(8-2*u)&256u)],grid[(both>>8&255u)|(more<<(7-2*u)&256u)]), n=signs[sign>>8*u&255u];
+#else
+                const uvec4 e=uvec4(grid[both&255u],grid[both>>8&255u]), n=signs[sign>>7*u&127u];
+#endif
+#endif
+                [[unroll]] for (uint i=0;i<4;i++) w[i]=times(e[i],n[i]);
+#endif
+                [[unroll]] for (uint t=0;t<NT;t++) {
+#ifdef K_QUANT
+                    [[unroll]] for (uint i=0;i<4;i++) part16[t][i/2]+=w[i]*unpackInt2x16(int(x[t][i/2*2+u/2][u%2*2+i%2]));
+#else
+                    const uint s=TYPE==21 ? 0 : u/2;            /* 16 products of 15 x 127 fit, or 8 of 31 x 127 */
+                    [[unroll]] for (uint i=0;i<4;i++) part16[t][s]+=w[i]*unpackInt2x16(int(x[t][u][i]));
+#ifdef EIGHTS                                                   /* but only 4 of 43 x 127 */
+                    sum[t][s]+=int(part16[t][s].x)+int(part16[t][s].y);
+                    part16[t][s]=i16vec2(0);
+#endif
+#endif
+                }
+            }
+            [[unroll]] for (uint t=0;t<NT;t++) {
+#ifndef EIGHTS
+                [[unroll]] for (uint i=0;i<2;i++) sum[t][i]=int(part16[t][i].x)+int(part16[t][i].y);
+#endif
+#if TYPE==16 || TYPE==18 || TYPE==19 || TYPE==21                /* one scale for all 32 */
+                const float total=float(sum[t][0]+sum[t][1])*scale.x;
+#else
+                const float total=fma(float(sum[t][1]),scale.y,float(sum[t][0])*scale.x);
+#endif
+#if TYPE==10
+                const float lower=fma(float(sums[t].y),less.y,float(sums[t].x)*less.x);
+                acc[t][r]=fma(yd[t],fma(d,total,-least*lower),acc[t][r]);
+#else
+                acc[t][r]=fma(yd[t]*d,total,acc[t][r]);
+#endif
+            }
+        }
+        if (SETS>1 && ++round==rounds) {
+            [[unroll]] for (uint t=0;t<NT;t++) [[unroll]] for (uint r=0;r<ROWS;r++) {
+                const float total=subgroupAdd(acc[t][r]);
+                if (set==lane>>4) whole[t][r]=total;
+                acc[t][r]=0;
+            }
+            round=0; set++;
+        } else if (SETS==1) round++;
+    }
+    [[unroll]] for (uint t=0;t<NT;t++) [[unroll]] for (uint r=0;r<ROWS;r++) {
+        if (SETS==1) {
+            const float total=subgroupAdd(acc[t][r]);
+            if (lane==0) y[t*p.out_dim+first+r]=total;
+        } else {
+            const float total=whole[t][r]+subgroupClusteredAdd(acc[t][r],16);
+            if ((lane&15)==0) y[t*p.out_dim+first+(lane>>4)*ROWS+r]=total;
+        }
+    }
+}

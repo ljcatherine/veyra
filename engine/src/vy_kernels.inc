@@ -959,6 +959,117 @@ static void vyk_muse_rows(uint8_t *to, uint8_t *blocks, uint64_t rows, uint64_t 
     }
 }
 
+/* The scale of 32 numbers in four bits as kv_store_quant.comp finds it, in 64-bit arithmetic. */
+static float vyk_half(float f) { return q36_quant_f16_to_f32(q36_quant_f32_to_f16(f)); }
+static int vyk_code(float d, float v) {
+    const int q = (int)(v * (d != 0 ? (float)(1.0 / d) : 0) + 8.5f);
+    return (q < 0 ? 0 : q > 15 ? 15 : q) - 8;
+}
+static float vyk_fit(float d, const float *v, double *error) {
+    double up = 0, off = 0;
+    int down = 0;
+    for (unsigned i = 0; i < 32; i++) {
+        const int q = vyk_code(d, v[i]);
+        const double e = v[i] - (double)vyk_half(d) * q;
+        up += (double)v[i] * q, down += q * q, off += e * e;
+    }
+    *error = (float)off;
+    return down ? (float)(up / down) : d;
+}
+static float vyk_scale(const float *v) {
+    float most = 0;
+    for (unsigned i = 0; i < 32; i++) if (fabsf(v[i]) > fabsf(most)) most = v[i];
+    const float start = most / -8;
+    double error, e;
+    float best = start + (vyk_fit(start, v, &e) - start) * 0.25f;
+    vyk_fit(best, v, &error);
+    for (unsigned sign = 0; sign < 2; sign++) {
+        float d = sign ? (float)(-(double)start * 8 / 7) : start;
+        for (unsigned pass = 0; pass < 2; pass++) {
+            d = vyk_half(vyk_fit(vyk_half(d), v, &e));
+            vyk_fit(d, v, &e);
+            if (e < error) error = e, best = d;
+        }
+    }
+    return best;
+}
+
+struct vyk_store { q36_gpu_tensor *t[4]; uint32_t type, row, n; bool old; };
+static bool vyk_store_call(const void *with) {
+    const struct vyk_store *s = with;
+    return s->old ? q36_gpu_muse_kv_store(s->t[0], s->t[1], s->t[2], s->t[3], s->row, s->n, 16, 256, s->type, 2, true)
+                  : q36_gpu_vy_muse_store(s->t[0], s->t[1], s->t[2], s->t[3], s->type, s->row, s->n);
+}
+
+/* The store of VEYRA_MUSE_STORE: how many blocks have exactly the scale and the codes that 64-bit arithmetic gives, and
+ * the squared error of its rows over that of the exact ones. */
+static bool vyk_stores(uint32_t times) {
+    enum { ROWS = 8, FROM = 3, SIZE = ROWS * 256 };
+    static float in[2][SIZE];
+    static uint8_t rows[2][16 * 272], one[2][16 * 272];
+    struct vyk_store s = {.row = FROM, .n = ROWS};
+    bool ok = true;
+    for (unsigned i = 0; i < 4; i++) ok = (s.t[i] = q36_gpu_tensor_alloc_uninitialized(i < 2 ? 16 * 272 : SIZE * 4)) != NULL && ok;
+    setenv("VEYRA_MUSE_STORE", "1", 1);
+    for (uint32_t q4 = 0; ok && q4 < 2; q4++) {
+        uint32_t same[2] = {0};
+        double off[2][2] = {{0}}, took[3] = {0};
+        for (uint32_t i = 0; i < 2 * SIZE; i++) {   /* near a normal distribution; one block of zeros */
+            float v = 0;
+            for (unsigned j = 0; j < 6; j++) v += (float)(vyk_random() & 0xffff) / 65536 - 0.5f;
+            in[i / SIZE][i % SIZE] = i % SIZE / 32 == 5 ? 0 : v * (i % 7 ? 1 : 3);
+        }
+        s.type = 1 + q4, s.old = false, s.n = ROWS;
+        for (unsigned i = 0; ok && i < 2; i++) ok = q36_gpu_tensor_write(s.t[2 + i], 0, in[i], SIZE * 4);
+        ok = ok && vyk_store_call(&s) && vyk_calls(vyk_store_call, &s, times, &took[1]);
+        for (unsigned i = 0; ok && i < 2; i++) ok = q36_gpu_tensor_read(s.t[i], 0, rows[i], 16 * 272);
+        struct vyk_store a = s;
+        bool alone = true;
+        a.n = 1;
+        for (uint32_t r = 0; ok && r < ROWS; r++) {
+            q36_gpu_tensor k = vyk_view(s.t[2], r * 1024, 1024), v = vyk_view(s.t[3], r * 1024, 1024);
+            a.t[2] = &k, a.t[3] = &v, a.row = FROM + r;
+            ok = vyk_store_call(&a) && (r || vyk_calls(vyk_store_call, &a, times, &took[0]));
+        }
+        for (unsigned i = 0; ok && i < 2; i++) {
+            const uint32_t bytes = i || q4 ? 144 : 272, body = (bytes - 16) / 8;
+            ok = q36_gpu_tensor_read(s.t[i], 0, one[i], 16 * 272);
+            alone = alone && !memcmp(one[i] + FROM * bytes, rows[i] + FROM * bytes, ROWS * bytes);
+            for (uint32_t b = 0; b < ROWS * 8; b++) {
+                const uint8_t *row = rows[i] + (FROM + b / 8) * bytes, *codes = row + 16 + b % 8 / 2 * 2 * body + b % 2 * body;
+                const float *v = in[i] + b * 32;
+                uint16_t have, want;
+                memcpy(&have, row + b % 8 * 2, 2);
+                float d = body == 16 ? vyk_scale(v) : 0, most = 0;
+                double xx = 0, xq = 0;
+                int code[32];
+                for (unsigned j = 0; j < 32; j++) most = fmaxf(most, fabsf(v[j]));
+                if (body == 32) d = (float)((double)most / 127);
+                for (unsigned j = 0; j < 32; j++) {
+                    code[j] = body == 16 ? vyk_code(d, v[j]) : (int)lrintf(v[j] * (d != 0 ? (float)(1.0 / d) : 0));
+                    xx += (double)v[j] * v[j], xq += (double)v[j] * code[j];
+                }
+                if (body == 16 && !most) d = -0.0f;
+                want = q36_quant_f32_to_f16(i && xq != 0 ? (float)(xx / xq) : d);
+                bool right = have == want;
+                for (unsigned j = 0; j < 32; j++) {
+                    const int got = body == 16 ? (codes[j % 16] >> (j < 16 ? 0 : 4) & 15) - 8 : (int8_t)codes[4 * (j % 8) + j / 8];
+                    const double x = v[j] - (double)q36_quant_f16_to_f32(have) * got, y = v[j] - (double)q36_quant_f16_to_f32(want) * code[j];
+                    right = right && got == code[j], off[i][0] += x * x, off[i][1] += y * y;
+                }
+                same[i] += right;
+            }
+        }
+        if (ok && times > 1) s.old = true, s.n = 1, ok = vyk_calls(vyk_store_call, &s, times, &took[2]);   /* needs 64-bit floats */
+        const double keys = off[0][0] / off[0][1], values = off[1][0] / off[1][1];
+        if (!alone || !(keys < 1.001) || !(values < 1.001)) vyk.failed = true;
+        printf("vyk muse/store_%s us=%.1f of_8=%.1f before=%.1f bits=%s blocks_same=%u,%u of %u error=%.6f,%.6f\n", q4 ? "q4_0" : "q8_0", took[0], took[1], took[2],
+               alone ? "as_alone" : "OTHER", same[0], same[1], ROWS * 8, keys, values);
+    }
+    for (unsigned i = 0; i < 4; i++) q36_gpu_tensor_free(s.t[i]);
+    return ok;
+}
+
 /* The kernels of VEYRA_MUSE_ATTN against the ones they replace, over a cache of random numbers, which lies once in
  * the memory the engine takes for it and once in the kind the weights have. "off" is the difference between the
  * two; "bits" says whether each row of a batch has the bits it has by itself. */
@@ -972,7 +1083,9 @@ static bool vyk_muse(void) {
     const uint64_t cap = vyk.pool / 416 < 524288 + MOST ? vyk.pool / 416 : 524288 + MOST, some = cap < 131072 + MOST ? cap : 131072 + MOST;
     const uint64_t sizes[] = {cap * 272, cap * 144, MOST * ROW * 4, MOST * ROW * 4, MOST * ROW * 4, 2048ull * VY_MUSE_SUMS, some * 272, some * 144};
     float *alone = malloc(MOST * ROW * 4), *got = malloc(MOST * ROW * 4);
-    bool ok = alone && got;
+    pthread_mutex_unlock(&q36_vk_mu);
+    bool ok = vyk_stores(times) && alone && got;
+    pthread_mutex_lock(&q36_vk_mu);
     for (unsigned local = 0; ok && local < 2; local++) {
         q36_gpu_tensor *t[TENSORS - KEYS] = {0};
 #define T(name) t[name - KEYS]
@@ -1041,10 +1154,120 @@ static bool vyk_muse(void) {
     return true;
 }
 
+/* ----------------------------------------------------------- matrices of Muse */
+
+struct vyk_dense { const uint8_t *map; q36_gpu_tensor *out, *x; uint64_t bytes; uint32_t type, width, rows, n; const char *form; };
+
+static bool vyk_dense_call(const void *with) {
+    const struct vyk_dense *d = with;
+    if (d->form) return setenv("VEYRA_MUSE_MM", d->form, 1) == 0 && q36_gpu_vy_dense(d->out, d->map, d->bytes, 0, d->type, d->width, d->rows, d->x, d->n);
+    return (d->type < 16 ? q36_gpu_matmul_k_quant_q8_scaled_tensor : q36_gpu_matmul_iq_quant_q8_scaled_tensor)
+        (d->out, d->map, d->bytes, 0, d->type, d->width, d->rows, d->x, d->n, 1);
+}
+
+/* Blocks of random bits with a sensible scale. In each 64 rows one has all bits set and one none, for the largest sums. */
+static void vyk_dense_fill(uint8_t *to, uint32_t type, uint32_t bytes, uint32_t blocks, uint32_t rows) {
+    for (uint64_t i = 0; i + 4 <= (uint64_t)bytes * blocks * rows; i += 4) {
+        const uint32_t bits = vyk_random();
+        memcpy(to + i, &bits, 4);
+    }
+    for (uint32_t r = 0; r < rows; r++) for (uint32_t b = 0; b < blocks; b++) {
+        uint8_t *w = to + ((uint64_t)r * blocks + b) * bytes;
+        if (r % 64 < 2) memset(w, r % 64 ? 0 : 255, bytes);
+        const uint16_t d = q36_quant_f32_to_f16(0.001f * (1 + (float)(vyk_random() & 255) / 256)), least = q36_quant_f32_to_f16(0.0007f);
+        if (type == 10) memcpy(w + 80, &d, 2), memcpy(w + 82, &least, 2);
+        else if (type == 11) memcpy(w + 108, &d, 2);
+        else if (type != 29) memcpy(w, &d, 2);
+        else for (unsigned i = 0; i < 4; i++) w[49 + 2 * i] = (uint8_t)((w[49 + 2 * i] & 15) | (d >> 4 * i & 15) << 4);
+    }
+}
+
+/* The kernel of VEYRA_MUSE_MM against the ones it replaces, over made-up blocks: "before" is the time of today's kernel
+ * for so many rows, "here" and "ahead" that of the new one, which widens its input itself or finds it so, and "narrow"
+ * that of the faster of the two if a wave has only one set of rows, where it would have four. "off" is the
+ * greatest difference from today's kernel for one row, measured by the size of the results; "bits" says whether each
+ * row has the bits it has by itself, in both forms. */
+static bool vyk_dense(void) {
+    enum { MOST = 8, WIDTH = 19968 };
+    static const uint32_t shape[][2] = {{6656, 19968}, {19968, 6656}, {6656, 4096}, {4096, 6656}, {6656, 256}}, together[] = {1, 2, 3, 4, 8};
+    static const char *const names[] = {[10] = "Q2_K", [11] = "Q3_K", [16] = "IQ2_XXS", [17] = "IQ2_XS", [18] = "IQ3_XXS", [19] = "IQ1_S", [21] = "IQ3_S", [22] = "IQ2_S", [29] = "IQ1_M"};
+    if (!vyk.only || strncmp(vyk.only, "dense", 5)) return true;
+    const uint32_t times = vyk.runs == 1 ? 1 : 16, stride = WIDTH / 256;
+    uint8_t *map = malloc(110ull * stride * 6656);
+    float *alone = malloc(MOST * WIDTH * 4), *got = malloc(MOST * WIDTH * 4), *old = malloc(MOST * WIDTH * 4);
+    q36_gpu_tensor *out = q36_vk_tensor_alloc_kind_unlocked(MOST * WIDTH * 4, false, false), *x = q36_vk_tensor_alloc_kind_unlocked(MOST * stride * sizeof(q36_vk_block_q8_K), false, false);
+    bool ok = map && alone && got && old && out && x;
+    const bool dense = q36_gpu_dense_model, checked = q36_vk_micro_batch;
+    q36_gpu_dense_model = true;
+    pthread_mutex_unlock(&q36_vk_mu);
+    for (unsigned t = 0; ok && t < VY_DENSE_TYPES; t++) for (unsigned s = 0; ok && s < sizeof shape / sizeof *shape; s++) {
+        const uint32_t type = vy_dense_types[t].type, width = shape[s][0], rows = vyk.runs == 1 ? 256 : shape[s][1], blocks = width / 256;
+        struct vyk_dense d = {map, out, x, (uint64_t)vy_dense_types[t].bytes * blocks * rows, type, width, rows, 1, NULL};
+        /* One run is for a PC, which needs long for each: every width once, and fewer numbers of rows. */
+        if (d.bytes > vyk.pool || (vyk.runs == 1 && (s == 2 || s == 4)) || (vyk.only[5] == '_' && strcmp(vyk.only + 6, names[type]))) continue;
+        vyk_dense_fill(map, type, vy_dense_types[t].bytes, blocks, rows);
+        pthread_mutex_lock(&q36_vk_mu);
+        ok = q36_vk_flush_unlocked();
+        /* The weights of another type may have had this place and size. */
+        q36_gpu_tensor *w = ok ? q36_vk_weight_get_unlocked(map, d.bytes) : NULL;
+        uint64_t at = 0;
+        q36_gpu_tensor *root = w ? q36_gpu_tensor_root(w, &at) : NULL;
+        if (root) memcpy(root->data + at, map, d.bytes);
+        pthread_mutex_unlock(&q36_vk_mu);
+        ok = root != NULL;
+        for (uint32_t r = 0; ok && r < MOST; r++) for (uint32_t b = 0; b < blocks; b++) {
+            q36_vk_block_q8_K *q = (q36_vk_block_q8_K *)x->data + r * blocks + b;
+            q->d = 0.01f * (1 + (float)(vyk_random() & 255) / 256);
+            memset(q->bsums, 0, sizeof q->bsums);
+            for (unsigned i = 0; i < 256; i++) {
+                q->qs[i] = (int8_t)(r % 4 == 1 ? 127 : r % 4 == 2 ? -127 : (int)(vyk_random() % 255) - 127);
+                q->bsums[i / 16] = (int16_t)(q->bsums[i / 16] + q->qs[i]);
+            }
+        }
+        x->write_gen++;
+        double worst = 0;
+        for (uint32_t r = 0; ok && r < MOST; r++) {
+            const uint64_t row = (uint64_t)blocks * sizeof(q36_vk_block_q8_K);
+            q36_gpu_tensor one = vyk_view(x, r * row, row);
+            d.x = &one, d.form = NULL;
+            ok = vyk_dense_call(&d) && q36_gpu_tensor_read(out, 0, old + r * rows, rows * 4ull);
+            d.form = "2";
+            ok = ok && vyk_dense_call(&d) && q36_gpu_tensor_read(out, 0, alone + r * rows, rows * 4ull);
+            const struct vyk_match m = vyk_compare(alone + r * rows, old + r * rows, rows);
+            if (!(m.worst <= worst)) worst = m.worst;
+        }
+        d.x = x;
+        for (unsigned i = 0; ok && i < sizeof together / sizeof *together; i++) {
+            double took[5] = {0};
+            bool same = true;
+            d.n = together[i];
+            if (vyk.runs == 1 && (d.n == 2 || d.n == 3)) continue;
+            q36_vk_micro_batch = d.n > 1;
+            for (unsigned form = 0; ok && form < 5; form++) {
+                d.form = form ? form % 2 ? "2" : "3" : NULL, vy_dense_sets = form < 3;
+                ok = vyk_dense_call(&d) && q36_gpu_tensor_read(out, 0, got, (uint64_t)d.n * rows * 4) && vyk_calls(vyk_dense_call, &d, times, &took[form]);
+                if (form && form < 3 && memcmp(got, alone, (uint64_t)d.n * rows * 4)) same = false;
+            }
+            vy_dense_sets = true;
+            if (!same || !(worst < 1e-4)) vyk.failed = true;
+            printf("vyk dense_%s/%ux%u rows=%u before=%.1f here=%.1f ahead=%.1f narrow=%.1f bits=%s off=%.1e\n", names[type], width, rows, d.n, took[0], took[1], took[2], fmin(took[3], took[4]), same ? "as_alone" : "OTHER", worst);
+        }
+        q36_vk_micro_batch = checked;
+    }
+    if (!ok) vyk.failed = true, printf("vyk dense: FAIL\n");
+    pthread_mutex_lock(&q36_vk_mu);
+    q36_gpu_dense_model = dense;
+    if (out) q36_vk_tensor_free_unlocked(out);
+    if (x) q36_vk_tensor_free_unlocked(x);
+    free(map), free(alone), free(got), free(old);
+    return true;
+}
+
 /* kernels [-n RUNS] [-mib POOL] [-only PART]: PART is part of a line's name.
  * One run only compares the results, which is all a PC can do. The parts "read"
  * and "cache" measure plain reads and barriers, and only run by their name, as
- * does "muse", the attention of Muse at up to 512K tokens (-mib 224 for all). */
+ * does "muse", the attention of Muse at up to 512K tokens (-mib 224 for all), and
+ * "dense" or "dense_IQ3_S", its matrices of all types or of one. */
 int q36_gpu_vy_kernels(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     vyk.runs = 32, vyk.seed = 1, vyk.pool = 192ull << 20;
@@ -1058,7 +1281,7 @@ int q36_gpu_vy_kernels(int argc, char **argv) {
     setenv("Q36_VK_PROF_KERNEL", "1", 1);
     if (!q36_gpu_init()) { printf("FAIL no GPU\n"); return 1; }
     pthread_mutex_lock(&q36_vk_mu);
-    const bool ok = vyk_reads() && vyk_cache() && vyk_muse() && vyk_quant() && vyk_hc() && vyk_matrix() && vyk_matrix_q8() && vyk_experts();
+    const bool ok = vyk_reads() && vyk_cache() && vyk_muse() && vyk_dense() && vyk_quant() && vyk_hc() && vyk_matrix() && vyk_matrix_q8() && vyk_experts();
     pthread_mutex_unlock(&q36_vk_mu);
     printf("kernels: %s\n", ok && !vyk.failed ? "all right" : "FAIL");
     return ok && !vyk.failed ? 0 : 1;

@@ -383,7 +383,7 @@ typedef struct {
     q36_vk_kernel dense_pack_q4k_kv_mmq;
     q36_vk_kernel dense_pack_iq3_xxs_bm64_mmq;
     q36_vk_kernel predequant_b16;
-    q36_vk_kernel preexpand_i16;
+    q36_vk_kernel preexpand_i16, vy_wide;
     q36_vk_kernel dense_kquant_verify[5][7];
     q36_vk_kernel muse_q4k_verify[7], muse_iq2_s_verify[7], muse_iq3_s_verify[7];
     q36_vk_kernel dense_quant_prefill[4];
@@ -3751,6 +3751,7 @@ int q36_gpu_init(void) {
     q36_vk.dense_kquant_small[1] = Q36_VK_KERNEL("vulkan/dense_kquant_mmq_n4.spv", 4, 28, 1u << 2);
     q36_vk.dense_kquant_small[2] = Q36_VK_KERNEL("vulkan/dense_kquant_mmq_n8.spv", 4, 28, 1u << 2);
     q36_vk.preexpand_i16 = Q36_VK_KERNEL("vulkan/preexpand_i16.spv", 2, 4, 1u << 1);
+    q36_vk.vy_wide = Q36_VK_KERNEL("vulkan/vy_wide.spv", 2, 4, 1u << 1);
     q36_vk.predequant_pairs = Q36_VK_KERNEL("vulkan/predequant_pairs.spv", 2, 4, 1u << 1);
     q36_vk.dense_q4k_decode_r2 = Q36_VK_KERNEL("vulkan/dense_q4k_decode_r2.spv", 3, 28, 1u << 2);
     q36_vk.dense_iq3_s_decode_packed = Q36_VK_KERNEL("vulkan/dense_iq3_s_decode_packed.spv", 4, 16, 1u << 2);
@@ -4545,6 +4546,7 @@ void q36_gpu_cleanup(void) {
     q36_vk_kernel_destroy(&q36_vk.dense_pack_iq3_xxs_bm64_mmq);
     q36_vk_kernel_destroy(&q36_vk.predequant_b16);
     q36_vk_kernel_destroy(&q36_vk.preexpand_i16);
+    q36_vk_kernel_destroy(&q36_vk.vy_wide);
     for (unsigned i = 0; i < 5; i++)
         for (unsigned j = 0; j < 7; j++)
             q36_vk_kernel_destroy(&q36_vk.dense_kquant_verify[i][j]);
@@ -6526,7 +6528,7 @@ static q36_gpu_tensor *q36_vk_packed_weight_get_unlocked(const unsigned char *so
  * share one panel and one expansion dispatch. Raw i16 verification shares
  * this ring with scaled f16 prefill panels; the cache key includes the mode. */
 enum { Q36_VK_B16_RING = 2 };
-typedef enum { Q36_PANEL_F16, Q36_PANEL_I16, Q36_PANEL_PAIRS } q36_panel_mode;
+typedef enum { Q36_PANEL_F16, Q36_PANEL_I16, Q36_PANEL_PAIRS, Q36_PANEL_WIDE } q36_panel_mode;
 static struct { q36_gpu_tensor *t; uint64_t bytes; } q36_vk_b16_ring[Q36_VK_B16_RING];
 static uint32_t q36_vk_b16_next;
 static struct {
@@ -6588,9 +6590,9 @@ static q36_gpu_tensor *q36_vk_predequant_b16_unlocked(const q36_gpu_tensor *q8,
     bool pairs = mode == Q36_PANEL_PAIRS;
     uint32_t push = pairs ? blocks : (uint32_t)total;
     uint32_t groups = pairs ? total / 16u : (total + 3u) / 4u;
-    q36_vk_kernel *kernel = pairs ? &q36_vk.predequant_pairs :
+    q36_vk_kernel *kernel = pairs ? &q36_vk.predequant_pairs : mode == Q36_PANEL_WIDE ? &q36_vk.vy_wide :
         mode == Q36_PANEL_I16 ? &q36_vk.preexpand_i16 : &q36_vk.predequant_b16;
-    const char *op = pairs ? "predequant_pairs" :
+    const char *op = pairs ? "predequant_pairs" : mode == Q36_PANEL_WIDE ? "vy_wide" :
         mode == Q36_PANEL_I16 ? "preexpand_i16" : "predequant_b16";
     if (!q36_vk_run_unlocked(op, kernel, bindings, &push, sizeof(push), groups, 1, 1)) {
         return NULL;

@@ -35,7 +35,8 @@ VULKAN_SHADERS := \
 	vulkan/stream_bf16_split.spv \
 	vulkan/muse.spv vulkan/muse_gqa.spv vulkan/muse_decode.spv vulkan/muse_verify.spv vulkan/muse_dflash.spv \
 	vulkan/muse_q4k_verify.spv vulkan/muse_iq2_s_verify.spv vulkan/muse_iq3_s_verify.spv \
-	vulkan/vy_muse_attn.spv vulkan/vy_muse_attn_2.spv vulkan/vy_muse_attn_q4.spv vulkan/vy_muse_attn_q4_2.spv vulkan/vy_muse_fold.spv \
+	vulkan/vy_muse_attn.spv vulkan/vy_muse_attn_2.spv vulkan/vy_muse_attn_q4.spv vulkan/vy_muse_attn_q4_2.spv vulkan/vy_muse_fold.spv vulkan/vy_muse_store.spv \
+	vulkan/vy_wide.spv $(patsubst %,vulkan/vy_dense_%.spv,10 11 16 17 18 19 21 22 29) \
 	vulkan/tensor_ops.spv vulkan/inkling_dspark.spv vulkan/q8_matmul_verify.spv vulkan/quant_matvec.spv vulkan/quant_matvec_dot.spv vulkan/quant_matmul_tile.spv \
 	vulkan/quant_matvec_fma.spv vulkan/qwen4_k_routed_tile.spv vulkan/quant_matvec_qwen4_routed_pair.spv vulkan/quant_matvec_iq.spv vulkan/quant_matmul_tile_fma.spv vulkan/quant_matmul_tile_half.spv vulkan/tensor_ops_fma.spv \
 	vulkan/quant_matmul_tile_min.spv vulkan/quant_matvec_i16_tile.spv vulkan/inkling_situ_i16.spv vulkan/inkling_expert_verify.spv \
@@ -993,6 +994,15 @@ vulkan/vy_muse_attn_q4_2.spv: vulkan/vy_muse_attn.comp
 
 vulkan/vy_muse_fold.spv: vulkan/vy_muse_fold.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+
+vulkan/vy_muse_store.spv: vulkan/vy_muse_store.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+
+vulkan/vy_wide.spv: vulkan/vy_wide.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+
+vulkan/vy_dense_%.spv: vulkan/vy_dense.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -DTYPE=$* -o $@ $<
 
 vulkan/vy_q8_down.spv: vulkan/vy_q8_down.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<

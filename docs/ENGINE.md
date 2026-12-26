@@ -88,6 +88,16 @@ In the order of what they should bring. "Computed" is not measured.
     the same count. On the PC it differs from the present kernel by 1e-3 of the output's size, which is far less than what
     rounding the cache does, and a row has the same bits alone and in a batch. Needs the lab's `kernels -only muse` on the
     console and a comparison of losses. Caches saved with the switch cannot be read without it.
+11. **Matrices of Muse** (`VEYRA_MUSE_MM=1`, off by default). `vy_dense.comp` takes the weights of Q2_K, Q3_K, IQ1_S, IQ1_M,
+    IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS and IQ3_S apart once and multiplies them with one to four rows, in packed 16-bit
+    numbers. A row costs the same bits alone and in a batch, so drafts are checked as they would be generated. Computed
+    from the compiler's output, for the types as the IQ3_XXS file mixes them: 2.9 operations per weight for one row
+    where today's kernels need 4.6, and 5.3 for four rows where they need 9.5. One row is then limited by the memory, not
+    by the arithmetic. On the PC the results differ from today's kernels by less than 1e-5 of their size (the order of the
+    sum). Needs the lab's `kernels -only dense` on the console, which also shows whether the input should be widened in
+    the kernel (`2`) or before it (`3`).
+12. **Store of keys and values of Muse** (`VEYRA_MUSE_STORE=1`, with `VEYRA_MUSE_ATTN=1`). `vy_muse_store.comp` looks for the scale of a
+    q4_0 block in 32-bit arithmetic with all lanes at once, and stores keys and values in one dispatch.
 
 A caution about one development computer: a memory test found that its RAM flips a bit now and then. Repeat any result
 from it that is wrong in a single byte. The console's files were compared and are right.

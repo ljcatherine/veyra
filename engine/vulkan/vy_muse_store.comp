@@ -1,0 +1,92 @@
+#version 460
+/* Keys and values of Muse to a cache with aligned rows, both in one dispatch and without 64-bit arithmetic.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Does what kv_store_quant.comp does, which adds in 64 bits, one lane after the other. Here the 32 lanes of a block
+ * add together in 32 bits, and all candidates for a scale are tried side by side. A scale is a 16-bit float in the
+ * end, so nearly always the same one comes out. */
+#extension GL_KHR_shader_subgroup_clustered : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint KEYS=8;                        /* bits of a key: 8 or 4 */
+layout(binding=0) writeonly buffer KeyCache { uint kc[]; };
+layout(binding=1) writeonly buffer ValueCache { uint vc[]; };
+layout(binding=2) readonly buffer Keys { float key[]; };
+layout(binding=3) readonly buffer Values { float value[]; };
+layout(push_constant) uniform Params { uint pos; } p;
+
+const uint STRIPES=4;                                           /* of 64 numbers in a row of 256 */
+shared uint codes[64];
+
+/* The nearest 16-bit float, and its bits. The driver's own conversion may round toward zero. */
+uint half_bits(float f) {
+    const uint w=floatBitsToUint(f), twice=w+w;
+    precise float base=abs(f)*uintBitsToFloat(0x77800000u);
+    base*=uintBitsToFloat(0x08800000u);
+    base+=uintBitsToFloat((max(twice&0xff000000u,0x71000000u)>>1)+0x07800000u);
+    const uint bits=floatBitsToUint(base);
+    return (w>>16&0x8000u)|(twice>0xff000000u ? 0x7e00u : (bits>>13&0x7c00u)+(bits&0xfffu));
+}
+float as_half(float f) { return unpackHalf2x16(half_bits(f)).x; }
+
+float code(float d, float v) { precise float c=v*(d!=0 ? 1/d : 0)+8.5; return float(clamp(int(c),0,15)-8); }
+
+/* The best scale for the codes that d gives, and the error with d itself. */
+float fit(float d, float v, out float error) {
+    const float q=code(d,v), off=v-as_half(d)*q;
+    const vec3 sum=subgroupClusteredAdd(vec3(v*q,q*q,off*off),32);
+    error=sum.z;
+    return sum.y!=0 ? sum.x/sum.y : d;
+}
+
+float scale4(float v, uint lane) {
+    const float most=subgroupClusteredMax(abs(v),32);
+    const uint which=subgroupClusteredMin(abs(v)==most ? lane : 32,32);
+    const float start=subgroupClusteredAdd(which==lane ? v : 0,32)/-8;
+    if (most==0) return uintBitsToFloat(0x80000000u);
+    float none, error, e[4], d[4];
+    float best=start+(fit(start,v,none)-start)*0.25;
+    const float a=as_half(start), b=as_half(start*(-8.0/7.0));
+    d[0]=as_half(fit(a,v,none)); d[2]=as_half(fit(b,v,none));
+    fit(best,v,error);
+    d[1]=as_half(fit(d[0],v,e[0])); d[3]=as_half(fit(d[2],v,e[2]));
+    fit(d[1],v,e[1]); fit(d[3],v,e[3]);
+    for (uint i=0;i<4;i++) if (e[i]<error) { error=e[i]; best=d[i]; }
+    return best;
+}
+
+void main() {
+    const uint lane=gl_LocalInvocationID.x, stripe=gl_WorkGroupID.x%STRIPES, row=gl_WorkGroupID.y, at=row*256+stripe*64+lane;
+    const bool keys=gl_WorkGroupID.x<STRIPES, bytes=keys && KEYS==8;
+    const float v=keys ? key[at] : value[at];
+    float d;
+    if (bytes) {
+        d=subgroupClusteredMax(abs(v),32)/127;
+        precise float c=v*(d!=0 ? 1/d : 0);
+        codes[lane]=uint(clamp(int(roundEven(c)),-128,127))&255;
+    } else {
+        d=scale4(v,lane&31);
+        const float q=code(d,v);
+        codes[lane]=uint(int(q)+8);
+        if (!keys) {                                            /* a value keeps its length along the codes */
+            const vec2 sum=subgroupClusteredAdd(vec2(v*v,v*q),32);
+            if (sum.y!=0) d=sum.x/sum.y;
+        }
+    }
+    const uint scale=half_bits(d), other=subgroupShuffleXor(scale,32);
+    barrier();
+
+    const uint words=bytes ? 8 : 4, line=(p.pos+row)*(bytes ? 68 : 36);
+    uint word=0;
+    if (lane<2*words) for (uint j=0;j<4;j++) {
+        const uint i=lane/words*32+(bytes ? lane%words+8*j : lane%words*4+j);
+        word|=(bytes ? codes[i] : codes[i]|codes[i+16]<<4)<<8*j;
+    }
+    if (keys) {
+        if (lane==0) kc[line+stripe]=scale|other<<16;
+        if (lane<2*words) kc[line+STRIPES+stripe*2*words+lane]=word;
+    } else {
+        if (lane==0) vc[line+stripe]=scale|other<<16;
+        if (lane<2*words) vc[line+STRIPES+stripe*2*words+lane]=word;
+    }
+}

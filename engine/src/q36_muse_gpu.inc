@@ -146,7 +146,8 @@ static bool muse_gpu_attention(muse_gpu *g,const q36_engine *e,unsigned i,unsign
         unsigned bytes=count*MUSE_K*4;
         q36_gpu_tensor *k=off ? q36_gpu_tensor_view(g->key,off*MUSE_K*4,bytes) : g->key;
         q36_gpu_tensor *v=off ? q36_gpu_tensor_view(g->value,off*MUSE_K*4,bytes) : g->value;
-        bool ok=k && v && q36_gpu_muse_kv_store(g->k[i],g->v[i],k,v,row,count,cap,MUSE_K,kt,vt,aligned);
+        bool ok=k && v && ((vy && q36_gpu_vy_muse_store(g->k[i],g->v[i],k,v,kt,row,count)) ||
+                           q36_gpu_muse_kv_store(g->k[i],g->v[i],k,v,row,count,cap,MUSE_K,kt,vt,aligned));
         if (off) { q36_gpu_tensor_free(k); q36_gpu_tensor_free(v); }
         if (!ok) return false;
         off+=count;
@@ -176,6 +177,7 @@ static bool muse_gpu_residual(muse_gpu *g,const q36_model *m,const q36_tensor *w
 /* Most types multiply the packed activations; Q8_0 and Q2_0 take x itself. */
 static bool muse_gpu_matmul(muse_gpu *g,const q36_model *m,const q36_tensor *w,
                             q36_gpu_tensor *x,q36_gpu_tensor *out,unsigned n) {
+    if (q36_gpu_vy_dense(out,m->map,m->size,w->abs_offset,w->type,w->dim[0],w->dim[1],g->packed,n)) return true;
     if (w->type==Q36_TENSOR_Q2_0) return df_mm(m,w,out,x,n);
     if (w->type==Q36_TENSOR_Q8_0)
         return q36_gpu_tensor_matmul_scaled(m,w,x,out,w->dim[0],w->dim[1],n,1);
@@ -288,6 +290,11 @@ static bool muse_gpu_forward_input(q36_session *s,const int *ids,const float *im
 }
 
 static bool muse_gpu_forward(q36_session *s,const int *ids,unsigned n,unsigned pos,bool logits) {
-    return muse_gpu_forward_input(s,ids,NULL,n,pos,logits);
+    /* VEYRA_MUSE_SUBMIT=N: dispatches of a plain step in a submission, 32 without it. Checked steps have 128. */
+    const char *setting=n==1 ? getenv("VEYRA_MUSE_SUBMIT") : NULL;
+    uint32_t previous=setting ? q36_gpu_submit_limit((uint32_t)atoi(setting)) : 0;
+    bool ok=muse_gpu_forward_input(s,ids,NULL,n,pos,logits);
+    if (setting) q36_gpu_submit_limit(previous);
+    return ok;
 }
 #endif

@@ -1,0 +1,14 @@
+#version 460
+/* Activations of vy_dense.comp: the bytes of Q8_K blocks as 16-bit pairs, (a, c) and (b, d) of each four.
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+layout(local_size_x=256) in;
+layout(binding=0) readonly buffer Q8K { uint q8[]; };
+layout(binding=1) writeonly buffer Wide { uvec2 wide[]; };
+layout(push_constant) uniform Params { uint blocks; } p;
+void main() {
+    const uint i=gl_GlobalInvocationID.x, b=i>>6;
+    if (b>=p.blocks) return;
+    const i16vec2 q=unpackInt2x16(int(q8[b*74+2+(i&63)]));
+    wide[i]=uvec2(packInt2x16((q<<int16_t(8))>>int16_t(8)),packInt2x16(q>>int16_t(8)));
+}
