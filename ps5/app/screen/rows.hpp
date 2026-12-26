@@ -11,7 +11,7 @@
 namespace veyra::ui {
 
 enum class Set { auto_load, default_model, ctx_cap, kv_type, download_dir, thinking, tools, scratch_limit, clear_scratch, drafts,
-                 startup_animation, startup_sound, sounds, reduced_motion, debug_report, kernel_log };
+                 startup_animation, startup_sound, sounds, reduced_motion, kernel_log };
 struct SettingRow { const char * group; Set id; const char * name, * help; };  // group: the heading above the row, or ""
 const std::vector<SettingRow> & setting_rows();
 bool * setting_switch(Settings & s, Set id);  // a switch's value, or null
@@ -27,7 +27,6 @@ const char * keyboard_row(int row, bool symbols);  // rows 0..3, ten keys each
 // The keys of the last row by column: 0 shift, 1 signs, 2 space, 3 delete, 4 done.
 constexpr int keyboard_key(int col) { return col < 2 ? 0 : col < 4 ? 1 : col < 7 ? 2 : col < 8 ? 3 : 4; }
 
-constexpr int kLogLines = 24;
 int log_level(const std::string & line);  // 2 error, 1 warning, 0 neither
 
 }  // namespace veyra::ui

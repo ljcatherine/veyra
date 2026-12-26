@@ -18,7 +18,7 @@ const std::vector<SettingRow> & setting_rows() {
     static const std::vector<SettingRow> rows = {
         { "Models", Set::auto_load, "Load a model when Veyra opens", "Off: the app opens without one." },
         { "", Set::default_model, "Model to load", "One of the models in the library." },
-        { "", Set::ctx_cap, "Longest context", "The longest context up to this that fits is used. Applies at the next load." },
+        { "", Set::ctx_cap, "Longest context", "The most a conversation may hold. Memory for it is taken as it grows. Applies at the next load." },
         { "", Set::kv_type, "Context precision", "Auto takes the best that fits. Lower precision leaves room for a longer context." },
         { "", Set::download_dir, "Save downloads to", "Internal storage, or an M.2 or USB drive that is connected." },
         { "Chat", Set::thinking, "Think before answering", "Better answers to hard questions, and a longer wait for the first word." },
@@ -30,8 +30,7 @@ const std::vector<SettingRow> & setting_rows() {
         { "", Set::startup_sound, "Startup sound", "A short chime when the logo comes together." },
         { "", Set::sounds, "Interface sounds", "Quiet clicks and tones while you move." },
         { "", Set::reduced_motion, "Reduced motion", "Pages and highlights change at once, and the startup is a short fade." },
-        { "Support", Set::debug_report, "Create a debug report", "" },
-        { "", Set::kernel_log, "Kernel log in debug reports", "Collected while the app runs. It can show network addresses and account IDs." },
+        { "Support", Set::kernel_log, "Kernel log in debug reports", "Collected while the app runs. It can show network addresses and account IDs." },
     };
     return rows;
 }
@@ -62,7 +61,7 @@ Choice setting_choice(const Settings & s, Set id, const Live & live) {
         find(s.default_model);
         if (c.at < 0) c.now = "Not found";
     } else if (id == Set::ctx_cap) {
-        for (int k : { 4, 8, 16, 32, 64, 128 }) c.names.push_back(fmt("%dk tokens", k)), c.values.push_back(std::to_string(k * 1024));
+        for (int k : { 8, 16, 32, 64, 128, 256, 512 }) c.names.push_back(fmt("%dk tokens", k)), c.values.push_back(std::to_string(k * 1024));
         find(std::to_string(s.ctx_cap));
     } else if (id == Set::kv_type) {
         c.names = { "Auto", "Full (f16)", "8 bit", "4 bit" }, c.values = { "auto", "f16", "q8_0", "q4_0" };
@@ -94,7 +93,8 @@ static void set_choice(Settings & s, Set id, const std::string & v) {
 
 void Ui::go(Page p) {
     if (p == page_) return;
-    page_ = p, page_age_ = settings_.reduced_motion ? 1.0f : 0.0f, ring_set_ = false, rail_at_ = (int) p, key_shown_ = false;
+    last_[(size_t) section_of(p)] = p;
+    page_ = p, page_age_ = settings_.reduced_motion ? 1.0f : 0.0f, ring_set_ = false, rail_at_ = section_of(p), key_shown_ = false;
 }
 
 void Ui::ask_storage(std::string title_id, std::string room, std::string firmware) {
@@ -137,10 +137,8 @@ const ModelRow * Ui::model(int id) const {
 Rect Ui::view() const {
     switch (page_) {
         case Page::chat: return { kContentX, kContentY, kContentW, 744 };
-        case Page::models: {
-            const float top = tab_ != 1 ? 226 : in_files_ ? 362 : 298;
-            return { kContentX, top, tab_ == 0 ? 956.0f : kContentW, 984 - top };
-        }
+        case Page::library: return { kContentX, kContentY, 956, kContentH };
+        case Page::discover: return { kContentX, kContentY + (in_files_ ? 136 : 72), kContentW, kContentH - (in_files_ ? 136 : 72) };
         default: return { kContentX, kContentY, kContentW, kContentH };
     }
 }
@@ -163,43 +161,43 @@ std::vector<Ui::Item> Ui::layout() const {
             break;
         case Page::chat: v.push_back({ 1, { x, 908, w, 76 }, false }); break;
         case Page::history: rows(kRow, chat_.history.size(), x, y, w, 88); break;
-        case Page::models:
-            if (tab_ == 0) rows(kRow, live_.models.size(), x, 226, 956, 96);
-            if (tab_ == 1) {
-                float at = x + 224;
-                v.push_back({ 1, { x, 226, 212, 52 }, false });
-                for (int i = 0; i < kChips; i++) {
-                    const float cw = f_.semibold.measure(kChipNames[i], 22) + 44;
-                    v.push_back({ 2 + i, { at, 226, cw, 52 }, false }), at += cw + 12;
-                }
-                if (in_files_ && market_.open >= 0 && market_.open < (int) market_.repos.size())
-                    rows(kFile, market_.repos[(size_t) market_.open].files.size(), x, 362, w, 84);
-                else if (!in_files_) rows(kRow, market_.repos.size(), x, 298, w, 76);
+        case Page::library: rows(kRow, live_.models.size(), x, y, 956, 96); break;
+        case Page::discover: {
+            float at = x + 224;
+            v.push_back({ 1, { x, y, 212, 52 }, false });
+            for (int i = 0; i < kChips; i++) {
+                const float cw = f_.semibold.measure(kChipNames[i], 22) + 44;
+                v.push_back({ 2 + i, { at, y, cw, 52 }, false }), at += cw + 12;
             }
-            if (tab_ == 2) rows(kRow, market_.downloads.size(), x, 226, w, 120);
+            if (in_files_ && market_.open >= 0 && market_.open < (int) market_.repos.size())
+                rows(kFile, market_.repos[(size_t) market_.open].files.size(), x, y + 136, w, 84);
+            else if (!in_files_) rows(kRow, market_.repos.size(), x, y + 72, w, 76);
             break;
-        case Page::performance:
+        }
+        case Page::downloads: rows(kRow, market_.downloads.size(), x, y, w, 120); break;
+        case Page::speed:
             v.push_back({ 1, { x, y, w, 360 } });
             v.push_back({ 2, { x, y + 380, w, 150 } });
             if (live_.experts) v.push_back({ 3, { x, y + 550, w, 150 } });
             v.push_back({ 4, { x, y + (live_.experts ? 720.0f : 550.0f), w, 286 } });
             break;
-        case Page::system:
+        case Page::console:
             v.push_back({ 1, { x, y, w, 250 } });
             v.push_back({ 2, { x, y + 270, 724, 300 } });
             v.push_back({ 3, { x + 744, y + 270, 724, 300 } });
             v.push_back({ 4, { x, y + 590, w, 96 + 62.0f * (float) std::max<size_t>(1, live_.drives.size()) } });
             break;
-        case Page::network:
+        case Page::connect:
             v.push_back({ 1, { x, y, 724, 250 }, false });
             v.push_back({ 2, { x + 744, y, 724, 250 }, false });
             v.push_back({ 3, { x, y + 270, w, 270 }, false });
             v.push_back({ 4, { x, y + 560, w, 276 }, false });
             break;
-        case Page::diagnostics:
+        case Page::log:
             v.push_back({ 1, { x, y, 476, 88 }, false });
             v.push_back({ 2, { x + 496, y, 476, 88 }, false });
             v.push_back({ 3, { x + 992, y, 476, 88 }, false });
+            v.push_back({ 4, { x, y + 108, w, 728 }, false });
             break;
         case Page::settings: {
             float at = y;
@@ -226,8 +224,8 @@ void Ui::move(Direction d, bool repeat) {
     if (rail_) {
         const int next = rail_at_ + (d == Direction::down) - (d == Direction::up);
         if (d == Direction::right) rail_ = false, cue_->play(Cue::select);
-        else if (next == rail_at_ || next < 0 || next >= kPages) { if (!repeat) refuse(); }
-        else rail_at_ = next, go((Page) next), ring_set_ = true, cue_->play(Cue::focus, 1.1f - 0.03f * (float) next);
+        else if (next == rail_at_ || next < 0 || next >= kSectionCount) { if (!repeat) refuse(); }
+        else rail_at_ = next, go_section(next), ring_set_ = true, cue_->play(Cue::focus, 1.1f - 0.03f * (float) next);
         return;
     }
     const auto items = layout();
@@ -239,6 +237,11 @@ void Ui::move(Direction d, bool repeat) {
         if (want == s.target) { if (!repeat) refuse(); }
         else s.target = want;
         return;
+    }
+    if (page_ == Page::log && focus() == 4 && (d == Direction::up || d == Direction::down)) {
+        const int was = log_up_;
+        scroll_log(d == Direction::up ? 8 : -8);
+        if (log_up_ != was || d == Direction::down) return;  // up from the oldest line goes to the buttons
     }
     const Item * best = nullptr;
     float least = 1e9f;
@@ -256,7 +259,7 @@ void Ui::move(Direction d, bool repeat) {
         if (score < least) least = score, best = &to;
     }
     if (best) focus() = best->id, cue_->play(Cue::focus, 1.1f - 0.2f * (best->r.y - kContentY) / kContentH, 0, 0.9f);
-    else if (d == Direction::left) rail_ = true, rail_at_ = (int) page_, cue_->play(Cue::back);
+    else if (d == Direction::left) rail_ = true, rail_at_ = section_of(page_), cue_->play(Cue::back);
     else if (!repeat) refuse();
 }
 
@@ -282,6 +285,16 @@ void Ui::step(int row, int by, bool repeat) {
         cue_->play(Cue::slider, 1 + 0.05f * (float) by);
     }
     request_.kind = Request::settings;
+}
+
+void Ui::ask_report() {
+    if (settings_.debug_report_seen) { request_.kind = Request::debug_report, cue_->play(Cue::saved); return; }
+    Dialog d;
+    d.title = "Create a debug report?";
+    d.body = "One text file with the app's logs and settings, the models and drives it sees, and the end of ShadowMountPlus's log, which lists the games it mounts.";
+    d.note = "No chats, prompts or keys are in it. Read it before you share it.";
+    d.yes = "Create it", d.no = "Cancel", d.on_yes.kind = Request::debug_report, d.seen = true;
+    ask(d);
 }
 
 void Ui::start_download(const std::string & dir) {
@@ -315,10 +328,10 @@ void Ui::press(int id, Action a) {
     switch (page_) {
         case Page::home:
             if (!cross) return;
-            if (id == kHomeSpeed) open_page(Page::performance);
-            else if (id == kHomeMemory || id == kHomeLoad) open_page(Page::system);
-            else if (id == kHomeModel) tab_ = 0, open_page(Page::models);
-            else if (id == kHomeConnect) open_page(Page::network);
+            if (id == kHomeSpeed) open_page(Page::speed);
+            else if (id == kHomeMemory || id == kHomeLoad) open_page(Page::console);
+            else if (id == kHomeModel) open_page(Page::library);
+            else if (id == kHomeConnect) open_page(Page::connect);
             else if (id >= kRow) open_chat(id - kRow);
             else {
                 open_page(Page::chat);
@@ -326,7 +339,7 @@ void Ui::press(int id, Action a) {
             }
             return;
         case Page::chat:
-            if (cross && live_.state == ServerState::no_model) { tab_ = 0; return open_page(Page::models); }
+            if (cross && live_.state == ServerState::no_model) return open_page(Page::library);
             if (cross) return chat_.busy || !serving() ? refuse() : write(false);
             if (square) {
                 if (!chat_.busy) return refuse();
@@ -349,19 +362,18 @@ void Ui::press(int id, Action a) {
             }
             return;
         }
-        case Page::models: break;
-        case Page::network:
+        case Page::connect:
             if (cross && id == 2) key_shown_ = !key_shown_, cue_->play(Cue::toggle);
             return;
-        case Page::diagnostics:
+        case Page::log:
             if (!cross) return;
+            if (id == 1) ask_report();
             if (id == 2) log_engine_ = !log_engine_, log_up_ = 0, cue_->play(Cue::toggle);
             if (id == 3) log_errors_ = !log_errors_, log_up_ = 0, cue_->play(Cue::toggle);
-            if (id != 1) return;
-            [[fallthrough]];
+            return;
         case Page::settings: {
             if (!cross) return;
-            const Set set = page_ == Page::diagnostics ? Set::debug_report : setting_rows()[(size_t) (id - kRow)].id;
+            const Set set = setting_rows()[(size_t) (id - kRow)].id;
             if (const bool * on = setting_switch(settings_, set)) return step(id - kRow, *on ? -1 : 1, false);
             if (set == Set::clear_scratch) {
                 Dialog d;
@@ -369,31 +381,23 @@ void Ui::press(int id, Action a) {
                 d.note = "This cannot be undone.", d.yes = "Clear it", d.no = "Keep it", d.on_yes.kind = Request::clear_scratch;
                 return ask(d);
             }
-            if (set == Set::debug_report) {
-                if (settings_.debug_report_seen) { request_.kind = Request::debug_report, cue_->play(Cue::saved); return; }
-                Dialog d;
-                d.title = "Create a debug report?";
-                d.body = "One text file with the app's logs and settings, the models and drives it sees, and the end of ShadowMountPlus's log, which lists the games it mounts.";
-                d.note = "No chats, prompts or keys are in it. Read it before you share it.";
-                d.yes = "Create it", d.no = "Cancel", d.on_yes.kind = Request::debug_report, d.seen = true;
-                return ask(d);
-            }
             return step(id - kRow, 1, false);  // a choice: the next one
         }
         case Page::about:
             if (cross) startup_.start(settings_.reduced_motion);
             return;
+        case Page::library: case Page::discover: case Page::downloads: break;
         default: return;
     }
     // Models.
     const auto no = [&] { cue_->play(Cue::error), refusal_.trigger(); };
-    if (tab_ == 0) {
+    if (page_ == Page::library) {
         const ModelRow * m = model(id);
         if (!m || !cross) return;
         if (!m->current && !m->fits) return no();
         request_.kind = m->current ? Request::unload : Request::load, request_.path = m->file;
         cue_->play(m->current ? Cue::back : Cue::launch);
-    } else if (tab_ == 1) {
+    } else if (page_ == Page::discover) {
         if (triangle || (cross && id == 1)) return write(true);
         if (cross && id >= 2 && id < 2 + kChips) {
             chip_ = id - 2, in_files_ = false, request_.kind = Request::market_search, request_.path = chip_ ? kChipNames[chip_] : "";
@@ -531,31 +535,30 @@ void Ui::update(const hui::InputFrame & in, float dt, hui::ui::Feedback & feedba
         const int turn = (int) in.is_pressed(Action::page_next) - (int) in.is_pressed(Action::page_prev);
         const int flip = (int) in.is_pressed(Action::jump_next) - (int) in.is_pressed(Action::jump_prev);
         if (turn) {
-            go((Page) (((int) page_ + turn + kPages) % kPages)), feedback.play(Cue::tab);
-        } else if (flip && page_ == Page::models) {
-            if (tab_ + flip < 0 || tab_ + flip > 2) refuse();
-            else tab_ += flip, page_age_ = settings_.reduced_motion ? 1.0f : 0.0f, ring_set_ = false, in_files_ = false,
-                 scroll_[(size_t) page_].position.snap(0), focus() = 0, feedback.play(Cue::tab);
-        } else if (flip && page_ == Page::diagnostics) {
-            log_up_ = std::clamp(log_up_ - flip * 12, 0, std::max(0, (int) log_view().size() - kLogLines)), feedback.play(Cue::slide);
+            go_section((section_of(page_) + turn + kSectionCount) % kSectionCount), feedback.play(Cue::tab);
+        } else if (flip) {
+            const Page to = (Page) ((int) page_ + flip);
+            if ((int) to < 0 || (int) to >= kPages || section_of(to) != section_of(page_)) refuse();
+            else go(to), feedback.play(Cue::tab);
         } else if (in.nav != Direction::none) move(in.nav, in.nav_repeat);
         else if (rail_ && in.is_pressed(Action::confirm)) rail_ = false, feedback.play(Cue::select);
         else if (in.is_pressed(Action::back)) {
-            if (page_ == Page::models && in_files_ && !rail_)
+            if (page_ == Page::discover && in_files_ && !rail_)
                 in_files_ = false, focus() = kRow + std::max(0, market_.open), ring_set_ = false, feedback.play(Cue::back);
-            else if (!rail_) rail_ = true, rail_at_ = (int) page_, feedback.play(Cue::back);
+            else if (!rail_) rail_ = true, rail_at_ = section_of(page_), feedback.play(Cue::back);
             else if (page_ != Page::home) go(Page::home), ring_set_ = true, feedback.play(Cue::back);
         } else if (!rail_) {
             for (Action a : { Action::confirm, Action::west, Action::north })
                 if (in.is_pressed(a)) { press(focus(), a); break; }
         }
+        if (page_ == Page::log && std::abs(in.stick2_y) > 0.3f) scroll_log(in.stick2_y < 0 ? 1 : -1);
         if (page_ == Page::chat && std::abs(in.stick2_y) > 0) {
             auto & s = scroll_[(size_t) page_].position;
             s.target = std::clamp(s.target - in.stick2_y * 1800 * dt, 0.0f, std::max(0.0f, chat_height() - view().h));
         }
     }
     // The first look at Discover asks for the popular list, and the file in focus is checked by itself.
-    if (request_.kind == Request::none && page_ == Page::models && tab_ == 1) {
+    if (request_.kind == Request::none && page_ == Page::discover) {
         if (!searched_) searched_ = true, request_.kind = Request::market_search;
         else if (in_files_ && !market_.busy && market_.open >= 0 && market_.open < (int) market_.repos.size()) {
             const auto & files = market_.repos[(size_t) market_.open].files;
@@ -566,7 +569,7 @@ void Ui::update(const hui::InputFrame & in, float dt, hui::ui::Feedback & feedba
     }
     // Focus: on something that exists, in view, and the ring on its way there.
     const auto items = layout();
-    if (!items.empty() && !find(items, focus()) && !(in_files_ && page_ == Page::models && items.back().id < kFile)) {
+    if (!items.empty() && !find(items, focus()) && !(in_files_ && page_ == Page::discover && items.back().id < kFile)) {
         int to = items[0].id;  // a list that got shorter: its last row; a page seen for the first time: its first row
         for (const auto & i : items) if (i.id >= kRow && i.id < focus() && i.id / kRow == focus() / kRow) to = i.id;
         if (focus() == 0 && page_ != Page::home) for (const auto & i : items) if (i.id == kRow) to = kRow;
@@ -582,7 +585,7 @@ void Ui::update(const hui::InputFrame & in, float dt, hui::ui::Feedback & feedba
     if (page_ == Page::chat) s.position.target = std::min(s.position.target, std::max(0.0f, chat_height() - v.h));
     if (settings_.reduced_motion) s.position.snap(s.position.target);
     s.update(dt);
-    if (!it && !rail_ && items.empty()) rail_ = true, rail_at_ = (int) page_;  // nothing to stand on
+    if (!it && !rail_ && items.empty()) rail_ = true, rail_at_ = section_of(page_);  // nothing to stand on
     if (it || rail_) {
         Rect to = rail_ ? Rect{ kRailX, 164 + 64.0f * (float) rail_at_, kRailW, 56 } : it->r;
         if (!rail_ && it->scrolls) to.y -= s.offset();

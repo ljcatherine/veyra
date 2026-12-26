@@ -1015,7 +1015,7 @@ int main(int, char **) {
 
     // The screen first: it takes from the same memory as the model.
     Display display;
-    if (!display.open(1920, 1080)) {
+    if (!display.open()) {
         std::printf("veyra: no display\n");
     }
     hui::gfx::Renderer renderer;
@@ -1156,7 +1156,7 @@ int main(int, char **) {
             for (const auto & d : market.snapshot().downloads) {
                 // Running already, maybe: the queue's thread starts it at once.
                 if (restarted && (d.state == DownloadState::queued || d.state == DownloadState::running)) {
-                    screen.open_downloads();
+                    screen.go(ui::Page::downloads);
                     break;
                 }
             }
@@ -1178,7 +1178,7 @@ int main(int, char **) {
         if (g_server_rc >= 0 && live.state != ServerState::failed && live.state != ServerState::no_model) {
             stats.set_state(ServerState::failed);
             chat.stop();
-            notify("Veyra: the engine stopped. Diagnostics shows its log");
+            notify("Veyra: the engine stopped. Its log is under System");
         }
         const bool serving = live.state == ServerState::ready || live.state == ServerState::generating;
         if (serving && !was_serving) {
@@ -1262,7 +1262,7 @@ int main(int, char **) {
             }
             screen.set_market(std::move(mv));
         }
-        if (screen.page() == ui::Page::diagnostics && n % 60 == 0) {
+        if (screen.page() == ui::Page::log && n % 60 == 0) {
             screen.set_logs(tail_lines(kLog.c_str()), tail_lines(kEngineLog.c_str()));
         }
 

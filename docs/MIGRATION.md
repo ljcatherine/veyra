@@ -20,7 +20,7 @@ Run one of them at a time: they use the same ports and all of the memory. To go 
 
 | Before | Now |
 | --- | --- |
-| `:8081`, no key | **A Veyra pack needs the key** from the Network page, as a bearer token or `x-api-key`. Other GGUF files (llama.cpp) answer without one, as before |
+| `:8081`, no key | **A Veyra pack needs the key** from System > Connect in the app, as a bearer token or `x-api-key`. Other GGUF files (llama.cpp) answer without one, as before |
 | `:8082/v1/nexus/…` | `:8082/v1/control/…`. The old paths still work |
 | Control API needs a token file | The server's key works too; `control.token` still does |
 | `NEXUSAI_API_KEY`, `NEXUSAI_*` | `VEYRA_API_KEY`, `VEYRA_*` |

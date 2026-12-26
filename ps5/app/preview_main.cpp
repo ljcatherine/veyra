@@ -144,12 +144,12 @@ veyra::Live sample(float seconds, bool generating) {
         L.gpu_busy = 0;
     }
     if (g_veyra) {
-        L.engine = "Veyra", L.model_label = "Qwen4-35B-A3B-UD-IQ3_XXS", L.preset = "Qwen 4", L.model_gib = 13.6, L.ctx = 32768, L.kv_type = "q8_0";
+        L.engine = "Veyra", L.model_label = "Qwen4-35B-A3B-UD-IQ3_XXS", L.preset = "Qwen 4", L.model_gib = 13.6, L.ctx = 524288, L.kv_type = "q8_0";
         L.gen_tps = generating ? 78.4f : 0, L.prompt_tps = 212;
         for (float & v : L.gen_history) v *= 3.8f;
         L.drafts_sent = 5210, L.drafts_kept = 3604, L.experts = 10240, L.experts_held = 7420, L.experts_asked = 1843200, L.experts_missed = 21400, L.drive_mbps = generating ? 611 : 0;
         veyra::ModelRow m = L.models[0];
-        m.label = L.model_label, m.file = "/data/veyra/models/Qwen4-35B-A3B-UD-IQ3_XXS/model.gguf", m.size_gib = 13.6, m.fits = m.current = m.veyra = true, m.plan = "32k context, q8_0 and q4_0 cache. The experts used most stay in memory, the others are read when needed.", m.preset = "Qwen 4";
+        m.label = L.model_label, m.file = "/data/veyra/models/Qwen4-35B-A3B-UD-IQ3_XXS/model.gguf", m.size_gib = 13.6, m.fits = m.current = m.veyra = true, m.plan = "Up to 512k context, q8_0 and q4_0 cache. The experts used most stay in memory, the others are read when needed.", m.preset = "Qwen 4";
         for (auto & r : L.models) r.current = false;
         L.models.insert(L.models.begin(), m);
     } else L.engine = "llama.cpp";
@@ -357,18 +357,18 @@ int main(int argc, char ** argv) {
     step(10, press(Action::back), false);
     dash.go(Page::history), step(30, nav(Direction::down), false), shot("08-history");
     step(30, press(Action::west), false), shot("09-history-delete"), step(10, press(Action::back), false);
-    dash.go(Page::models), step(40, {}, false), shot("10-library");
+    dash.go(Page::library), step(40, {}, false), shot("10-library");
     step(40, press(Action::jump_next), false), shot("11-discover");
     step(40, press(Action::confirm), false), step(30, nav(Direction::down), false), shot("12-files");
     dash.take_request(), dash.set_market(mv);
     step(30, press(Action::confirm), false), shot("13-files-question"), step(10, press(Action::back), false);
     step(40, press(Action::jump_next), false), shot("14-downloads");
-    dash.go(Page::performance), step(40, {}, true), shot("15-performance");
+    dash.go(Page::speed), step(40, {}, true), shot("15-speed");
     for (int i = 0; i < 3; i++) step(30, nav(Direction::down), true);
-    shot("16-performance-end");
-    dash.go(Page::system), step(40, {}, true), shot("17-system");
-    dash.go(Page::network), step(40, {}, true), step(10, nav(Direction::right), true), step(30, press(Action::confirm), true), shot("18-network");
-    dash.go(Page::diagnostics), step(40, {}, true), shot("19-diagnostics");
+    shot("16-speed-end");
+    dash.go(Page::console), step(40, {}, true), shot("17-console");
+    dash.go(Page::connect), step(40, {}, true), step(10, nav(Direction::right), true), step(30, press(Action::confirm), true), shot("18-connect");
+    dash.go(Page::log), step(40, {}, true), shot("19-log");
     dash.go(Page::settings), step(40, {}, true), shot("20-settings");
     for (int i = 0; i < 7; i++) step(12, nav(Direction::down), true);
     step(40, {}, true), shot("21-settings-more");

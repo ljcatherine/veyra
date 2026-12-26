@@ -21,8 +21,10 @@ A standalone AI engine that runs large language models on hardware you own, with
 
 - **Runs models larger than memory.** Of a mixture-of-experts model, the experts in use stay in memory and the others are
   read from the drive when needed. Qwen4-35B-A3B at 3 bits and more, 16.3 GiB, runs on a PS5 with 12 GiB.
-- **Is fast there.** 51 to 66 tokens per second through the API in the app, up to 83 in the engine's own benchmark.
+- **Is fast there.** 52 to 68 tokens per second through the API in the app, up to 83 in the engine's own benchmark.
   [How that was measured](docs/BENCHMARKS.md).
+- **Holds long texts.** Up to 524,288 tokens of context with Qwen4. The memory for it grows with the text; long ones
+  write slower. Tried with 149,000 tokens so far.
 - **Speaks what your tools speak.** OpenAI chat, completions and responses, and Anthropic messages.
 - **Drafts ahead without changing the text.** A guessed token stays only if it is the one the model picks itself.
 
@@ -69,7 +71,7 @@ curl http://127.0.0.1:8081/v1/chat/completions -H "Content-Type: application/jso
 Claude Code can use the model on your PS5, or on this computer:
 
 ```bash
-veyra connect 192.168.1.20:8081     # once; asks for the key on the app's Network page
+veyra connect 192.168.1.20:8081     # once; asks for the key in the app, under System > Connect
 veyra claude                        # Claude Code on that model
 veyra claude -- -p "Fix the failing test"
 ```
@@ -77,6 +79,9 @@ veyra claude -- -p "Fix the failing test"
 Your normal Claude Code keeps its login and settings; only this one process uses Veyra. By default it gets a short set of
 tools and instructions, since a local model reads long prompts slowly; `--full` gives it all of them. A 35B model at 3 bits
 is not Claude: give it small, clear tasks.
+
+**It works without asking.** `veyra claude` starts Claude Code with `--dangerously-skip-permissions`: it changes files and runs
+commands on its own. Start it in a folder whose contents you can restore, or use `veyra claude --ask`.
 
 [DeepSeek Harness](integrations/deepseek-harness/README.md) has a helper too.
 

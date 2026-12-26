@@ -277,7 +277,7 @@ int cmd_connect(int argc, char **argv) {
         puts("Usage: veyra connect ADDRESS [--key-file FILE]\n\n"
              "Remembers a server for veyra claude and veyra status. ADDRESS is 192.168.1.20, 192.168.1.20:8081 or an http:// address;\n"
              "the port is 8081 unless you give one. If the server wants a key, this asks for it. Veyra on a PS5 shows it on its\n"
-             "Network page. The key goes to a file that only you can read, the address below [client] in veyra.conf.\n\n"
+             "System page, under Connect. The key goes to a file that only you can read, the address below [client] in veyra.conf.\n\n"
              "  --key-file  Take the key from this file instead, and remember the file");
         return argc < 2 ? 2 : 0;
     }
@@ -348,14 +348,16 @@ static char *quoted(const char *s) {
 int cmd_claude(int argc, char **argv) {
     struct server s;
     struct served m;
-    bool busy, own = false, show = false, full = false;
+    bool busy, own = false, show = false, full = false, ask = false;
     if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-        puts("Usage: veyra claude [--url http://HOST:PORT] [--key-file FILE] [--full] [--own-settings] [--show] [--] [Claude Code's options]\n\n"
+        puts("Usage: veyra claude [--url http://HOST:PORT] [--key-file FILE] [--ask] [--full] [--own-settings] [--show] [--] [Claude Code's options]\n\n"
              "Starts Claude Code with the model of a Veyra server. Only the started program sees the change: your Claude login,\n"
              "settings and other sessions stay as they are.\n\n"
              "  --url           The server. Default: VEYRA_URL, else url below [client] in veyra.conf,\n"
              "                  else " DEFAULT_URL ". A PS5 with Veyra: http://ITS-ADDRESS:8081\n"
              "  --key-file      File with the server's API key. Default: VEYRA_API_KEY, else key-file below [client]\n"
+             "  --ask           Claude Code asks before it changes files or runs commands. Default: it does not ask\n"
+             "                  (--dangerously-skip-permissions), so start it in a folder you can restore\n"
              "  --full          All of Claude Code's tools and its long instructions, about 25,000 tokens before your first word.\n"
              "                  Default: the tools to read, search, edit and run, and short instructions\n"
              "  --own-settings  Use your ~/.claude with its plugins, servers and memories, instead of a folder of its own\n"
@@ -368,7 +370,8 @@ int cmd_claude(int argc, char **argv) {
     int at = server_options(argc, argv, &s);
     if (at < 0) return 2;
     for (at++; at < argc; at++) {
-        if (!strcmp(argv[at], "--full")) full = true;
+        if (!strcmp(argv[at], "--ask")) ask = true;
+        else if (!strcmp(argv[at], "--full")) full = true;
         else if (!strcmp(argv[at], "--own-settings")) own = true;
         else if (!strcmp(argv[at], "--show")) show = true;
         else if (!strcmp(argv[at], "--")) { at++; break; }
@@ -407,6 +410,7 @@ int cmd_claude(int argc, char **argv) {
     };
     char *command[64] = {"claude"};
     int n = 1;
+    if (!ask) command[n++] = "--dangerously-skip-permissions";
     if (!full) {
         /* Claude Code has PowerShell in place of Bash on some Windows computers, and passes over a tool it does not have. */
         command[n++] = "--tools", command[n++] = "Bash,PowerShell,Read,Edit,Write,Glob,Grep";
@@ -429,7 +433,8 @@ int cmd_claude(int argc, char **argv) {
         return 0;
     }
     for (size_t i = 0; i < sizeof environment / sizeof *environment; i++) put_env(environment[i].name, environment[i].value);
-    fprintf(stderr, "Veyra: Claude Code with %s, %s tokens of context, at %s\n", m.model, context, s.url);
+    fprintf(stderr, "Veyra: Claude Code with %s, %s tokens of context, at %s%s\n", m.model, context, s.url,
+            ask ? "" : ". It changes files and runs commands without asking; --ask turns that off");
 #ifdef _WIN32
     for (int i = 0; i < n; i++) command[i] = quoted(command[i]);
     const intptr_t rc = _spawnvp(_P_WAIT, "claude", (const char *const *)command);

@@ -224,7 +224,7 @@ static q36_shape g_q36_shape = {
 #define Q36_N_EMBD                  (g_q36_shape.n_embd)
 #define Q36_N_VOCAB                 (g_q36_shape.n_vocab)
 #define Q36_TENSOR_COUNT            (g_q36_shape.n_tensor)
-#define Q36_CONTEXT_TRAIN           Q36_CONTEXT_MAX
+#define Q36_CONTEXT_TRAIN           262144
 #define Q36_N_HEAD                  (g_q36_shape.n_head)
 #define Q36_N_HEAD_KV               (g_q36_shape.n_head_kv)
 #define Q36_N_HEAD_DIM              (g_q36_shape.n_head_dim)
@@ -651,7 +651,11 @@ struct q36_engine {
     uint64_t session_bytes, context_hint_bytes;
     uint64_t streaming_model_limit;
     int power_percent;
-    int mtp_draft_tokens;
+    int mtp_draft_tokens, mtp_draft_wanted; /* the first is less while experts have few slots */
+    uint32_t paged_rows; /* the largest batch beside a large cache, or 0 */
+    uint32_t context_most; /* the longest that leaves room for experts, or 0 */
+    uint32_t context_start; /* tokens the cache has room for at first, with experts */
+    uint64_t expert_budget; /* and what the experts have beside it */
     float mtp_margin;
     float mtp_expert_weights_scale;
     q36_kv_cache_type cache_type_k;
@@ -11963,10 +11967,10 @@ static bool q36_gpu_prepare_model_weights(q36_engine *e) {
 #endif
 
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
-/* What everything after the experts takes, with the cache for the whole context. known: vy_kernels_known(). */
+/* What everything after the experts takes, with the cache a session starts with. known: vy_kernels_known(). */
 static uint64_t q36_q4_paged_reserve(const q36_engine *e, const q36_engine_options *opt, uint32_t known) {
     const uint64_t mib = 1u << 20;
-    const uint32_t cap = q36_q4_gpu_prefill_cap(e), ctx = opt->context_size > 0 ? (uint32_t)opt->context_size : 4096;
+    const uint32_t cap = q36_q4_gpu_prefill_cap(e), ctx = e->context_start;
     const uint32_t drafts = e->q4_mtp ? (uint32_t)e->mtp_draft_tokens : 1, attention = Q36_N_LAYER / 4;
     const q36_context_memory m = q36_context_memory_estimate_configured(Q36_BACKEND_VULKAN, (int)ctx, cap, opt->cache_type_k, opt->cache_type_v);
     /* Cache and states. 36: threads, heap and small buffers (measured). 64: room to spare. */
@@ -12302,26 +12306,27 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
             const uint32_t known = q36_gpu_vy_warm(q36_q4_kernels_of(e,opt)) ? UINT32_MAX : vy_kernels_known();
             const uint64_t row = q36_kv_cache_row_bytes(opt->cache_type_k,512) + q36_kv_cache_row_bytes(opt->cache_type_v,512);
             uint64_t largest;
+            e->context_start = q36_q4_context_start(opt->context_size);
             /* A setting is without the cache, which has 12 rows a token. */
             const uint64_t left = vy_free_memory(&largest), reserve = !keep ? q36_q4_paged_reserve(e,opt,known) :
-                (strtoull(keep,NULL,10) << 20) + (uint64_t)(opt->context_size > 0 ? opt->context_size : 4096) * 12 * row;
+                (strtoull(keep,NULL,10) << 20) + (uint64_t)e->context_start * 12 * row;
             fprintf(stderr,"veyra: %.0f MiB free, %.0f of it kept back, steps with known kernels: %x\n",left/1048576.0,reserve/1048576.0,known);
             /* Experts need a few large pieces. The rest finds room in the smaller holes. */
             uint64_t budget = fixed ? strtoull(fixed,NULL,10) << 20 : left > reserve ? left - reserve : 0;
             if (!fixed && largest && budget > largest - (16u << 20)) budget = largest - (16u << 20);
-            const char *draft = getenv("VEYRA_DRAFT_SLOTS");
-            if (e->q4_mtp) vy_experts_alone(e->experts, Q36_N_LAYER, draft ? (uint32_t)atoi(draft) : budget < 6ull << 30 ? 64 : 128);
-            /* The scratch of attention is part of what batches lend. Steps of a few tokens use the first rows of it. */
-            uint32_t score, span;
-            const uint64_t scores = (q36_q4_score_bytes(opt->context_size > 0 ? (uint32_t)opt->context_size : 4096,
-                q36_q4_gpu_prefill_cap(e), true, &score, &span) + 4095) & ~4095ull;
-            if (!q36_gpu_vy_experts_start(e->experts, Q36_N_LAYER + (e->q4_mtp != NULL), budget, q36_q4_gpu_prefill_cap(e),
-                    scores, (VY_LIST_TOKENS + 1) * (uint64_t)(score > span ? score : span))) {
+            e->expert_budget = budget;
+            e->mtp_draft_wanted = e->mtp_draft_tokens;
+            const uint32_t context = opt->context_size > 0 ? (uint32_t)opt->context_size : 4096;
+            if (context > e->context_start && !q36_q4_paged_fits(e, context)) {
+                uint32_t most = context / 8192 * 8192;
+                while (most > e->context_start && (most >= context || !q36_q4_paged_fits(e, most))) most -= 8192;
+                fprintf(stderr, "veyra: a context of %u tokens leaves too little memory for the experts, %u fit\n", context, most);
+                e->context_most = most;
+            }
+            if (!q36_q4_paged_start(e, e->context_start, 0)) {
                 q36_engine_close(e);
                 return 1;
             }
-            const int most = (int)vy_experts_list_tokens(e->experts);
-            if (e->mtp_draft_tokens > most) e->mtp_draft_tokens = most;
         }
 #endif
         if (q36_dist_enabled(&e->distributed)) {
@@ -12812,6 +12817,11 @@ int q36_engine_debug_tensor_row_packed(q36_engine *e, const char *tensor_name, u
 int q36_session_create(q36_session **out, q36_engine *e, int ctx_size) {
     q36_session *s;
     if (!out || !e || ctx_size <= 0 || ctx_size > Q36_CONTEXT_ALLOC_MAX) return 1;
+    if (ctx_size > Q36_CONTEXT_TRAIN + 1 && !q36_variant_is_qwen4(e->variant)) {
+        fprintf(stderr, "veyra: this model was made for %d tokens at most\n", Q36_CONTEXT_TRAIN);
+        return 1;
+    }
+    if (q36_engine_context(e, ctx_size) != ctx_size) return 1; /* said at open */
     uint64_t reserved = 0;
 #ifndef Q36_NO_GPU
     if (!e->ink && e->variant != Q36_VARIANT_MUSE && e->variant != Q36_VARIANT_FLASH_NEXT && e->backend != Q36_BACKEND_CPU &&
@@ -12845,8 +12855,11 @@ int q36_session_create(q36_session **out, q36_engine *e, int ctx_size) {
         s->runtime = xcalloc(1, sizeof(ink_state));
     } else if (q36_variant_is_qwen4(e->variant)) {
         q36_q4_state *rt = xcalloc(1, sizeof(*rt));
-        /* Beside paged experts the whole cache has its memory anyway, and growing needs the old and the new at once. */
-        q36_q4_state_init(rt, ctx_size < 256 || e->experts ? (uint32_t)ctx_size : 256,e);
+        uint32_t start = ctx_size < 256 ? (uint32_t)ctx_size : 256;
+#if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
+        if (e->experts) start = q36_q4_context_start(ctx_size); /* set aside at open, and see q36_q4_gpu_room() */
+#endif
+        q36_q4_state_init(rt, start, e);
         s->runtime = rt;
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
         if (e->backend == Q36_BACKEND_VULKAN && !q36_q4_gpu_init(rt,e)) {
@@ -12961,6 +12974,9 @@ static bool q36_session_reserve_kv(q36_session *s, uint32_t need,
 #endif
     if (s->engine->variant==Q36_VARIANT_MUSE) return muse_reserve(s,need);
     if (s->engine->ink) return ink_reserve(s, need);
+#if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
+    if (s->engine->experts) return q36_q4_gpu_room(s, need, rows);
+#endif
     if (q36_variant_is_qwen4(s->engine->variant)) return q36_q4_reserve(s->runtime, need,s->ctx_size);
 #ifdef Q36_NO_GPU
     (void)rows;
@@ -13095,6 +13111,23 @@ static int q36_session_prefill_range(q36_session *s, const q36_tokens *prompt, i
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
             bool vk=s->engine->backend==Q36_BACKEND_VULKAN;
             if (vk) {
+                /* First, because a large cache makes batches smaller. */
+                uint32_t whole=(uint32_t)prompt->len+Q36_GPU_QWEN4_BATCH_DEFAULT;
+                if (whole>(uint32_t)s->ctx_size) whole=(uint32_t)s->ctx_size;
+                if (s->engine->experts) {
+                    /* A long text takes its memory in pieces: experts read faster than they are missed. */
+                    const uint32_t cap=((q36_q4_state *)s->runtime)->cap;
+                    uint32_t need=(uint32_t)i+Q36_GPU_QWEN4_BATCH_MAX;
+                    if (i==start || need>cap) need=(uint32_t)i+Q36_Q4_CONTEXT_PIECE;
+                    if (need>whole) need=whole;
+                    const bool ok=q36_session_reserve_kv(s,need,i);
+                    if (!ok || cap!=((q36_q4_state *)s->runtime)->cap) q36_q4_gpu_ple_discard(ple); /* made for the old batch */
+                    if (!ok) {
+                        if (err && errlen) snprintf(err, errlen, "no memory for a text of %d tokens", prompt->len);
+                        s->checkpoint_valid = false;
+                        return 1;
+                    }
+                }
                 n=s->engine->variant==Q36_VARIANT_MUSE ? ((muse_gpu *)s->runtime)->batch :
                   s->engine->ink ? ink_vk_batch(s->engine->prefill_cap_override) : q36_q4_gpu_prefill_cap(s->engine);
                 uint32_t remaining=prompt->len-i;
@@ -13112,8 +13145,8 @@ static int q36_session_prefill_range(q36_session *s, const q36_tokens *prompt, i
             q36_dump_select(s,i,n,logits);
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
             if (vk) {
-                uint32_t reserve=prompt->len;
-                if (s->engine->variant==Q36_VARIANT_QWEN4_35B &&
+                uint32_t reserve=s->engine->experts ? i+n : (uint32_t)prompt->len;
+                if (!s->engine->experts && s->engine->variant==Q36_VARIANT_QWEN4_35B &&
                     reserve>((q36_q4_state *)s->runtime)->cap && reserve<(uint32_t)s->ctx_size) {
                     // Leave room to decode when the prompt already needs a larger cache.
                     uint32_t room=(uint32_t)s->ctx_size-reserve;
@@ -13391,7 +13424,10 @@ int q36_session_sync_vision(q36_session *s, const q36_tokens *prompt,
     uint32_t cap;
 #ifndef Q36_METAL
     if (ink) cap = ink_vk_batch(s->engine->prefill_cap_override);
-    else if (qwen4) cap = q36_q4_gpu_prefill_cap(s->engine);
+    else if (qwen4) {
+        if (s->engine->experts && !q36_session_reserve_kv(s, (uint32_t)prompt->len, (uint32_t)pos)) return 1;
+        cap = q36_q4_gpu_prefill_cap(s->engine);
+    }
     else if (muse) cap = ((muse_gpu *)s->runtime)->batch;
     else
 #endif
@@ -14898,6 +14934,10 @@ uint64_t q36_session_kv_bytes(const q36_session *s) {
         bytes += (uint64_t)c->cap*(c->k_row_bytes+c->v_row_bytes);
     }
     return bytes;
+}
+
+int q36_engine_context(const q36_engine *e, int wanted) {
+    return e && e->context_most && wanted > (int)e->context_most ? (int)e->context_most : wanted;
 }
 
 int q36_session_ctx(q36_session *s) {

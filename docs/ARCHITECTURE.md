@@ -53,7 +53,8 @@ It listens on 127.0.0.1:8081. Another address needs a key, or an explicit `--no-
 
 One program; it takes the name `veyrad` for the server. Settings come from `veyra.conf`, then the environment, then the
 command line. `veyra claude` starts Claude Code with variables set for that one process, and by default with its own
-settings folder and a short tool list, because a local model reads a long prompt slowly.
+settings folder and a short tool list, because a local model reads a long prompt slowly. It passes
+`--dangerously-skip-permissions` unless told `--ask`.
 
 ## PS5 app (`ps5/app/`)
 
@@ -65,7 +66,7 @@ that shows three names, so it cannot collide with llama.cpp.
 | --- | --- |
 | `main.cpp` | startup, choosing and starting an engine, requests from the network |
 | `model_plan.cpp` | reads GGUF headers and decides what fits, with which context |
-| `screen/` | pages, theme, startup animation |
+| `screen/` | five sections with their pages, theme, startup animation |
 | `stats.cpp` | live numbers. Only measured values are shown; a missing one is a dash |
 | `control.cpp` | the control API |
 

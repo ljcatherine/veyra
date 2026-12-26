@@ -9,8 +9,8 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
 | --- | --- |
 | Engine on the PS5, Qwen4-35B-A3B with experts on the drive | works; the default for packs |
 | Server: OpenAI, Responses, Anthropic, keys, `/health` | works, one generation at a time |
-| PS5 app: screens, chat, library, startup, control API | works; every page checked on the console |
-| `veyra` on Linux and Windows as a client, `veyra claude` | works; Claude Code fixed a bug in a test project with the PS5's model |
+| PS5 app: screens, chat, library, startup, control API | works; checked on the console |
+| `veyra` on Linux and Windows as a client, `veyra claude` | works; Claude Code fixed two bugs in a test project with the PS5's model in 30 s, without asking |
 | Engine on Linux, processor | works; the reference |
 | Engine on a PC's graphics card | Windows: loads on an RTX 3070, nothing more was checked. Linux: builds |
 | Releases, packages, website | none |
@@ -27,7 +27,10 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
 5. **Drafts never change the text.** A draft stays only if it is the token the model draws itself.
 6. **A key by default** for other computers. llama.cpp stays open as it was, for existing clients.
 7. **Restart to change models.** It is the only sure way to get graphics memory back.
-8. **A title of its own** (PPSA99748), so that NexusAI and PS5LM stay installed and untouched.
+8. **The context grows.** Its cache takes 10.5 KiB a token (K q8_0, V q4_0): 0.33 GiB for 32k, 5.2 GiB for 512k. It starts at
+   32k and takes 32k or more at a time from the experts, which are read again in about 3 seconds. A long prompt takes it in
+   pieces of 64k. From 256k, batches have 256 rows instead of 512, because each row scores the whole index.
+9. **A title of its own** (PPSA99748), so that NexusAI and PS5LM stay installed and untouched.
 
 ## Findings that shaped it
 
@@ -42,6 +45,8 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
 | No fast integer dot product, no cooperative matrices | fp16 kernels |
 | The driver kept 45 MiB of shader files in memory | they are freed once the pipelines exist |
 | Compiling shaders during the first answer needs memory experts could have | known kernels are made before the budget is set |
+| The system gives out memory from the lowest address, large buffers in units of 2 MiB; small ones settle in the gaps and later split the free block | pools and caches are whole units; caches go to the highest addresses, small buffers to the lowest, the experts between them |
+| The display library set aside 320 MiB for modes up to 4K | built for 1080p60 only: 36 MiB |
 | `libSceRandom` can be linked but sits at address 0; the SDK's `arc4random` starts from the clock | keys come from the processor's `RDRAND`, checked |
 | Payloads linked with the driver's older SDK die on firmware 14.40 | launcher and sensor reader use a current SDK |
 | Seeking in a file empties its read buffer | model headers are read in blocks of 1 MiB: 0.8 s instead of 22 s |
@@ -53,6 +58,7 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
 | Expert kernels with a lane for every row | 7 to 14 % faster alone, nothing in the model |
 | Asking for the experts of later layers early (`VEYRA_GUESS=1` measures it) | One layer ahead, 75 to 84 % of the experts are guessed right, but only 43 to 48 % of those *missing from memory*, with more wrong reads than right ones. The lead is 0.7 ms, a read takes 0.7 to 1.4. Further ahead the guesses are worse |
 | Dropping drafts the model is less sure of (margin 3) | slower: most dropped drafts were right |
+| K cache in q4_0 instead of q8_0, to halve it | 0.8 to 2.3 % more loss on code. Not worth it while q8_0 fits |
 | Drawing fewer pictures while the model writes | no gain; the screen stays at 60 |
 | Storage DMA (`libSceAmpr`) | does not find files in `/data` |
 
@@ -60,8 +66,7 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
 
 In the order of what they should bring. "Computed" is not measured.
 
-1. **Give the app's 0.39 GiB back to the experts.** Its picture buffers are 4K (32 MiB each) although it draws in 1080p.
-   At about 7 tokens per second for each GiB, that is up to 3 more.
+1. **Take the memory of a long context back earlier.** It shrinks when a new text needs less than half.
 2. **Read an expert once for all rows of a draft block that chose it** (R4). Computed: 0.5 to 2.4 ms of a step of 3 to 4
    rows. It needs a kernel for 4 rows; lowering the present limit alone does not help.
 3. **The first half of the routed experts in one dispatch.** Computed: 0.3 ms a token.

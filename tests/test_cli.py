@@ -270,6 +270,12 @@ class Client(Base):
         self.assertNotIn("0123456789abcdef", out)
         self.assertNotIn("the user's own", out)
         self.assertTrue(out.rstrip().endswith("-p hello"))
+        self.assertIn("claude --dangerously-skip-permissions ", out)
+
+    def test_claude_asks_when_told_to(self):
+        code, out, _ = self.veyra("claude", "--url", self.serve(), "--ask", "--show")
+        self.assertEqual(code, 0)
+        self.assertNotIn("skip-permissions", out)
 
     def test_claude_needs_a_large_context(self):
         code, _, err = self.veyra("claude", "--url", self.serve(context=4096), "--show")

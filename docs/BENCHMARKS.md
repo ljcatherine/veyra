@@ -12,11 +12,25 @@ The file is 16.3 GiB as a pack. A title has 12.2 GiB, so about two thirds of the
 | Title | Memory for experts | prose | C++ | agent |
 | --- | ---: | ---: | ---: | ---: |
 | Without a screen (lab) | 8.67 GiB | 54 | 58 | 71 |
-| **The app** | 8.28 GiB | **51** | **53** | **66** |
+| **The app** | 8.57 GiB | **52** | **55** | **68** |
 | Lab, held to less memory | 7.65 GiB | 47 | 48 | 59.6 |
 
-These are repeats; the first time after loading, the app wrote 47, 51 and 64. First token after 0.8 to 1.1 s. Memory decides: about 7 tokens per second for each GiB. The app's screen buffers cost
-0.4 GiB, which explains its gap.
+These are repeats; the first time after loading, the app wrote 49, 53 and 66. First token after 0.8 to 1.1 s.
+Memory decides: about 7 tokens per second for each GiB. The app is 2 to 3 tokens per second behind the lab, which has no
+screen.
+
+**Long contexts.** The cache takes memory from the experts, so writing gets slower as the text grows:
+
+| Prompt | Where | Reading | Writing | Experts in memory |
+| ---: | --- | ---: | ---: | ---: |
+| 71,169 tokens | app | 277 | 31, then 48 | 7.60 GiB |
+| 149,245 tokens | app, an earlier memory layout | 258 | 30, then 44 | |
+| 130,000 tokens | lab, an earlier memory layout | 289 | 57 | |
+
+"Then" is a second question about the same text; its first token came after 0.8 s. In the app, a fact hidden in the text
+was found both times. After the 71,169 tokens, a short text got the memory back (8.45 GiB) and wrote 51, 54 and 66. **A
+prompt that fills all 524,288 tokens has not been run to its end**; at 250 to 290 tokens per second it would need at least half an
+hour to read.
 
 **The engine alone** (`veyra job bench` in the lab), 1,024 tokens of prompt, 128 written, first / repeat:
 
@@ -53,7 +67,7 @@ no "x times faster" is claimed.
 | Qwen4 ready | 6.7 to 7.2 s after the start |
 | Pictures per second, start animation | 59.2 to 60.0 |
 | Pictures per second, a run with a model load in it | 55.7 on average, longest gap 469 ms |
-| Memory before a model is loaded | 0.4 GiB |
+| Memory in use before a model is loaded | 0.15 GiB (0.4 GiB before the screen was set to 1080p only) |
 
 NexusAI's app was not timed in the same way before it was replaced, so there is no before-and-after for the start as a
 whole.

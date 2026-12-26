@@ -14,7 +14,7 @@ the commit. Problems in llama.cpp or another part listed in [THIRD_PARTY.md](THI
 | 8082, control API on the PS5 | The console itself. Others only if `/data/veyra/control.lan` exists. Always with a token |
 
 - `/health` answers without a key. It says that a model is loaded, how busy the server is and how fast.
-- The PS5 makes a random key of its own at the first start and shows it on the Network page when asked.
+- The PS5 makes a random key of its own at the first start and shows it under System > Connect when asked.
 - `veyra connect` keeps the key in a file that only you can read, and sends it to that server only.
 - The control API loads and unloads models that are already installed and reads two logs. It takes no paths and runs nothing.
 
@@ -26,8 +26,9 @@ the commit. Problems in llama.cpp or another part listed in [THIRD_PARTY.md](THI
   through them, but only inside the scratch folder. Turn them off in Settings if you do not use them.
 - **Anyone who reaches the console's FTP server** can read `/data/veyra`, the key and the conversations included. That
   server is not part of Veyra.
-- **`veyra claude` runs an agent on your computer.** Claude Code asks before it changes things, as always; a small model
-  makes more mistakes, so do not switch that off.
+- **`veyra claude` runs an agent on your computer.** It starts with `--dangerously-skip-permissions`, so the model
+  changes files and runs commands without asking, with your rights. A small model makes more mistakes: use a folder you
+  can restore, or a virtual machine, and `veyra claude --ask` for everything else.
 - **Model files are untrusted input.** The readers check sizes and types, but take models only from sources you trust.
 
 ## In this repository

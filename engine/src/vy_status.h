@@ -12,6 +12,7 @@ extern "C" {
 struct vy_status {
     int loaded, busy;           /* it answers; requests at work */
     int context, used;          /* tokens there is room for, and in use after the last request */
+    uint64_t cache;             /* bytes the context takes now, which grows with it */
     uint64_t requests, read, written;
     double read_tps, write_tps; /* of the last prompt and the last answer that were more than a few tokens */
     uint64_t drafts, kept;

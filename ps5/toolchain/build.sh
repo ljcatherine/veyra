@@ -35,17 +35,21 @@ if stage llvm21; then
 fi
 llvm21="$W/llvm21/bin/llvm-config"
 
-# The SDK the app's screen links: mihawk-99's copy of ps5-opengl, tag v1.0.0.
-# The settings of its release (.github/workflows/release.yml, profile "dynamic"):
-# the app picks its display mode while it runs.
-if stage opengl-1.0.0-modes; then
+# The SDK the app's screen links: mihawk-99's copy of ps5-opengl, tag v1.0.0, for one fixed display size, 1080p at 60 Hz.
+# Memory is what the experts of a model live in, so the screen takes little: the release's "dynamic" profile holds two
+# 2160p pictures (64 MiB against 20), and every profile sets aside 256 MiB for small buffers, of which 16 are left here.
+# What does not fit there gets memory of its own.
+if stage opengl-1.0.0-1080p; then
     rm -rf "$W/ps5-opengl"  # a failed attempt's objects must not be reused
     pin https://github.com/mihawk-99/ps5-opengl "$W/ps5-opengl" dce74910af7f4274c48d05e0ae001b3038462588
     (cd "$W/ps5-opengl" && export PS5_NATIVE_APP_TEMPLATE="$W/ps5-native-app-boilerplate" LLVM_CONFIG="$llvm21" &&
-        export PS5_DYNAMIC_SCANOUT=1 PS5_SCANOUT_HEIGHT=2160 PS5_SCANOUT_FPS=120 &&
+        export PS5_DYNAMIC_SCANOUT=0 PS5_SCANOUT_HEIGHT=1080 PS5_SCANOUT_FPS=60 &&
         export PS5_GPU_PRESENT_BATCH=1 PS5_DRAW_PROFILE=1 PS5_MULTIDRAW_BATCH=1 PS5_DEFERRED_DRAW_BATCH=1 &&
+        grep -q 'PS5_RENDER_ARENA_BYTES=0x10000000u' toolchain/ps5-opengl-core33.mk &&
+        sed -i 's/PS5_RENDER_ARENA_BYTES=0x10000000u/PS5_RENDER_ARENA_BYTES=0x1000000u/' toolchain/ps5-opengl-core33.mk \
+            tests/ps5/verify_gl33_capability_audit.py &&
         make source-fetch && make sdk-gl46)
-    done_ opengl-1.0.0-modes
+    done_ opengl-1.0.0-1080p
 fi
 
 # The driver. The app links RADV, so PS5_Vulkan's own shader compiler and the

@@ -19,7 +19,9 @@ Settings load_settings(const char * path) {
     }
     s.auto_load     = j.value("auto_load", s.auto_load);
     s.default_model = j.value("default_model", s.default_model);
-    s.ctx_cap       = j.value("ctx_cap", s.ctx_cap);
+    // Older files say ctx_cap, and 65536 when nobody had chosen.
+    const uint32_t old = j.value("ctx_cap", 65536u);
+    s.ctx_cap       = j.value("longest_context", old == 65536 ? s.ctx_cap : old);
     s.kv_type       = j.value("kv_type", s.kv_type);
     s.sounds        = j.value("sounds", s.sounds);
     s.tools         = j.value("tools", s.tools);
@@ -37,7 +39,7 @@ Settings load_settings(const char * path) {
 
 bool save_settings(const char * path, const Settings & s) {
     const nlohmann::json j = {
-        { "auto_load", s.auto_load }, { "default_model", s.default_model }, { "ctx_cap", s.ctx_cap },
+        { "auto_load", s.auto_load }, { "default_model", s.default_model }, { "longest_context", s.ctx_cap },
         { "kv_type", s.kv_type },     { "sounds", s.sounds },       { "tools", s.tools },
         { "scratch_limit_gib", s.scratch_limit_gib }, { "download_dir", s.download_dir },
         { "kernel_log", s.kernel_log }, { "debug_report_seen", s.debug_report_seen },

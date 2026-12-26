@@ -43,6 +43,7 @@ struct vy_experts;
 bool q36_gpu_vy_warm(uint32_t model);
 /* scores: bytes of scratch for attention, number 6 of the rows. The first kept bytes of it are never lent. */
 int q36_gpu_vy_experts_start(struct vy_experts *experts, uint32_t layers, uint64_t budget, uint32_t rows, uint64_t scores, uint64_t kept);
+void q36_gpu_vy_experts_pause(void);
 q36_gpu_tensor *q36_gpu_vy_rows(uint32_t number, uint64_t bytes);
 int q36_gpu_vy_experts_lend(bool on);
 void q36_gpu_vy_experts_stop(void);

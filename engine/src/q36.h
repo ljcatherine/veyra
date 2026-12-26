@@ -18,7 +18,7 @@
 #endif
 #define Q36_DEFAULT_MODEL_PATH "gguf/" Q36_DEFAULT_MODEL_FILE
 #define Q36_DENSE_VISION_PATH "gguf/Qwen3.8-27B-mmproj-F16.gguf"
-#define Q36_CONTEXT_MAX 262144
+#define Q36_CONTEXT_MAX 524288
 #define Q36_CONTEXT_ALLOC_MAX (Q36_CONTEXT_MAX + 1)
 
 typedef enum {
@@ -300,6 +300,7 @@ int q36_token_think_end(q36_engine *e);
 
 int q36_token_eos(q36_engine *e);
 
+int q36_engine_context(const q36_engine *e, int wanted); /* wanted, or the most that fits this memory */
 int q36_session_create(q36_session **out, q36_engine *e, int ctx_size);
 void q36_session_free(q36_session *s);
 int q36_session_power(q36_session *s);

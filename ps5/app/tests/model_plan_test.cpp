@@ -64,13 +64,14 @@ static void test_packs() {
     assert(m.ok && m.pack && m.file_name == "Toy-35B-Q3" && m.resident_bytes == 4096 && m.file_bytes == 5120 && m.n_kv_layers() == 12);
     assert(!veyra::read_model_info((dir / "plain.gguf").string()).pack);
     m.resident_bytes = 3ull << 30, m.file_bytes = 14ull << 30;  // the sizes of a real one
-    const veyra::Plan p = veyra::plan_pack(m, 11.4, 65536, nullptr, true, table);
-    assert(p.fits && p.ctx == 32768 && p.total_gib <= 11.4 + 1e-9 && p.total_gib > 11.3);
+    m.n_ctx_train = 1048576;
+    const veyra::Plan p = veyra::plan_pack(m, 11.4, 524288, nullptr, true, table);
+    assert(p.fits && p.ctx == 524288 && p.kv_gib < 0.5 && p.total_gib <= 11.4 + 1e-9 && p.total_gib > 11.3);
     const auto has = [&](const char * name, const char * value) {
         const auto at = std::find(p.args.begin(), p.args.end(), name);
         return at != p.args.end() && at + 1 != p.args.end() && *(at + 1) == value;
     };
-    assert(has("-m", pack.c_str()) && has("--ctx", "32768") && has("-ctk", "q8_0") && has("-ctv", "q4_0") && has("--mtp-draft", "4"));
+    assert(has("-m", pack.c_str()) && has("--ctx", "524288") && has("-ctk", "q8_0") && has("-ctv", "q4_0") && has("--mtp-draft", "4"));
     const auto plain = veyra::plan_pack(m, 11.4, 8192, "f16", false, table);
     assert(plain.ctx == 8192 && std::count(plain.args.begin(), plain.args.end(), "f16") == 2 && !std::count(plain.args.begin(), plain.args.end(), "--mtp"));
     assert(!veyra::plan_pack(m, 4.5, 65536, nullptr, true, table).fits);  // no room for experts

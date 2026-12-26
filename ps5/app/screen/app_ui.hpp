@@ -1,7 +1,8 @@
-// Veyra on the TV: a rail of pages on the left, one page beside it, and over them dialogs, a keyboard and the startup.
+// Veyra on the TV: a rail of five sections on the left, a page of the open one beside it, its other pages as tabs next to
+// the title, and over them dialogs, a keyboard and the startup.
 //   Every page lists what can be focused (layout), says what a button does there (press) and draws itself (draw_*);
 //   moving, scrolling, the focus ring and the hints are the same code for all of them. Focus is remembered per page.
-//   Cross opens and confirms, Circle goes back, L1/R1 change the page, L2/R2 change what a page shows.
+//   Cross opens and confirms, Circle goes back, L1/R1 change the section, L2/R2 its page.
 // What the user asks for leaves through take_request(); nothing here touches a file, the network or the engine.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
@@ -32,8 +33,17 @@ struct Frame {
     std::uint32_t glass_texture = 0;
 };
 
-enum class Page { home, chat, history, models, performance, system, network, diagnostics, settings, about };
-constexpr int kPages = 10;
+enum class Page { home, chat, history, library, discover, downloads, speed, console, connect, log, settings, about };
+constexpr int kPages = 12, kLogLines = 24;
+struct Section { const char * name; Icon icon; int first, pages; };  // the pages of a section follow each other
+constexpr Section kSections[] = { { "Home", Icon::home, 0, 1 }, { "Chat", Icon::chat, 1, 2 }, { "Models", Icon::models, 3, 3 },
+                                  { "System", Icon::system, 6, 4 }, { "Settings", Icon::settings, 10, 2 } };
+constexpr int kSectionCount = 5;
+constexpr int section_of(Page p) {
+    int s = kSectionCount - 1;
+    while (kSections[s].first > (int) p) s--;
+    return s;
+}
 
 struct Request {
     enum Kind { none, load, unload, settings, clear_scratch, market_search, market_open, market_plan, market_download,
@@ -54,8 +64,6 @@ class Ui {
     void set_debug_note(std::string note) { debug_note_ = std::move(note); }
     // The first start without /data. Over everything until answered with storage_hen or storage_app.
     void ask_storage(std::string title_id, std::string room, std::string firmware);
-    void open_library() { go(Page::models), tab_ = 0; }
-    void open_downloads() { go(Page::models), tab_ = 2; }
     void set_settings(const Settings & s) { settings_ = s; }
     const Settings & settings() const { return settings_; }
     void set_logs(std::vector<std::string> app, std::vector<std::string> engine);
@@ -90,6 +98,9 @@ class Ui {
     const Item * find(const std::vector<Item> & items, int id) const;
     void move(hui::Direction d, bool repeat);
     void press(int id, hui::Action a);
+    void go_section(int s) { go(last_[(size_t) s]); }
+    void ask_report();
+    void scroll_log(int lines) { log_up_ = std::clamp(log_up_ + lines, 0, std::max(0, (int) log_view().size() - kLogLines)); }
     void refuse() { cue_->play(hui::audio::Cue::error, 1, 0, 0.6f), refusal_.trigger(); }
     void ask(Dialog d) { dialog_ = std::move(d), dialog_.open = true, cue_->play(hui::audio::Cue::modal_open); }
     void type(const hui::InputFrame & in);
@@ -110,14 +121,13 @@ class Ui {
     void draw_home(DrawList & l) const;
     void draw_chat(DrawList & l) const;
     void draw_history(DrawList & l) const;
-    void draw_models(DrawList & l) const;
     void draw_library(DrawList & l) const;
     void draw_discover(DrawList & l) const;
     void draw_downloads(DrawList & l) const;
-    void draw_performance(DrawList & l) const;
-    void draw_system(DrawList & l) const;
-    void draw_network(DrawList & l) const;
-    void draw_diagnostics(DrawList & l) const;
+    void draw_speed(DrawList & l) const;
+    void draw_console(DrawList & l) const;
+    void draw_connect(DrawList & l) const;
+    void draw_log(DrawList & l) const;
     void draw_settings(DrawList & l) const;
     void draw_about(DrawList & l) const;
     void draw_dialog(DrawList & l, std::uint32_t glass) const;
@@ -152,7 +162,8 @@ class Ui {
     bool  ring_set_ = false;
     hui::ui::Pulse refusal_;
     float clock_ = 0, page_age_ = 1, plan_asked_ = -9;
-    int   tab_ = 0, chip_ = 0, log_up_ = 0;
+    std::array<Page, kSectionCount> last_{ Page::home, Page::chat, Page::library, Page::speed, Page::settings };  // open in each section
+    int   chip_ = 0, log_up_ = 0;
     bool  in_files_ = false, searched_ = false, key_shown_ = false, log_engine_ = false, log_errors_ = false;
     hui::ui::Feedback * cue_ = nullptr;       // the frame's, while update() runs
     mutable std::vector<Laid> laid_;

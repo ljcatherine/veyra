@@ -12,8 +12,7 @@ namespace veyra::ui {
 using hui::ui::Button;
 
 namespace {
-constexpr const char * kNames[kPages] = { "Home", "Chat", "History", "Models", "Performance", "System", "Network", "Diagnostics", "Settings", "About" };
-constexpr Icon kIcons[kPages] = { Icon::home, Icon::chat, Icon::history, Icon::models, Icon::performance, Icon::system, Icon::network, Icon::diagnostics, Icon::settings, Icon::about };
+constexpr const char * kNames[kPages] = { "", "Conversation", "History", "Library", "Discover", "Downloads", "Speed", "Console", "Connect", "Log", "Options", "About" };
 constexpr const char * kDash = "\xE2\x80\x93";
 constexpr const char * kDot = "  \xC2\xB7  ";
 constexpr double kGiB = 1073741824.0;
@@ -129,25 +128,32 @@ void Ui::draw_rail(DrawList & l) const {
         logo(l, kRailX + 8, 71 - 28 * kLogoH / kLogoW, 56, kIndigo, kIndigo);
         wordmark(l, kRailX + 84, 60, 21, kInk);
     }
-    for (int i = 0; i < kPages; i++) {
-        const bool on = i == (int) page_;
+    for (int i = 0; i < kSectionCount; i++) {
+        const bool on = i == section_of(page_);
         const Rect r{ kRailX, 164 + 64.0f * (float) i, kRailW, 56 };
         if (on) l.rounded_rect(r, kRadius, rail_ ? kIndigo.with_alpha(0.22f) : kRaised);
-        icon(l, kIcons[i], r.x + 20, r.y + 14, 28, on ? kIndigoHi : kFaint);
-        text(l, on ? f_.semibold : f_.regular, kNames[i], r.x + 68, r.y + 37, 25, on ? kInk : kMuted);
+        icon(l, kSections[i].icon, r.x + 20, r.y + 14, 28, on ? kIndigoHi : kFaint);
+        text(l, on ? f_.semibold : f_.regular, kSections[i].name, r.x + 68, r.y + 37, 25, on ? kInk : kMuted);
         // What goes on elsewhere, while another page is open.
-        const bool work = (i == (int) Page::chat && chat_.busy) || (i == (int) Page::models && std::any_of(market_.downloads.begin(), market_.downloads.end(), [](const Download & d) { return d.state == DownloadState::running; }));
+        const bool work = (i == section_of(Page::chat) && chat_.busy) || (i == section_of(Page::downloads) && std::any_of(market_.downloads.begin(), market_.downloads.end(), [](const Download & d) { return d.state == DownloadState::running; }));
         if (work) l.circle(r.x + r.w - 26, r.cy(), 5, kIndigo);
     }
 }
 
 void Ui::draw_header(DrawList & l) const {
-    text(l, f_.display, kNames[(int) page_], kContentX, 90, 46, kInk);
+    const Section & sec = kSections[section_of(page_)];
+    float at = kContentX + text(l, f_.display, sec.name, kContentX, 90, 46, kInk) + 48;
+    for (int i = sec.first; sec.pages > 1 && i < sec.first + sec.pages; i++) {  // its pages
+        const bool on = i == (int) page_;
+        const float w = text(l, on ? f_.semibold : f_.regular, kNames[i], at, 87, 24, on ? kInk : kFaint);
+        if (on) l.rounded_rect({ at, 102, w, 4 }, 2, kIndigo);
+        at += w + 34;
+    }
     static constexpr const char * words[] = { "Loading", "Ready", "Writing", "Stopped", "No model loaded" };
     const Color c = live_.state == ServerState::ready ? kGood : live_.state == ServerState::generating ? kIndigo : live_.state == ServerState::failed ? kBad : live_.state == ServerState::loading ? kWarn : kFaint;
     std::string s = words[(int) live_.state];
     if (live_.state == ServerState::loading && live_.load_progress >= 0) s += fmt(" %.0f%%", live_.load_progress * 100);
-    if (!live_.model_label.empty()) s = f_.regular.font->fit(live_.model_label, 22, 520) + kDot + s;
+    if (!live_.model_label.empty()) s = f_.regular.font->fit(live_.model_label, 22, 420) + kDot + s;
     const float w = text(l, f_.regular, s, kContentX + kContentW, 82, 22, kMuted, Align::right);
     const float beat = live_.state == ServerState::generating && !settings_.reduced_motion ? 0.6f + 0.4f * std::sin(clock_ * 5) : 1;
     l.circle(kContentX + kContentW - w - 20, 75, 6, c.with_alpha(beat));
@@ -157,7 +163,7 @@ void Ui::draw_hints(DrawList & l) const {
     using B = Button;
     std::vector<hui::ui::Hint> h;
     const int id = focus();
-    if (rail_) h = { { B::cross, "Open" }, { B::l1, "Page", B::r1 } };
+    if (rail_) h = { { B::cross, "Open" } };
     else switch (page_) {
         case Page::home: h = { { B::cross, id == kHomeChat ? "New chat" : "Open" } }; break;
         case Page::chat:
@@ -169,27 +175,31 @@ void Ui::draw_hints(DrawList & l) const {
             }
             break;
         case Page::history: h = { { B::cross, "Open" }, { B::square, "Delete" } }; break;
-        case Page::models:
-            if (tab_ == 0) {
-                const ModelRow * m = model(id);
-                h = { { B::cross, m && m->current ? "Unload" : "Load" } };
-            } else if (tab_ == 1 && id >= kFile) h = { { B::cross, "Download" }, { B::circle, "Back to models" } };
-            else if (tab_ == 1) h = { { B::cross, id < kRow ? "Search" : "Files" }, { B::triangle, "Search" } };
-            else if (const int i = id - kRow; i >= 0 && i < (int) market_.downloads.size()) {
+        case Page::library: {
+            const ModelRow * m = model(id);
+            h = { { B::cross, m && m->current ? "Unload" : "Load" } };
+            break;
+        }
+        case Page::discover:
+            if (id >= kFile) h = { { B::cross, "Download" }, { B::circle, "Back to models" } };
+            else h = { { B::cross, id < kRow ? "Search" : "Files" }, { B::triangle, "Search" } };
+            break;
+        case Page::downloads:
+            if (const int i = id - kRow; i >= 0 && i < (int) market_.downloads.size()) {
                 const DownloadState s = market_.downloads[(size_t) i].state;
                 if (s != DownloadState::done) h.push_back({ B::cross, s == DownloadState::paused || s == DownloadState::failed ? "Resume" : "Pause" });
                 h.push_back({ B::square, s == DownloadState::done ? "Remove from the list" : "Cancel" });
             }
-            h.push_back({ B::l2, "Tab", B::r2 });
             break;
-        case Page::network: if (id == 2) h = { { B::cross, key_shown_ ? "Hide the key" : "Show the key" } }; break;
-        case Page::diagnostics: h = { { B::cross, id == 1 ? "Create" : "Change" }, { B::l2, "Older and newer", B::r2 } }; break;
+        case Page::connect: if (id == 2) h = { { B::cross, key_shown_ ? "Hide the key" : "Show the key" } }; break;
+        case Page::log: h = { id == 4 ? hui::ui::Hint{ B::right_stick, "Scroll" } : hui::ui::Hint{ B::cross, id == 1 ? "Create" : "Change" } }; break;
         case Page::settings: h = { { B::cross, "Change" } }; break;
         case Page::about: h = { { B::cross, "Play" } }; break;
         default: break;
     }
-    if (!rail_) h.push_back({ B::circle, "Menu" }), h.push_back({ B::l1, "Page", B::r1 });
-    if (page_ == Page::models && tab_ == 1 && id >= kFile && !rail_) h.erase(h.end() - 2);  // circle goes back to the models there
+    if (!rail_ && !(page_ == Page::discover && id >= kFile)) h.push_back({ B::circle, "Menu" });  // back to the models there
+    if (kSections[section_of(page_)].pages > 1) h.push_back({ B::l2, "Tab", B::r2 });
+    h.push_back({ B::l1, "Page", B::r1 });
     hui::ui::GlyphStyle st = hui::ui::GlyphStyle::mono(kInk, kRaised);
     st.edge = kEdge, st.label = kMuted;
     hui::ui::HintLayout at;
@@ -210,7 +220,7 @@ void Ui::draw_home(DrawList & l) const {
         const float w = text(l, f_.display, number(now > 0, "%.1f", now), r.x + 32, r.y + 130, 80, now > 0 ? kInk : kFaint);
         if (now > 0) text(l, f_.regular, "tokens per second", r.x + 48 + w, r.y + 130, 24, kMuted);
         const Span s = span_of(L.gen_history);
-        const char * state = L.state == ServerState::generating ? "Writing now" : L.state == ServerState::loading ? "Loading the model" : L.state == ServerState::no_model ? "No model loaded" : L.state == ServerState::failed ? "The engine stopped. See Diagnostics." : s.n ? "Last answer" : "Waiting for the first question";
+        const char * state = L.state == ServerState::generating ? "Writing now" : L.state == ServerState::loading ? "Loading the model" : L.state == ServerState::no_model ? "No model loaded" : L.state == ServerState::failed ? "The engine stopped. Its log is under System." : s.n ? "Last answer" : "Waiting for the first question";
         text(l, f_.regular, state, r.x + r.w - 32, r.y + 50, 22, kMuted, Align::right);
         if (L.state == ServerState::loading) {
             const float p = std::max(0.0f, L.load_progress);
@@ -440,9 +450,9 @@ void Ui::draw_library(DrawList & l) const {
     if (live_.models.empty()) return empty(l, Icon::models, "The library is empty", "Get a model under Discover, or copy one to /data/veyra/models over FTP.");
     for (size_t i = 0; i < live_.models.size(); i++) {
         const ModelRow & m = live_.models[i];
-        const Rect r{ kContentX, 226 + 108.0f * (float) i, 956, 96 };
+        const Rect r{ kContentX, kContentY + 108.0f * (float) i, 956, 96 };
         const float at = r.y - scroll_[(size_t) page_].offset();
-        if (at > 1000 || at < 100) continue;
+        if (at > 1000 || at < 20) continue;
         panel(l, r);
         if (m.current) l.rounded_rect({ r.x, r.y + 22, 4, r.h - 44 }, 2, kIndigo);
         const float dim = m.fits || m.current ? 1 : 0.55f;
@@ -463,7 +473,7 @@ void Ui::draw_discover(DrawList & l) const {
     if (!in_files_) {
         for (size_t i = 0; i < market_.repos.size(); i++) {
             const Rect r{ kContentX, top + 88.0f * (float) i, kContentW, 76 };
-            if (r.y - off > 1000 || r.y - off < 200) continue;
+            if (r.y - off > 1000 || r.y - off < 100) continue;
             const MarketRepo & m = market_.repos[i];
             panel(l, r);
             line_of(l, f_.semibold, m.id, r.x + 28, r.y + 48, 24, r.w - 360, kInk);
@@ -478,7 +488,7 @@ void Ui::draw_discover(DrawList & l) const {
     const auto & files = market_.repos[(size_t) market_.open].files;
     for (size_t i = 0; i < files.size(); i++) {
         const Rect r{ kContentX, top + 96.0f * (float) i, kContentW, 84 };
-        if (r.y - off > 1000 || r.y - off < 240) continue;
+        if (r.y - off > 1000 || r.y - off < 160) continue;
         const MarketFile & m = files[i];
         panel(l, r);
         line_of(l, f_.semibold, m.name, r.x + 28, r.y + 37, 23, r.w - 300, kInk.with_alpha(m.fits == 0 ? 0.55f : 1));
@@ -492,7 +502,7 @@ void Ui::draw_downloads(DrawList & l) const {
     if (market_.downloads.empty()) return empty(l, Icon::download, "No downloads", "Choose a model under Discover.");
     for (size_t i = 0; i < market_.downloads.size(); i++) {
         const Download & d = market_.downloads[i];
-        const Rect r{ kContentX, 226 + 132.0f * (float) i, kContentW, 120 };
+        const Rect r{ kContentX, kContentY + 132.0f * (float) i, kContentW, 120 };
         const float at = r.y - scroll_[(size_t) page_].offset();
         if (at > 1000 || at < 90) continue;
         panel(l, r);
@@ -505,15 +515,9 @@ void Ui::draw_downloads(DrawList & l) const {
     }
 }
 
-void Ui::draw_models(DrawList & l) const {
-    if (tab_ == 0) draw_library(l);
-    if (tab_ == 1) draw_discover(l);
-    if (tab_ == 2) draw_downloads(l);
-}
-
 // ---- measurements ---------------------------------------------------------------------------------------------------
 
-void Ui::draw_performance(DrawList & l) const {
+void Ui::draw_speed(DrawList & l) const {
     const float x = kContentX, y = kContentY, w = kContentW;
     const Live & L = live_;
     const Span s = span_of(L.gen_history);
@@ -559,7 +563,7 @@ void Ui::draw_performance(DrawList & l) const {
     }
 }
 
-void Ui::draw_system(DrawList & l) const {
+void Ui::draw_console(DrawList & l) const {
     const float x = kContentX, y = kContentY, w = kContentW;
     const Live & L = live_;
     {
@@ -611,7 +615,7 @@ void Ui::draw_system(DrawList & l) const {
 
 // ---- network, diagnostics, settings, about --------------------------------------------------------------------------
 
-void Ui::draw_network(DrawList & l) const {
+void Ui::draw_connect(DrawList & l) const {
     const float x = kContentX, y = kContentY, w = kContentW;
     const bool on = serving();
     {
@@ -661,7 +665,7 @@ void Ui::draw_network(DrawList & l) const {
     }
 }
 
-void Ui::draw_diagnostics(DrawList & l) const {
+void Ui::draw_log(DrawList & l) const {
     const float x = kContentX, y = kContentY;
     const auto button = [&](int i, Icon ic, const char * name, const std::string & note) {
         const Rect r{ x + 496.0f * (float) i, y, 476, 88 };
@@ -702,15 +706,15 @@ void Ui::draw_settings(DrawList & l) const {
         if (*s.group) label(l, f_, s.group, r.x + 4, r.y - 18);
         panel(l, r);
         text(l, f_.semibold, s.name, r.x + 28, r.y + 39, 24, kInk);
-        line_of(l, f_.regular, s.id == Set::debug_report ? debug_note_ : s.help, r.x + 28, r.y + 68, 20, r.w - 460, kMuted);
+        line_of(l, f_.regular, s.help, r.x + 28, r.y + 68, 20, r.w - 460, kMuted);
         const bool here = !rail_ && focus() == items[i].id;
         if (const bool * on = setting_switch(now, s.id)) {
             const Rect b{ r.x + r.w - 104, r.cy() - 20, 76, 40 };
             l.rounded_rect(b, 20, *on ? kIndigo : kEdge);
             l.circle(*on ? b.x + b.w - 20 : b.x + 20, b.cy(), 14, *on ? kObsidian : kMuted);
             text(l, f_.regular, *on ? "On" : "Off", b.x - 18, r.cy() + 8, 22, kMuted, Align::right);
-        } else if (s.id == Set::debug_report || s.id == Set::clear_scratch) {
-            text(l, f_.semibold, s.id == Set::debug_report ? "Create" : fmt("%.1f GiB", live_.scratch_gib), r.x + r.w - 28, r.cy() + 8, 23, kIndigoHi, Align::right);
+        } else if (s.id == Set::clear_scratch) {
+            text(l, f_.semibold, fmt("%.1f GiB", live_.scratch_gib), r.x + r.w - 28, r.cy() + 8, 23, kIndigoHi, Align::right);
         } else {
             const Choice c = setting_choice(settings_, s.id, live_);
             const float w = std::min(360.0f, f_.semibold.measure(c.now, 23));
@@ -830,15 +834,8 @@ void Ui::draw(Frame & frame) const {
         l.push_opacity(in);
         l.push_transform(1, 0, 0, 0, (1 - in) * 18);
         const Rect v = view();
-        if (page_ == Page::models) {  // what does not scroll with the list: the tabs, the searches, the model's facts
-            static constexpr const char * tabs[] = { "Library", "Discover", "Downloads" };
-            float at = kContentX;
-            for (int i = 0; i < 3; i++) {
-                const float w = text(l, i == tab_ ? f_.semibold : f_.regular, tabs[i], at, 180, 27, i == tab_ ? kInk : kFaint);
-                if (i == tab_) l.rounded_rect({ at, 196, w, 4 }, 2, kIndigo);
-                at += w + 44;
-            }
-            if (tab_ == 1) {
+        {   // What does not scroll with a list: the searches, the model's facts.
+            if (page_ == Page::discover) {
                 const auto items = layout();
                 for (const Item & i : items) {
                     if (i.id >= 2 + kChips) continue;
@@ -847,13 +844,13 @@ void Ui::draw(Frame & frame) const {
                     if (i.id == 1) icon(l, Icon::search, i.r.x + 22, i.r.y + 14, 24, kMuted), text(l, f_.regular, "Search", i.r.x + 62, i.r.y + 34, 22, kMuted);
                     else text(l, on ? f_.semibold : f_.regular, kChipNames[i.id - 2], i.r.cx(), i.r.y + 34, 22, on ? kInk : kMuted, Align::center);
                 }
-                if (in_files_ && market_.open >= 0 && market_.open < (int) market_.repos.size()) line_of(l, f_.semibold, market_.repos[(size_t) market_.open].id, kContentX, 332, 27, kContentW, kInk);
-                if (market_.busy && !market_.repos.empty()) spinner(l, kContentX + kContentW - 20, 252, 13, clock_);
+                if (in_files_ && market_.open >= 0 && market_.open < (int) market_.repos.size()) line_of(l, f_.semibold, market_.repos[(size_t) market_.open].id, kContentX, kContentY + 106, 27, kContentW, kInk);
+                if (market_.busy && !market_.repos.empty()) spinner(l, kContentX + kContentW - 20, kContentY + 26, 13, clock_);
             }
-            if (tab_ == 0 && !live_.models.empty()) {
+            if (page_ == Page::library && !live_.models.empty()) {
                 const ModelRow * m = model(focus());
                 if (!m) m = &live_.models[0];
-                const Rect r{ kContentX + 976, 226, 492, 758 };
+                const Rect r{ kContentX + 976, kContentY, 492, kContentH };
                 panel(l, r);
                 float y = r.y + 56;
                 for (const auto & s : name_lines(f_.semibold, m->label, 28, r.w - 56, 3)) text(l, f_.semibold, s, r.x + 28, y, 28, kInk), y += 36;
@@ -878,11 +875,13 @@ void Ui::draw(Frame & frame) const {
             case Page::home: draw_home(l); break;
             case Page::chat: draw_chat(l); break;
             case Page::history: draw_history(l); break;
-            case Page::models: draw_models(l); break;
-            case Page::performance: draw_performance(l); break;
-            case Page::system: draw_system(l); break;
-            case Page::network: draw_network(l); break;
-            case Page::diagnostics: draw_diagnostics(l); break;
+            case Page::library: draw_library(l); break;
+            case Page::discover: draw_discover(l); break;
+            case Page::downloads: draw_downloads(l); break;
+            case Page::speed: draw_speed(l); break;
+            case Page::console: draw_console(l); break;
+            case Page::connect: draw_connect(l); break;
+            case Page::log: draw_log(l); break;
             case Page::settings: draw_settings(l); break;
             case Page::about: draw_about(l); break;
         }

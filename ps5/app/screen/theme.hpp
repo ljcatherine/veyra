@@ -71,7 +71,7 @@ void label(DrawList & l, const Fonts & f, std::string_view s, float x, float y, 
 void bar(DrawList & l, const Rect & r, float value, Color c);
 void spinner(DrawList & l, float cx, float cy, float radius, float time);
 
-enum class Icon { home, chat, history, models, performance, system, network, diagnostics, settings, about, download, search };
+enum class Icon { home, chat, history, models, system, diagnostics, settings, download, search };
 void icon(DrawList & l, Icon i, float x, float y, float size, Color c);
 
 }  // namespace veyra::ui

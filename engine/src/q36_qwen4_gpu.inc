@@ -43,12 +43,12 @@ typedef struct {
     q36_q4_verify_gpu verify;
     uint32_t cap, first, last, row_cap, tokens, batch_cap, score_stride, span_stride;
     q36_q4_cache cache;
-    bool qwen4, resident, input_q8, batch, cache_index, radix_select, refine_hc, prompt_kv;
+    bool qwen4, resident, input_q8, batch, cache_index, radix_select, refine_hc, prompt_kv, drafts;
     uint32_t matmul_mode;
     struct vy_experts *experts;
 } q36_q4_gpu;
 
-static uint32_t q36_q4_gpu_prefill_cap(const q36_engine *e) {
+static uint32_t q36_q4_gpu_prefill_most(const q36_engine *e) {
     const char *batch = getenv("Q36_VK_FLASH_BATCH");
     const char *experts = getenv("Q36_VK_FLASH_EXPERTS");
     if (e->backend != Q36_BACKEND_VULKAN || e->ssd_streaming ||
@@ -65,6 +65,94 @@ static uint32_t q36_q4_gpu_prefill_cap(const q36_engine *e) {
     }
     if (e->prefill_cap_override && cap > e->prefill_cap_override) cap=e->prefill_cap_override;
     return cap;
+}
+
+static uint32_t q36_q4_gpu_prefill_cap(const q36_engine *e) {
+    const uint32_t most=q36_q4_gpu_prefill_most(e);
+    return e->paged_rows && e->paged_rows<most ? e->paged_rows : most;
+}
+
+/* Every row scores the whole index. Beyond 256k tokens that memory is worth more to experts than a larger batch. */
+static uint32_t q36_q4_paged_rows(const q36_engine *e, uint32_t cap) {
+    const uint32_t most=q36_q4_gpu_prefill_most(e);
+    return cap>262144 && most>256 ? 256 : most;
+}
+
+/* Beside experts from the drive the cache starts small and grows with the
+ * text: a session of 512k tokens that holds 5k keeps its speed. Every step
+ * takes its memory from the experts, which are read again (3 to 7 seconds). */
+enum { Q36_Q4_CONTEXT_STEP = 32768, Q36_Q4_CONTEXT_PIECE = 2 * 32768 - 4096, Q36_Q4_CONTEXT_ROOM = 2048,
+       /* The index has room for the group that is open, three rows more. With 12 tokens less all buffers are whole MiB. */
+       Q36_Q4_CONTEXT_LESS = 12, Q36_Q4_CONTEXT_START = Q36_Q4_CONTEXT_STEP - Q36_Q4_CONTEXT_LESS };
+
+/* The system gives large buffers out in units of 2 MiB. In the gap behind any other size small buffers would settle,
+ * and later stand in the way of a large one. */
+static uint64_t q36_q4_large(uint64_t bytes) { return (bytes+(2u<<20)-1)&~((2ull<<20)-1); }
+
+static uint32_t q36_q4_context_start(int ctx) {
+    const char *setting=getenv("VEYRA_CONTEXT_START");
+    uint32_t start=setting && atoi(setting)>=1024 ? (uint32_t)atoi(setting) : Q36_Q4_CONTEXT_START;
+    uint32_t most=ctx>0 ? (uint32_t)ctx : 4096;
+    return most<=start+start/4 ? most : start;
+}
+
+/* Attention caches and the draft layer's for so many tokens. */
+static uint64_t q36_q4_cache_bytes(const q36_engine *e, uint32_t cap) {
+    const uint64_t row=q36_kv_cache_row_bytes(e->cache_type_k,512)+q36_kv_cache_row_bytes(e->cache_type_v,512);
+    return (Q36_N_LAYER/4+(e->q4_mtp!=NULL))*(cap*row+(uint64_t)q36_q4_index_rows(cap)*128*sizeof(float));
+}
+
+/* What the experts and the rows of a batch have left beside a cache of cap tokens, and the scratch of attention in it. */
+static uint64_t q36_q4_paged_budget(const q36_engine *e, uint32_t cap) {
+    const uint64_t more=q36_q4_cache_bytes(e,cap), first=q36_q4_cache_bytes(e,e->context_start);
+    return more<=first+e->expert_budget ? e->expert_budget+first-more : 0;
+}
+
+static uint64_t q36_q4_paged_scores(const q36_engine *e, uint32_t cap, uint64_t *kept) {
+    uint32_t score, span;
+    const uint64_t bytes=q36_q4_score_bytes(cap,q36_q4_paged_rows(e,cap),true,&score,&span);
+    if (kept) *kept=(VY_LIST_TOKENS+1)*(uint64_t)(score>span ? score : span);
+    return (bytes+4095)&~4095ull;
+}
+
+static void q36_q4_paged_draft(q36_engine *e, uint64_t budget) {
+    const char *draft=getenv("VEYRA_DRAFT_SLOTS");
+    if (e->q4_mtp) vy_experts_alone(e->experts,Q36_N_LAYER,draft ? (uint32_t)atoi(draft) : budget<6ull<<30 ? 64 : 128);
+}
+
+/* Whether a cache of cap tokens leaves the experts what they need at least. Not while they are in memory. */
+static bool q36_q4_paged_fits(q36_engine *e, uint32_t cap) {
+    const uint64_t budget=q36_q4_paged_budget(e,cap), other=7ull*65536*q36_q4_paged_rows(e,cap)+q36_q4_paged_scores(e,cap,NULL);
+    q36_q4_paged_draft(e,budget);
+    return budget>other && vy_experts_fit(e->experts,Q36_N_LAYER+(e->q4_mtp!=NULL),budget-other);
+}
+
+/* Memory is given out from the lowest address. This takes bytes there in pieces, for what comes next to lie above. */
+enum { Q36_Q4_FILL = 256 };
+static uint32_t q36_q4_fill(q36_gpu_tensor **fill, uint64_t bytes, uint64_t piece) {
+    uint32_t n=0;
+    for (; piece>=4u<<20; piece/=4)
+        for (; n<Q36_Q4_FILL && piece<=bytes && (fill[n]=q36_gpu_tensor_alloc_uninitialized(piece)); n++) bytes-=piece;
+    return n;
+}
+
+static bool q36_q4_paged_start(q36_engine *e, uint32_t cap, uint64_t less) {
+    const uint64_t budget=q36_q4_paged_budget(e,cap);
+    uint64_t kept, scores=q36_q4_paged_scores(e,cap,&kept);
+    if (budget<=less) return false;
+    q36_q4_paged_draft(e,budget-less);
+    /* What the experts leave stays free at the lowest addresses. The buffers of a batch and all small ones settle there,
+     * and never between two pools, where they would split the memory the next change of the context needs whole. */
+    q36_gpu_tensor *fill[Q36_Q4_FILL];
+    const uint64_t have=vy_free_memory(NULL), rest=budget+(32u<<20); /* without less, or trying again would not help */
+    uint32_t filled=have>rest ? q36_q4_fill(fill,have-rest,4u<<20) : 0;
+    const bool started=q36_gpu_vy_experts_start(e->experts,Q36_N_LAYER+(e->q4_mtp!=NULL),budget-less,q36_q4_paged_rows(e,cap),scores,kept);
+    while (filled) q36_gpu_tensor_free(fill[--filled]);
+    if (!started) return false;
+    e->paged_rows=q36_q4_paged_rows(e,cap);
+    const int most=(int)vy_experts_list_tokens(e->experts);
+    e->mtp_draft_tokens=e->mtp_draft_wanted<most ? e->mtp_draft_wanted : most;
+    return true;
 }
 
 static uint32_t q36_q4_gpu_prefill_chunk(uint32_t remaining, uint32_t cap) {
@@ -392,7 +480,7 @@ static void q36_q4_gpu_ple_schedule(q36_q4_gpu *g, const q36_model *m,
         p=calloc(1,sizeof(*p));
         if (!p) return;
         p->gather.stride=16*m->ngram.dim[0];
-        p->gather.out=malloc((uint64_t)g->batch_cap*p->gather.stride*sizeof(float));
+        p->gather.out=malloc((uint64_t)Q36_GPU_QWEN4_BATCH_MAX*p->gather.stride*sizeof(float));
         if (!p->gather.out) { free(p); return; }
         p->gather.m=m;
         p->gather.rows=p->rows;
@@ -896,32 +984,184 @@ static bool q36_q4_gpu_scores(q36_q4_gpu *g,uint32_t cap) {
     return true;
 }
 
-static bool q36_q4_gpu_reserve(q36_q4_gpu *g, uint32_t cap, uint32_t rows) {
-    if (cap <= g->cap) return q36_q4_gpu_scores(g,g->cap);
-    for (uint32_t i=0; i<Q36_N_LAYER/4+(g->mtp && g->mtp->hidden); i++) {
-        uint32_t il=i==Q36_N_LAYER/4 ? Q36_N_LAYER : 4*i+3;
+/* The three buffers of a layer's cache, and what they take for cap tokens. */
+static uint32_t q36_q4_gpu_cache_of(q36_q4_gpu *g, uint32_t i, q36_gpu_tensor **arrays[3], uint32_t cap, uint64_t bytes[3]) {
+    const uint32_t il=i==Q36_N_LAYER/4 ? Q36_N_LAYER : 4*i+3;
+    arrays[0]=&g->k[il], arrays[1]=&g->value[il], arrays[2]=&g->index[il];
+    bytes[0]=(uint64_t)cap*q36_kv_cache_row_bytes(g->cache.k,512);
+    bytes[1]=(uint64_t)cap*q36_kv_cache_row_bytes(g->cache.v,512);
+    bytes[2]=(uint64_t)(g->qwen4 && g->cache_index ? q36_q4_index_rows(cap) : cap)*128*sizeof(float);
+    return il;
+}
+
+static uint32_t q36_q4_gpu_cache_live(const q36_q4_gpu *g, uint32_t il, uint32_t cap, uint32_t rows) {
+    const uint32_t live=il!=Q36_N_LAYER ? rows : g->mtp ? g->mtp->cached : 0;
+    return live<cap ? live : cap;
+}
+
+/* Caches of cap tokens, with the first rows of the old ones. */
+static bool q36_q4_gpu_caches(q36_q4_gpu *g, uint32_t cap, uint32_t rows) {
+    for (uint32_t i=0; i<Q36_N_LAYER/4+g->drafts; i++) {
+        q36_gpu_tensor **arrays[3];
+        uint64_t bytes[3], used[3];
+        const uint32_t il=q36_q4_gpu_cache_of(g,i,arrays,cap,bytes), live=q36_q4_gpu_cache_live(g,il,cap,rows);
         if (il!=Q36_N_LAYER && (il<g->first || il>g->last)) continue;
-        q36_gpu_tensor **arrays[] = {&g->k[il],&g->value[il],&g->index[il]};
-        uint32_t bytes[] = {q36_kv_cache_row_bytes(g->cache.k,512),
-                            q36_kv_cache_row_bytes(g->cache.v,512),128*sizeof(float)};
-        for (uint32_t j = 0; j < 3; j++) {
+        q36_q4_gpu_cache_of(g,i,arrays,live,used);
+        for (uint32_t j=0; j<3; j++) {
+            if (g->experts) bytes[j]=q36_q4_large(bytes[j]);
             /* A previous growth may have stopped after replacing this buffer. */
-            bool pooled=j==2 && g->qwen4 && g->cache_index;
-            uint32_t old_cap=q36_gpu_tensor_bytes(*arrays[j])/bytes[j];
-            uint32_t needed=pooled ? q36_q4_index_rows(cap) : cap;
-            if (old_cap==needed) continue;
-            q36_gpu_tensor *t=q36_gpu_tensor_alloc_uninitialized((uint64_t)needed*bytes[j]);
-            bool copied=true;
-            uint32_t live=il==Q36_N_LAYER ? g->mtp->cached : rows;
-            if (t && old_cap && live)
-                copied=q36_gpu_tensor_copy(t,0,*arrays[j],0,(uint64_t)(pooled ? q36_q4_index_rows(live) : live)*bytes[j]);
-            if (!t || !copied) { q36_gpu_tensor_free(t); return false; }
+            if (q36_gpu_tensor_bytes(*arrays[j])==bytes[j]) continue;
+            q36_gpu_tensor *t=q36_gpu_tensor_alloc_uninitialized(bytes[j]);
+            if (!t || (live && q36_gpu_tensor_bytes(*arrays[j]) && !q36_gpu_tensor_copy(t,0,*arrays[j],0,used[j]))) {
+                q36_gpu_tensor_free(t);
+                return false;
+            }
             q36_gpu_tensor_free(*arrays[j]); *arrays[j] = t;
         }
     }
-    if (!q36_q4_gpu_scores(g,cap)) return false;
+    return true;
+}
+
+/* The same while the experts are out of memory, but the new caches lie where the old ones were, at the end of the one
+ * large hole. Anywhere else they would leave two holes, and experts need large pieces. The system gives memory out from
+ * its start, so the rest of the hole is taken for a moment. If it is too small, the old size stays. */
+static bool q36_q4_gpu_caches_move(q36_q4_gpu *g, uint32_t cap, uint32_t rows) {
+    enum { LAYERS=13 };
+    const uint32_t layers=Q36_N_LAYER/4+g->drafts, old=g->cap;
+    q36_gpu_tensor *kept[LAYERS]={0}, **arrays[3];
+    uint64_t bytes[3], total=4u<<20;
+    if (layers>LAYERS) return false;
+    bool ok=true;
+    for (uint32_t i=0; ok && i<layers; i++) {
+        const uint32_t live=q36_q4_gpu_cache_live(g,q36_q4_gpu_cache_of(g,i,arrays,cap,bytes),cap,rows);
+        for (uint32_t j=0; j<3; j++) total+=q36_q4_large(bytes[j]);
+        if (!live) continue;
+        q36_q4_gpu_cache_of(g,i,arrays,live,bytes);
+        ok=(kept[i]=q36_gpu_tensor_alloc_uninitialized(q36_q4_large(bytes[0]+bytes[1]+bytes[2])))!=NULL;
+        for (uint32_t j=0, at=0; ok && j<3; at+=bytes[j++]) ok=q36_gpu_tensor_copy(kept[i],at,*arrays[j],0,bytes[j])!=0;
+    }
+    ok=q36_gpu_synchronize() && ok; /* if not, the old caches are still there */
+    for (uint32_t i=0; ok && i<layers; i++) {
+        q36_q4_gpu_cache_of(g,i,arrays,cap,bytes);
+        for (uint32_t j=0; j<3; j++) q36_gpu_tensor_free(*arrays[j]), *arrays[j]=NULL;
+    }
+    /* To the highest addresses: what is free lies below then, in one piece for the experts. */
+    q36_gpu_tensor *fill[Q36_Q4_FILL];
+    const uint64_t have=vy_free_memory(NULL);
+    uint32_t filled=ok && have>total ? q36_q4_fill(fill,have-total,64u<<20) : 0;
+    bool there=false;
+    for (int again=0; ok && !there && again<2; ) {
+        there=true;
+        for (uint32_t i=0; there && i<layers; i++) {
+            q36_q4_gpu_cache_of(g,i,arrays,again ? old : cap,bytes);
+            for (uint32_t j=0; there && j<3; j++) there=(*arrays[j]=q36_gpu_tensor_alloc_uninitialized(q36_q4_large(bytes[j])))!=NULL;
+        }
+        if (there) { g->cap=again ? old : cap; break; }
+        for (uint32_t i=0; i<layers; i++) {
+            q36_q4_gpu_cache_of(g,i,arrays,cap,bytes);
+            for (uint32_t j=0; j<3; j++) q36_gpu_tensor_free(*arrays[j]), *arrays[j]=NULL;
+        }
+        if (filled) q36_gpu_tensor_free(fill[--filled]);
+        else again++;
+    }
+    while (filled) q36_gpu_tensor_free(fill[--filled]);
+    for (uint32_t i=0; ok && there && i<layers; i++) if (kept[i]) {
+        const uint32_t live=q36_q4_gpu_cache_live(g,q36_q4_gpu_cache_of(g,i,arrays,cap,bytes),cap,rows);
+        q36_q4_gpu_cache_of(g,i,arrays,live,bytes);
+        for (uint32_t j=0, at=0; ok && j<3; at+=bytes[j++]) ok=q36_gpu_tensor_copy(*arrays[j],0,kept[i],at,bytes[j])!=0;
+    }
+    ok=q36_gpu_synchronize() && ok && there;
+    for (uint32_t i=0; i<LAYERS; i++) q36_gpu_tensor_free(kept[i]);
+    return ok && g->cap==cap;
+}
+
+static bool q36_q4_gpu_reserve(q36_q4_gpu *g, uint32_t cap, uint32_t rows) {
+    if (cap <= g->cap) return q36_q4_gpu_scores(g,g->cap);
+    if (!q36_q4_gpu_caches(g,cap,rows) || !q36_q4_gpu_scores(g,cap)) return false;
     g->cap = cap;
     return true;
+}
+
+/* The rows of a batch lie in memory that goes with the experts. The first of
+ * them are kept: the next step may still read what the last one left there. */
+static bool q36_q4_gpu_rows_out(q36_q4_gpu *g, uint8_t **saved, bool back) {
+    static const uint32_t owner[]={Q4_R,Q4_XN,Q4_GATE,Q4_CONV,Q4_Q,Q4_BLOCK};
+    const uint32_t rows=g->row_cap<VY_LIST_TOKENS+1 ? g->row_cap : VY_LIST_TOKENS+1;
+    /* On the processor's side: a buffer here would split the free memory that the caches and experts need whole. */
+    if (!back && !(*saved=malloc((VY_LIST_TOKENS+1)*7ull*65536))) return false;
+    uint64_t at=0;
+    for (uint32_t i=0; i<sizeof(owner)/sizeof(*owner); i++) {
+        const uint64_t bytes=(uint64_t)rows*q36_q4_gpu_stride(owner[i]);
+        if (!(back ? q36_gpu_tensor_write(g->base[owner[i]],0,*saved+at,bytes) :
+                     q36_gpu_tensor_read(g->base[owner[i]],0,*saved+at,bytes))) return false;
+        at+=bytes;
+    }
+    return true;
+}
+
+static void q36_q4_gpu_rows_free(q36_q4_gpu *g) {
+    for (uint32_t i=Q4_NBUF;i-- > 0;) {
+        if (i==Q4_W || i==Q4_LOGITS) continue;
+        for (uint32_t t=0;t<g->row_cap;t++)
+            if (g->row[t][i]!=g->base[i]) q36_gpu_tensor_free(g->row[t][i]);
+        q36_gpu_tensor_free(g->base[i]);
+        g->base[i]=g->v[i]=NULL;
+        for (uint32_t t=0;t<g->row_cap;t++) g->row[t][i]=NULL;
+    }
+    g->row_cap=0;
+}
+
+/* Changes the size of the cache, which holds rows tokens. The experts get what it leaves: they go, the cache grows in the
+ * room they had, and they are read again. */
+static bool q36_q4_gpu_resize(q36_session *s, uint32_t cap, uint32_t rows) {
+    q36_q4_state *st=s->runtime;
+    q36_q4_gpu *g=st->gpu;
+    q36_engine *e=s->engine;
+    const uint32_t old=st->cap, batch=g->row_cap;
+    const double begin=q36_now_sec();
+    if (e->live_sessions>1) {
+        fprintf(stderr,"veyra: the context cannot grow while another session uses the experts\n");
+        return false;
+    }
+    uint8_t *saved=NULL;
+    /* Not in a lent state: the caller may be between steps of one token. */
+    if (!q36_gpu_vy_experts_lend(false) || !q36_gpu_synchronize() || (batch>1 && !q36_q4_gpu_rows_out(g,&saved,false))) {
+        free(saved);
+        return false;
+    }
+    if (batch>1) q36_q4_gpu_rows_free(g);
+    q36_gpu_tensor_free(g->scores);
+    g->scores=NULL;
+    q36_gpu_vy_experts_pause();
+    bool grown=q36_q4_gpu_caches_move(g,cap,rows), ok=false;
+    /* Memory may be in pieces now. */
+    for (uint64_t less=0; grown && !ok && less<=1024ull<<20; less+=64ull<<20) ok=q36_q4_paged_start(e,cap,less);
+    if (!ok) {
+        fprintf(stderr,"veyra: no memory for a context of %u tokens, it stays at %u\n",cap,old);
+        if (g->cap!=old && !q36_q4_gpu_caches_move(g,old,rows)) return false;
+        for (uint64_t less=0; !ok && less<=1024ull<<20; less+=64ull<<20) ok=q36_q4_paged_start(e,old,less);
+        if (!ok) return false;
+        cap=old, grown=false;
+    }
+    st->cap=g->cap=cap;
+    g->batch_cap=q36_q4_gpu_prefill_cap(e);
+    ok=q36_q4_gpu_scores(g,cap) && (batch<=1 || (q36_q4_gpu_rows(g,batch<g->batch_cap ? batch : g->batch_cap) && q36_q4_gpu_rows_out(g,&saved,true)));
+    free(saved);
+    if (ok && grown) fprintf(stderr,"veyra: room for %u tokens (%.2f GiB), %.2f GiB for experts, in %.1f s\n",cap,
+        q36_q4_cache_bytes(e,cap)/1073741824.0,q36_q4_paged_budget(e,cap)/1073741824.0,q36_now_sec()-begin);
+    return ok && grown;
+}
+
+/* Before a step that ends at token need, of which the cache holds rows. */
+static bool q36_q4_gpu_room(q36_session *s, uint32_t need, uint32_t rows) {
+    const uint32_t cap=((q36_q4_state *)s->runtime)->cap, ctx=(uint32_t)s->ctx_size, start=q36_q4_context_start(s->ctx_size);
+    if (need<=cap && (rows || cap<=start)) return true;
+    uint64_t want=((uint64_t)need+Q36_Q4_CONTEXT_ROOM+Q36_Q4_CONTEXT_LESS+Q36_Q4_CONTEXT_STEP-1)/Q36_Q4_CONTEXT_STEP*Q36_Q4_CONTEXT_STEP-Q36_Q4_CONTEXT_LESS;
+    if (want<start) want=start;
+    if (want>ctx) want=ctx;
+    /* A new text that needs far less gives memory back. */
+    if (need<=cap && (cap<2*want || cap-want<2*Q36_Q4_CONTEXT_STEP)) return true;
+    return q36_q4_gpu_resize(s,(uint32_t)want,rows) || need<=((q36_q4_state *)s->runtime)->cap;
 }
 
 static void q36_q4_gpu_block_free(q36_q4_verify_gpu *d) {
@@ -1002,6 +1242,9 @@ static bool q36_q4_gpu_init(q36_q4_state *st, const q36_engine *e) {
     g->radix_select=!radix || strcmp(radix,"0");
     g->row_cap=g->tokens=1;
     g->batch_cap=q36_q4_gpu_prefill_cap(e);
+    g->drafts=e->q4_mtp!=NULL;
+    /* Before anything else, so that no other memory lies between experts and caches: q36_q4_gpu_caches_move(). */
+    if (g->experts && !q36_q4_gpu_caches(g,st->cap,0)) return false;
     for (uint32_t i = 0; i < Q4_NBUF; i++) {
         uint64_t bytes = i == Q4_LOGITS ? 248320u * 4 : i == Q4_W ? 262144 : i == Q4_BLOCK ? 131072 : 65536;
         if (!(g->v[i] = q36_gpu_tensor_alloc(bytes))) return false;

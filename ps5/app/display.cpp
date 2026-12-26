@@ -13,7 +13,6 @@
 #define GL_GLEXT_PROTOTYPES 1
 #include <GL/glcorearb.h>
 #include <ps5_opengl_display.h>
-#include <ps5_opengl_display_modes.h>
 
 #include <atomic>
 #include <cstdint>
@@ -54,7 +53,7 @@ namespace {
 constexpr EGLint kConfig[] = {
     EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT,
     EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
-    EGL_DEPTH_SIZE, 24, EGL_STENCIL_SIZE, 8, EGL_NONE,
+    EGL_NONE, /* no depth or stencil: every picture is drawn elsewhere and put here whole */
 };
 constexpr EGLint kContext[] = {
     EGL_CONTEXT_MAJOR_VERSION_KHR, 4, EGL_CONTEXT_MINOR_VERSION_KHR, 6,
@@ -72,13 +71,10 @@ bool fail(const char * what) {
 
 }  // namespace
 
-bool Display::open(int width, int height) {
+bool Display::open() {
     g_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (g_display == EGL_NO_DISPLAY) {
         return fail("eglGetDisplay");
-    }
-    if (!eglSetDisplayModePS5(g_display, width, height)) {
-        fail("eglSetDisplayModePS5");
     }
     EGLint major = 0, minor = 0, count = 0;
     EGLConfig config = nullptr;
@@ -120,7 +116,7 @@ void Display::clear(float r, float g, float b) {
 void Display::present(hui::gfx::Renderer & renderer) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    glClear(GL_COLOR_BUFFER_BIT);
     renderer.present(0, width_, height_);
 }
 

@@ -490,10 +490,12 @@ std::string find_table(const std::vector<std::string> & dirs) {
 Plan plan_pack(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const char * kv_force, bool drafts, const std::string & table) {
     Plan p;
     const std::string k = kv_force ? kv_force : "q8_0", v = kv_force ? kv_force : "q4_0";
-    // ponytail: 32k at most. A longer context costs experts in memory and with them speed; lift it when somebody needs it
-    p.ctx = std::min({ ctx_cap, 32768u, m.n_ctx_train ? m.n_ctx_train : 32768u });
+    // A Qwen4's cache starts at 32k and grows with the conversation, taking experts out of memory as it does. The engine
+    // shortens a context that would leave too few of them.
+    const uint32_t start = 32768;
+    p.ctx = std::min({ ctx_cap, m.arch == "qwen4exp" ? 524288u : start, m.n_ctx_train ? m.n_ctx_train : start });
     p.kv_type = k == v ? k : k + " and " + v;
-    p.kv_gib = (kv_bytes_per_token(m, k) + kv_bytes_per_token(m, v)) / 2 * p.ctx / kGiB;
+    p.kv_gib = (kv_bytes_per_token(m, k) + kv_bytes_per_token(m, v)) / 2 * std::min(p.ctx, start) / kGiB;
     p.state_gib = m.state_bytes / kGiB;
     p.reserve_gib = 1.0;  // buffers and the CPU side, as the engine keeps back on the console
     p.weights_gib = m.resident_bytes / kGiB;
@@ -508,7 +510,7 @@ Plan plan_pack(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const c
     } else {
         p.fits = true;
         p.total_gib = fixed + std::min(room, experts);
-        std::snprintf(why, sizeof(why), "%uk context, %s cache. %s", p.ctx / 1024, p.kv_type.c_str(),
+        std::snprintf(why, sizeof(why), "Up to %uk context, %s cache. %s", p.ctx / 1024, p.kv_type.c_str(),
                       room >= experts ? "All experts stay in memory." : "The experts it needs most stay in memory, the others are read from the drive.");
         p.why = why;
         p.args = { "-m", m.path, "--host", "0.0.0.0", "--port", "8081", "--ctx", std::to_string(p.ctx), "-ctk", k, "-ctv", v };

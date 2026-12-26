@@ -13,7 +13,7 @@ namespace veyra {
 struct Settings {
     bool        auto_load = false;  // load default_model at launch
     std::string default_model;      // a path from the library, or empty
-    uint32_t    ctx_cap   = 65536;  // the planner's longest context
+    uint32_t    ctx_cap   = 524288; // the planner's longest context; "longest_context" in the file
     std::string kv_type   = "auto"; // "auto", "f16", "q8_0" or "q4_0"
     bool        sounds    = true;
     bool        tools     = true;   // file tools in the browser chat, inside the scratch folder

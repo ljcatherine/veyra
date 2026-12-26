@@ -6306,6 +6306,7 @@ struct server {
 static server *g_status_server;
 static uint64_t g_status_requests, g_status_read, g_status_written;
 static int g_status_used;
+static uint64_t g_status_cache;
 static double g_status_write_tps, g_status_read_tps; /* written by one thread; a screen that reads half a double shows one odd number */
 
 static void server_inference_lock(server *s) {
@@ -9301,6 +9302,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     __atomic_add_fetch(&g_status_requests, 1, __ATOMIC_RELAXED);
     __atomic_add_fetch(&g_status_read, (uint64_t)fresh, __ATOMIC_RELAXED);
     __atomic_store_n(&g_status_used, q36_session_pos(slot->session), __ATOMIC_RELAXED);
+    __atomic_store_n(&g_status_cache, q36_session_kv_bytes(slot->session), __ATOMIC_RELAXED);
     if (fresh >= 16) g_status_read_tps = fresh / (now_sec() - t0);
     if (cold_store_len == prompt_for_sync->len) {
         if (server_kv_store_live_prefix(s, slot, prompt_for_sync, cold_store_len, "cold")) {
@@ -9712,6 +9714,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
 
     __atomic_add_fetch(&g_status_written, (uint64_t)(completion - noted), __ATOMIC_RELAXED);
     __atomic_store_n(&g_status_used, q36_session_pos(slot->session), __ATOMIC_RELAXED);
+    __atomic_store_n(&g_status_cache, q36_session_kv_bytes(slot->session), __ATOMIC_RELAXED);
     if (completion >= 16) g_status_write_tps = completion / (now_sec() - decode_t0);
     server_generation_leave(s);
     if (g_stop_requested && strcmp(finish, "error") != 0) {
@@ -10262,6 +10265,7 @@ void vy_server_status(struct vy_status *out) {
     pthread_mutex_lock(&s->mu);
     for (int i = 0; i < s->slot_count; i++) out->busy += s->slots[i].busy;
     pthread_mutex_unlock(&s->mu);
+    out->cache = __atomic_load_n(&g_status_cache, __ATOMIC_RELAXED);
     out->context = q36_session_ctx(s->session), out->used = __atomic_load_n(&g_status_used, __ATOMIC_RELAXED);
     out->requests = __atomic_load_n(&g_status_requests, __ATOMIC_RELAXED);
     out->read = __atomic_load_n(&g_status_read, __ATOMIC_RELAXED), out->written = __atomic_load_n(&g_status_written, __ATOMIC_RELAXED);
@@ -10275,8 +10279,11 @@ void vy_server_status(struct vy_status *out) {
     if (!x) return;
     const struct vy_expert_stats e = vy_experts_stats(x, false);
     out->asked = e.asked, out->missed = e.missed, out->bytes = e.bytes;
-    for (uint32_t i = 0; i < vy_experts_header(x)->layers; i++) {
-        const uint32_t slots = vy_experts_slots(x, i);
+    const uint32_t layers = vy_experts_header(x)->layers;
+    uint32_t sharing[VY_EXPERT_LAYERS] = {0}; /* layers of a kind have one pool together */
+    for (uint32_t i = 0; i < layers; i++) sharing[vy_experts_group(x, i)]++;
+    for (uint32_t i = 0; i < layers; i++) {
+        const uint32_t slots = vy_experts_slots(x, i) / sharing[vy_experts_group(x, i)];
         out->experts += VY_EXPERTS, out->held += slots < VY_EXPERTS ? slots : VY_EXPERTS;
     }
 }
@@ -11004,6 +11011,7 @@ int main(int argc, char **argv) {
     cfg.engine.context_size = cfg.ctx_size;
     cfg.engine.session_count = cfg.batched_sessions > 0 ? cfg.batched_sessions : 1;
     if (q36_engine_open(&engine, &cfg.engine) != 0) return 1;
+    cfg.ctx_size = q36_engine_context(engine, cfg.ctx_size);
 
     const int slot_count = cfg.batched_sessions > 0 ? cfg.batched_sessions : 1;
     log_context_memory(cfg.engine.backend, cfg.ctx_size,

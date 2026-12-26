@@ -27,6 +27,7 @@ static struct {
     const q36_gpu_tensor *paired; /* the last input written for them, */
     uint64_t paired_gen;          /* the state of its memory then, */
     uint32_t paired_type;         /* and the weights it is made for */
+    bool kernels;                 /* they are kept over a pause */
 } vy_paged;
 
 bool q36_gpu_vy_paged(void) { return vy_paged.pager != NULL; }
@@ -64,12 +65,21 @@ int q36_gpu_vy_quantize(q36_gpu_tensor *out, const q36_gpu_tensor *x, uint32_t i
 
 static int vy_host_barrier_unlocked(void);
 
-static void vy_paged_free_unlocked(void) {
+/* Everything but the kernels. */
+static void vy_paged_empty_unlocked(void) {
     vy_pager_stop(vy_paged.pager);
     if (vy_paged.x) vy_experts_quiet(vy_paged.x); /* readers may still be busy for the next layer */
     for (uint32_t i = 0; i < VY_EXPERT_LAYERS; i++) if (vy_paged.pool[i]) q36_vk_tensor_free_unlocked(vy_paged.pool[i]);
     if (vy_paged.mail) q36_vk_tensor_free_unlocked(vy_paged.mail);
     if (vy_paged.map) q36_vk_tensor_free_unlocked(vy_paged.map);
+    vy_paged.x = NULL, vy_paged.pager = NULL, vy_paged.layers = 0, vy_paged.lent = false;
+    vy_paged.mail = vy_paged.map = NULL, vy_paged.paired = NULL;
+    memset(vy_paged.pool, 0, sizeof vy_paged.pool);
+    memset(vy_paged.part, 0, sizeof vy_paged.part);
+}
+
+static void vy_paged_free_unlocked(void) {
+    vy_paged_empty_unlocked();
     for (uint32_t i = 0; i < 4; i++) q36_vk_kernel_destroy(&vy_paged.page[i]);
     for (uint32_t d = 0; d < 2; d++) for (uint32_t t = 0; t < 32; t++) {
         q36_vk_kernel_destroy(&vy_paged.row[d][t]);
@@ -80,8 +90,19 @@ static void vy_paged_free_unlocked(void) {
     memset(&vy_paged, 0, sizeof vy_paged);
 }
 
-void q36_gpu_vy_experts_stop(void) {
+/* Gives the memory of all experts back, for a start with another budget. No
+ * tensor from q36_gpu_vy_rows() may be left. */
+void q36_gpu_vy_experts_pause(void) {
     if (!vy_paged.x) return;
+    q36_gpu_vy_experts_lend(false);
+    q36_gpu_synchronize();
+    pthread_mutex_lock(&q36_vk_mu);
+    vy_paged_empty_unlocked();
+    pthread_mutex_unlock(&q36_vk_mu);
+}
+
+void q36_gpu_vy_experts_stop(void) {
+    if (!vy_paged.x && !vy_paged.kernels) return;
     if (!q36_gpu_vy_experts_ok()) vy_pager_report(vy_paged.pager, stderr);
     q36_gpu_synchronize();
     pthread_mutex_lock(&q36_vk_mu);
@@ -154,7 +175,8 @@ int q36_gpu_vy_experts_start(struct vy_experts *x, uint32_t layers, uint64_t bud
         extra[to] += bytes;
     }
     for (uint32_t g = 0; ok && g < layers && vy_experts_bytes(x, g); g++) {
-        const uint64_t bytes = vy_experts_bytes(x, g) + extra[g];
+        /* In units the system gives out: small buffers would settle in the gaps between the pools, and stand in the way of the next ones. */
+        const uint64_t bytes = (vy_experts_bytes(x, g) + extra[g] + (2u << 20) - 1) & ~((2ull << 20) - 1);
         q36_gpu_tensor *t = vy_paged.pool[g] = q36_vk_tensor_alloc_kind_unlocked(bytes, true, false);
         ok = t && t->data && bytes <= q36_vk.props.limits.maxStorageBufferRange && vy_experts_place(x, g, t->data, bytes);
         if (ok) t->weight_only = true, slots += vy_experts_bytes(x, g);
@@ -170,12 +192,12 @@ int q36_gpu_vy_experts_start(struct vy_experts *x, uint32_t layers, uint64_t bud
         vy_paged.map = q36_vk_tensor_alloc_kind_unlocked(VY_EXPERTS * 4, true, true);
         ok = vy_paged.mail && vy_paged.map;
     }
-    for (uint32_t i = 0; i < 4; i++) {
+    for (uint32_t i = 0; !vy_paged.kernels && i < 4; i++) {
         /* The question reads ids and writes mail. The wait writes both. */
         vy_paged.page[i] = Q36_VK_KERNEL("vulkan/vy_page.spv", 2, 16, i % 2 ? 3 : 2);
         vy_paged.page[i].tokens = i;
     }
-    for (uint32_t down = 0; down < 2; down++) for (uint32_t type = 0; type < 32; type++) {
+    for (uint32_t down = 0; !vy_paged.kernels && down < 2; down++) for (uint32_t type = 0; type < 32; type++) {
         const bool k = (type >= 12 && type <= 14) || type == 23;
         q36_vk_kernel *row = &vy_paged.row[down][type];
         *row = Q36_VK_KERNEL("vulkan/quant_matvec_vy.spv", 5, 28, 4);
@@ -195,6 +217,7 @@ int q36_gpu_vy_experts_start(struct vy_experts *x, uint32_t layers, uint64_t bud
             vy_paged.tile[down][type][i].tokens += i * Q36_VK_QWEN4_IQ_PATHS;
         }
     }
+    vy_paged.kernels = true;
     const uint64_t begin = q36_vk_now_ns();
     fprintf(stderr, "veyra: memory for the experts %s after %.1f s\n", ok ? "found" : "not found", (begin - start) * 1e-9);
     ok = ok && vy_experts_load(x) && (vy_paged.pager = vy_pager_start(x, (volatile uint32_t *)vy_paged.mail->data, layers));
@@ -206,7 +229,7 @@ int q36_gpu_vy_experts_start(struct vy_experts *x, uint32_t layers, uint64_t bud
                 slots / 1073741824.0, all / 1073741824.0, spare / 1048576.0, of_rows / 1048576.0, seconds);
     } else {
         fprintf(stderr, "veyra: cannot load the experts\n");
-        vy_paged_free_unlocked();
+        vy_paged_empty_unlocked(); /* another try may follow */
     }
     pthread_mutex_unlock(&q36_vk_mu);
     return ok;

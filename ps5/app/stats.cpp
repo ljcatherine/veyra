@@ -431,6 +431,7 @@ void StatsCollector::run() {
             live_.prompt_tps = (float) own.read_tps, live_.answer_tps = (float) own.write_tps;
             live_.tokens = own.written, live_.prompt_tokens = own.read, live_.requests = own.requests;
             live_.ctx = (uint32_t) own.context, live_.ctx_used = (uint32_t) own.used;
+            if (own.cache) live_.kv_gib = own.cache / 1073741824.0;
             live_.drafts_sent = own.drafts, live_.drafts_kept = own.kept;
             live_.experts = own.experts, live_.experts_held = own.held;
             live_.experts_asked = own.asked, live_.experts_missed = own.missed;

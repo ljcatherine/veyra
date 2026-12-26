@@ -49,7 +49,7 @@ Everything is in `/data/veyra`:
 | Path | What it is |
 | --- | --- |
 | `models/`, `conversations/`, `settings.json` | what the names say |
-| `api-key` | the server's key, made at the first start, shown on the Network page |
+| `api-key` | the server's key, made at the first start, shown under System > Connect |
 | `app.log`, `engine.log` | what happened since the last start |
 | `control.lan` | if this empty file exists, the control API answers other computers |
 | `control.token` | optional: `sha256:` and the hash of a separate token for the control API |

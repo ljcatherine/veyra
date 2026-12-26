@@ -83,9 +83,7 @@ void icon(DrawList & l, Icon i, float x, float y, float size, Color c) {
     static constexpr float chat[] = { 3, 4, 21, 4, 21, 16, 12, 16, 7, 21, 7, 16, 3, 16, 3, 4, up, 8, 10, 16, 10 };
     static constexpr float history[] = { 12, 2.5f, 20.5f, 7, 20.5f, 17, 12, 21.5f, 3.5f, 17, 3.5f, 7, 12, 2.5f, up, 12, 7, 12, 12.5f, 16, 14.5f };
     static constexpr float models[] = { 12, 2.5f, 20.5f, 7, 20.5f, 17, 12, 21.5f, 3.5f, 17, 3.5f, 7, 12, 2.5f, up, 3.5f, 7, 12, 11.5f, 20.5f, 7, up, 12, 11.5f, 12, 21.5f };
-    static constexpr float performance[] = { 3, 18, 9, 10, 13, 14, 21, 5, up, 15, 5, 21, 5, 21, 11 };
     static constexpr float system[] = { 7, 7, 17, 7, 17, 17, 7, 17, 7, 7, up, 10, 3, 10, 7, up, 14, 3, 14, 7, up, 10, 17, 10, 21, up, 14, 17, 14, 21, up, 3, 10, 7, 10, up, 3, 14, 7, 14, up, 17, 10, 21, 10, up, 17, 14, 21, 14 };
-    static constexpr float network[] = { 12, 3, 15, 6, 12, 9, 9, 6, 12, 3, up, 12, 9, 12, 13, 5, 13, 5, 16, up, 12, 13, 19, 13, 19, 16, up, 2.5f, 16, 7.5f, 16, 7.5f, 21, 2.5f, 21, 2.5f, 16, up, 16.5f, 16, 21.5f, 16, 21.5f, 21, 16.5f, 21, 16.5f, 16 };
     static constexpr float diagnostics[] = { 2.5f, 12, 7, 12, 10, 4, 14, 20, 17, 12, 21.5f, 12 };
     static constexpr float settings[] = { 3, 6, 21, 6, up, 15, 3, 15, 9, up, 3, 12, 21, 12, up, 8, 9, 8, 15, up, 3, 18, 21, 18, up, 17, 15, 17, 21 };
     static constexpr float download[] = { 12, 3, 12, 15, up, 7, 10, 12, 15, 17, 10, up, 4, 17, 4, 21, 20, 21, 20, 17 };
@@ -96,14 +94,11 @@ void icon(DrawList & l, Icon i, float x, float y, float size, Color c) {
         case Icon::chat: s = chat; break;
         case Icon::history: s = history; break;
         case Icon::models: s = models; break;
-        case Icon::performance: s = performance; break;
         case Icon::system: s = system; break;
-        case Icon::network: s = network; break;
         case Icon::diagnostics: s = diagnostics; break;
         case Icon::settings: s = settings; break;
         case Icon::download: s = download; break;
         case Icon::search: s = search; break;
-        case Icon::about: logo(l, x, y + size * 0.18f, size, c, c); return;
     }
     const float u = size / 24;
     float px = -1, py = 0;

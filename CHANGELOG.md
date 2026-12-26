@@ -14,13 +14,16 @@ The first version under this name. Coming from NexusAI, read [docs/MIGRATION.md]
 - `veyra` for Linux and Windows: `run`, `serve`, `claude`, `connect`, `status`, `models`, `doctor`, `bench`. `veyrad` is
   the server.
 - OpenAI, Responses and Anthropic APIs with a key, and `/health`.
-- `veyra claude`: Claude Code on a model of your own.
+- Contexts up to 524,288 tokens for Qwen4 with experts on the drive. The cache starts with room for 32k and grows with the
+  text, so a short conversation keeps its speed.
+- `veyra claude`: Claude Code on a model of your own. It starts with `--dangerously-skip-permissions`; `--ask` leaves that out.
 - PS5 app: new screens and startup animation, chat with history, model packs, a key made on the console.
 - `ps5/tools/veyra_ps5.py`: deploy, start and test from a computer.
 
 ### Changed
 
 - **Breaking:** the PS5 app is a new title (PPSA99748) with its data in `/data/veyra`.
+- The PS5 app has five sections with tabs instead of ten pages, and its screen takes about 280 MiB less memory.
 - **Breaking:** Veyra's engine answers other computers only with the key.
 - The control API is `/v1/control`. `/v1/nexus` still answers.
 

@@ -7,10 +7,10 @@ class Renderer;
 
 namespace veyra {
 
-// The TV, through ps5-opengl: one OpenGL 4.6 context, presented at vsync.
+// The TV, through ps5-opengl: one OpenGL 4.6 context of 1080p, presented at vsync.
 class Display {
   public:
-    bool open(int width, int height);
+    bool open();
     void clear(float r, float g, float b);
     // Draws the renderer's frame into the TV's framebuffer.
     void present(hui::gfx::Renderer & renderer);
