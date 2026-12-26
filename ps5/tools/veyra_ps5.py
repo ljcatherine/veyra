@@ -54,7 +54,8 @@ class Console:
 
     def ask(self, name, text="-", wait=20.0):
         """Leaves a request in the app's folder and waits until the app has taken it."""
-        self.write(f"{HOME}/{name}", text.encode() + b"\n")
+        self.write(f"{HOME}/{name}.new", text.encode() + b"\n")
+        self.ftp.rename(f"{HOME}/{name}.new", f"{HOME}/{name}")  # or the app could read it half written
         end = time.time() + wait
         while time.time() < end:
             time.sleep(0.25)

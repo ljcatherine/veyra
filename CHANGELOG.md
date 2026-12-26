@@ -9,6 +9,12 @@ Veyra follows [semantic versioning](https://semver.org). Breaking changes are ma
 - Long conversations are summed up when they fill 80 % of the context. The chat on the TV asks the model for a summary and
   goes on with it; the screen and the saved file keep every word. `veyra claude` tells Claude Code to do the same at 80 %.
 
+### Fixed
+
+- Qwen4 stopped at 458,740 tokens: the last step to 524,288 needed the old cache and the new one at once. The cache now takes
+  its full size one step earlier.
+- `ps5/tools/veyra_ps5.py`: the app could read a request before it was written.
+
 ## 1.0.0 (2026-12-26)
 
 The first version under this name. Coming from NexusAI, read [docs/MIGRATION.md](docs/MIGRATION.md).

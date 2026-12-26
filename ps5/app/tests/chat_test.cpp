@@ -34,7 +34,7 @@ static void compaction() {
     std::vector<std::string> asked;
     // Used after each answer, "" as a summary fails: 79 %, 80 % and a summary, then a summary that fails and one that works.
     const struct { int prompt, tokens; const char * text; } turns[] = { { 780, 10, "First answer" }, { 790, 10, "Second answer" }, { 0, 40, "THE SUMMARY" },
-        { 100, 10, "Third answer" }, { 850, 10, "Fourth answer" }, { 0, 0, "" }, { 0, 40, "SUMMARY TWO" }, { 200, 5, "Fifth answer" }, { 0, 30, "SMALL" }, { 50, 5, "Sixth answer" } };
+        { 100, 10, "Third answer" }, { 850, 10, "Fourth answer" }, { 0, 0, "" }, { 0, 40, "SUMMARY TWO" }, { 720, 10, "Fifth answer" }, { 0, 30, "SMALL" }, { 50, 5, "Sixth answer" } };
     std::thread server([&] {
         for (const auto & turn : turns) {
             const int fd = accept(door, nullptr, nullptr);
@@ -78,9 +78,9 @@ static void compaction() {
     CHECK(c.view().summed_up == 2 && c.view().messages.size() == 8);
     say(c, "Q5");
     CHECK(asked.size() == 8 && has(6, "THE SUMMARY") && !has(6, "Q5") && has(7, "SUMMARY TWO") && has(7, "Q5") && !has(7, "THE SUMMARY") && c.view().summed_up == 6);
-    c.set_context(200);  // a smaller model
+    c.set_context(900);  // a smaller model: too little room to sum up everything, so without an old answer, but with the question
     say(c, "Q6");
-    CHECK(asked.size() == 10 && has(9, "SMALL") && has(9, "Q6") && c.view().messages.back().text == "Sixth answer");
+    CHECK(asked.size() == 10 && has(8, "Q4") && !has(8, "Fourth answer") && has(8, "left out of this copy") && has(9, "SMALL") && has(9, "Q6") && c.view().messages.back().text == "Sixth answer");
     c.fresh();
     CHECK(c.view().summed_up == 0);
     server.join();

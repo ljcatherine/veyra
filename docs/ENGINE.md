@@ -32,8 +32,9 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
    pieces of 64k. From 256k, batches have 256 rows instead of 512, because each row scores the whole index.
 9. **Conversations are summed up at 80 % of the context, by the client.** The chat on the TV and Claude Code do it, because they
    know what was said; the server never changes what another client sends and answers `context_length_exceeded`. The request
-   for the summary starts with the text the server has already read. Tested against small servers on a computer, not yet on
-   the console.
+   for the summary starts with the text the server has already read. If even that is too long, the model's oldest answers are
+   left out first, never what the user said while there is room. On the console: a chat of 8,159 of 8,192 tokens went on with
+   429, and a fact from its first message was still there.
 10. **A title of its own** (PPSA99748), so that NexusAI and PS5LM stay installed and untouched.
 
 ## Findings that shaped it

@@ -188,7 +188,8 @@ int Chat::guess_locked(size_t from, size_t end) const {
 }
 
 // The request for the messages from `from` to `end`: after the summary of those before, and with `extra` as a last message.
-std::string Chat::body_locked(size_t from, size_t end, bool thinking, const std::string & extra, int longest) const {
+// Answers before message `answers` are left out.
+std::string Chat::body_locked(size_t from, size_t end, bool thinking, const std::string & extra, int longest, size_t answers) const {
     json messages = json::array();
     std::string before = summary_.empty() ? "" : "Summary of our conversation so far:\n" + summary_ + "\n\n";
     const auto user = [&](const std::string & text) { messages.push_back({ { "role", "user" }, { "content", before + text } }), before.clear(); };
@@ -196,6 +197,7 @@ std::string Chat::body_locked(size_t from, size_t end, bool thinking, const std:
         const ChatMessage & m = view_.messages[i];
         if (m.role == "user") { user(m.text); continue; }
         if (m.text.empty()) continue;  // it was stopped or failed before the first word
+        if (i < answers) { messages.push_back({ { "role", m.role }, { "content", "(I answered this in full. The answer is left out of this copy only, to save room.)" } }); continue; }
         json one = { { "role", m.role }, { "content", m.text } };
         if (!m.thinking.empty()) one["reasoning_content"] = m.thinking;  // so that the server knows the text it already read
         messages.push_back(std::move(one));
@@ -274,15 +276,23 @@ void Chat::compact(size_t end) {
         size_t last = end;
         while (last > (size_t) view_.summed_up && view_.messages[--last].role != "user") {}
         if (last > (size_t) view_.summed_up && guess_locked(last, end) < context_ / 10) from = last;
-        const int longest = std::clamp(context_ / 16, 256, 4096);
-        // Too much even for that, as after a change to a model with less room: without the oldest messages.
-        size_t start = (size_t) view_.summed_up;
+        const int longest = std::clamp(context_ / 10, 256, 4096);
+        // Too much even for that, as after an answer that filled the context, or a change to a model with less room: without the
+        // oldest answers, and if that is not enough, without the oldest messages. What the user said is worth more.
+        size_t start = (size_t) view_.summed_up, answers = start;
         const double each = (double) used_ / std::max(1, guess_locked(start, end));
-        while (start < from && each * guess_locked(start, from) + 2 * longest > context_ * 0.95) start++;
+        double size = each * guess_locked(start, from);
+        const auto large = [&] { return size + 2 * longest > context_ * 0.95; };
+        for (; answers < from && large(); answers++)
+            if (view_.messages[answers].role != "user") size -= each * guess_locked(answers, answers + 1);
+        for (; start < from && large(); start++)
+            if (view_.messages[start].role == "user") size -= each * guess_locked(start, start + 1);
         // Otherwise the same text as in the last request comes first, so that the server has already read it.
-        body = body_locked(start, from, false, "Sum up our conversation so far, so that you can go on from the summary alone. Keep what I asked for, facts, names, "
-                                        "numbers, decisions, code that is still needed, and what is open. Write only the summary, in the language we use.",
-                           longest);
+        body = body_locked(start, from, false, "Sum up our conversation so far, so that you can go on from the summary alone. Begin with what I told you about myself and "
+                                        "what I asked you to remember, as I said it and apart from anything made up. Then what I asked for, facts, names, numbers, "
+                                        "decisions, code that is still needed, and what is open. Write only the summary, in the language we use, in at most "
+                                        + std::to_string(longest / 2) + " words.",
+                           longest, answers);
         view_.compacting = true;
         version_++;
     }
