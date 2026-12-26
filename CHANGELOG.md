@@ -11,6 +11,22 @@ Veyra follows [semantic versioning](https://semver.org). Breaking changes are ma
 - Muse: a new attention kernel for long contexts, off until it is measured on the console (`VEYRA_MUSE_ATTN=1`).
 - Muse: one kernel for matrices of nine small types that reads the weights once for up to four rows (`VEYRA_MUSE_MM=1`), and a
   store of keys and values without 64-bit arithmetic (`VEYRA_MUSE_STORE=1`). Both are off until they are measured.
+- Muse: contexts up to 524,288 tokens; it was made for 1,048,576. `VEYRA_MUSE_CACHE=pieces` lets its cache grow without a
+  copy, and gives a long text the drafter's memory. Off by default: not yet measured on the console.
+- Muse: the disk cache (`--kv-disk-dir`) also works with a drafter, and keeps the drafter's rows.
+- PS5 app: a plan for Muse Glimmer on Veyra's engine, with its drafter and up to 512k of context. Off until it is measured:
+  `"muse_on_veyra": true` in `settings.json`.
+- `bench -empty` measures a long Muse text without reading it, and `-file` checks a saved cache.
+
+### Changed
+
+- The disk cache saves a growing Muse text every 32,768 tokens instead of every 10,240, because each file holds the whole
+  text. `--kv-cache-continued-interval-tokens` still sets another distance.
+
+### Fixed
+
+- PS5 app: a drafter file is no longer listed as a model.
+- The disk cache removes files that a program left unfinished when it ended while saving. They counted for no limit.
 
 ## 1.0.0 (2026-12-26)
 

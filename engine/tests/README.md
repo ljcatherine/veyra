@@ -29,3 +29,14 @@ the lab with the same prompts. On the processor, Quarkstar's authors matched lla
 for Qwen3.8-27B GSQ-RCO-IQ3_XXS and Qwen3.6-35B; that was before our changes, and we have not repeated it.
 
 `qwen4_kernels.c` compares single Vulkan kernels with the processor and needs a graphics card. It is not part of `make`.
+
+`muse_cache.c` checks Muse's cache without a model: memory that grows, equal bits from every `VEYRA_MUSE_CACHE`, the drafter
+that gives way to a long text, and the file on the drive. It needs a Vulkan driver with sparse binding, for example Mesa's
+lavapipe on a computer without a graphics card, and takes half a minute there. It is not part of `make` either:
+
+```bash
+make && cc -O2 -std=c99 -march=native -fno-finite-math-only -D_GNU_SOURCE -DVY_ENGINE -include engine/src/vy_port.h \
+  -include engine/src/vy_vk.h -Iengine/src engine/tests/muse_cache.c build/linux/{q36_vulkan,vy_vk,q36_ssd,q36_image}.o \
+  build/linux/{q36_distributed,q36_prompt_prefix,vy_port,vy_table,vy_experts,vy_experts_pack}.o -o build/muse_cache -lm -pthread -ldl
+cd build/linux && ../muse_cache
+```

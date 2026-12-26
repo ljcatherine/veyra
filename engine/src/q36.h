@@ -436,6 +436,9 @@ int q36_engine_debug_tensor_row_packed(q36_engine *e, const char *tensor_name, u
 
 bool q36_session_enable_inkling_disk_cache(q36_session *s);
 bool q36_session_enable_muse_disk_cache(q36_session *s);
+/* For measurements, Muse only: the first n tokens count as read, with zeros in the cache. What follows takes the memory
+ * and the time of a real text of that length; its answers mean nothing. */
+bool q36_session_pretend(q36_session *s, const q36_tokens *text, int n);
 uint64_t q36_session_payload_bytes(q36_session *s);
 int q36_session_stage_payload(q36_session *s, q36_session_payload_file *out,
                               char *err, size_t errlen);

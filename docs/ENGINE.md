@@ -34,7 +34,25 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
    know what was said; the server never changes what another client sends and answers `context_length_exceeded`. The request
    for the summary starts with the text the server has already read. Tested against small servers on a computer, not yet on
    the console.
-10. **A title of its own** (PPSA99748), so that NexusAI and PS5LM stay installed and untouched.
+10. **Muse's cache can grow where it is** (`VEYRA_MUSE_CACHE=pieces`, off by default). Its 13 global layers take 5.3 KiB a
+    token (K q8_0, V q4_0), its 39 window layers a fixed 34 MiB. The addresses of the whole context are taken at the start
+    and memory is bound behind them as the text grows, `VEYRA_MUSE_PIECE` tokens at a time (32768). Nothing is copied, and
+    kernels see one buffer that never moves. `VEYRA_MUSE_KEEP_MIB` (128) stay free. Where a text no longer fits beside the
+    drafter, the drafter's memory goes to the text, and it returns with the next new text that leaves room. `whole` takes
+    all of the context at the start; `copy` is what Quarkstar does. Tested on a computer with a software driver, where all
+    three give the same bits; **not yet on the console**, where the speed of memory bound this way has to be measured.
+
+    What the app's planner counts for it (computed from the source and two measured runs of up to 2,048 tokens):
+
+    | MiB | context over 32k | 32k and less |
+    | --- | ---: | ---: |
+    | Buffers for a batch of 128 or 512 tokens | 77 | 210 |
+    | Window layers, and their copy for going back in a text | 67 | 79 |
+    | Driver, shaders, heap and stacks (what the runs leave unexplained: 333 and 378) | 378 | 378 |
+    | Kept free, and half-full units of 2 MiB | 154 | 154 |
+    | **Together** (the plan takes 0.70 and 0.85 GiB) | **676** | **821** |
+    | The drafter's rows and buffers, beside its file (the plan takes 0.15 GiB) | 78 | 142 |
+11. **A title of its own** (PPSA99748), so that NexusAI and PS5LM stay installed and untouched.
 
 ## Findings that shaped it
 
@@ -81,14 +99,13 @@ In the order of what they should bring. "Computed" is not measured.
 6. **Several answers at once** on the PS5. The server has the code from Quarkstar; nobody measured it with paged experts.
 7. **The engine on PC graphics cards**: check logits against the processor, then speed.
 8. The screen says "Writing" also while the question is still being read.
-9. llama.cpp on the PS5 with a key, once no client needs it open.
-10. **Attention of Muse over a long context** (`VEYRA_MUSE_ATTN=1`, off by default). `vy_muse_attn.comp` takes one or two
+9. **Attention of Muse over a long context** (`VEYRA_MUSE_ATTN=1`, off by default). `vy_muse_attn.comp` takes one or two
     rows for one read of the cache, with 16-bit arithmetic, for q8_0 or q4_0 keys and q4_0 values. Computed from the
     compiler's output: 15 ns per token of context and row, 13 for two rows together, where the present kernel needs 66 by
     the same count. On the PC it differs from the present kernel by 1e-3 of the output's size, which is far less than what
     rounding the cache does, and a row has the same bits alone and in a batch. Needs the lab's `kernels -only muse` on the
     console and a comparison of losses. Caches saved with the switch cannot be read without it.
-11. **Matrices of Muse** (`VEYRA_MUSE_MM=1`, off by default). `vy_dense.comp` takes the weights of Q2_K, Q3_K, IQ1_S, IQ1_M,
+10. **Matrices of Muse** (`VEYRA_MUSE_MM=1`, off by default). `vy_dense.comp` takes the weights of Q2_K, Q3_K, IQ1_S, IQ1_M,
     IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS and IQ3_S apart once and multiplies them with one to four rows, in packed 16-bit
     numbers. A row costs the same bits alone and in a batch, so drafts are checked as they would be generated. Computed
     from the compiler's output, for the types as the IQ3_XXS file mixes them: 2.9 operations per weight for one row
@@ -96,8 +113,12 @@ In the order of what they should bring. "Computed" is not measured.
     by the arithmetic. On the PC the results differ from today's kernels by less than 1e-5 of their size (the order of the
     sum). Needs the lab's `kernels -only dense` on the console, which also shows whether the input should be widened in
     the kernel (`2`) or before it (`3`).
-12. **Store of keys and values of Muse** (`VEYRA_MUSE_STORE=1`, with `VEYRA_MUSE_ATTN=1`). `vy_muse_store.comp` looks for the scale of a
+11. **Store of keys and values of Muse** (`VEYRA_MUSE_STORE=1`, with `VEYRA_MUSE_ATTN=1`). `vy_muse_store.comp` looks for the scale of a
     q4_0 block in 32-bit arithmetic with all lanes at once, and stores keys and values in one dispatch.
+12. **Muse on the console with 128k tokens and more**: the speed with `VEYRA_MUSE_CACHE=pieces`, the memory left at 256k and
+    512k with and without the drafter, and what K in q4_0 costs this model. Until then the app runs Muse on llama.cpp;
+    `"muse_on_veyra": true` in its `settings.json` changes that.
+13. llama.cpp on the PS5 with a key, once no client needs it open.
 
 A caution about one development computer: a memory test found that its RAM flips a bit now and then. Repeat any result
 from it that is wrong in a single byte. The console's files were compared and are right.

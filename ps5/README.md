@@ -49,6 +49,9 @@ Copy them to `/data/veyra/models`, or to `veyra/models` on a USB drive.
   computer: `veyra job pack -m MODEL.gguf -o NAME`. Experts that do not fit in memory are read from the drive while the
   model works. This is for Qwen4 mixture-of-experts files.
 - **Any other GGUF** runs on llama.cpp, if it fits in memory. The library says which do.
+- **Muse Glimmer 1.5 30B** can run on Veyra's engine, with a context of up to 512k: `"muse_on_veyra": true` in
+  `settings.json`. Not yet tested on the console, so it is off. Put its drafter in the same folder, with `dflash`, `draft`
+  or `assistant` in the name.
 
 ## Files on the console
 
@@ -57,6 +60,7 @@ Everything is in `/data/veyra`:
 | Path | What it is |
 | --- | --- |
 | `models/`, `conversations/`, `settings.json` | what the names say |
+| `saved-texts/` | texts Veyra's engine has read, with Muse and `muse_on_veyra` only: at most `saved_texts_gib` in `settings.json` (16; 0 for none), and a quarter of the free drive |
 | `api-key` | the server's key, made at the first start, shown under System > Connect |
 | `app.log`, `engine.log` | what happened since the last start |
 | `control.lan` | if this empty file exists, the control API answers other computers |

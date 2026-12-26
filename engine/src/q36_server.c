@@ -7471,6 +7471,26 @@ static void kv_cache_evict(kv_disk_cache *kc, const char *saved_sha) {
     }
 }
 
+/* A program that ends while it saves leaves SHA.kv.tmp.PID behind, which no budget counts. Another program may be
+ * writing here, so only files that nobody has written to for ten minutes go. */
+static void kv_cache_drop_leftovers(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        char name[44], sha[41];
+        snprintf(name, sizeof(name), "%.43s", de->d_name);
+        if (!sha_hex_name(name, sha) || strncmp(de->d_name + 43, ".tmp.", 5)) continue;
+        char *path = path_join(dir, de->d_name);
+        struct stat st;
+        if (stat(path, &st) == 0 && st.st_mtime + 600 < time(NULL) && unlink(path) == 0)
+            server_log(Q36_LOG_KVCACHE, "veyrad: kv cache removed an unfinished file of %.2f MiB",
+                       (double)st.st_size / (1024.0 * 1024.0));
+        free(path);
+    }
+    closedir(d);
+}
+
 static bool kv_cache_open(kv_disk_cache *kc, const char *dir, uint64_t budget_mb,
                           bool reject_different_quant, kv_cache_options opt) {
     memset(kc, 0, sizeof(*kc));
@@ -7485,6 +7505,7 @@ static bool kv_cache_open(kv_disk_cache *kc, const char *dir, uint64_t budget_mb
     kc->budget_bytes = budget_mb * 1024ull * 1024ull;
     kc->reject_different_quant = reject_different_quant;
     kc->opt = opt;
+    kv_cache_drop_leftovers(dir);
     kv_cache_evict(kc, NULL);
     server_log(Q36_LOG_KVCACHE,
                "veyrad: KV disk cache %s (budget=%llu MiB, cross-quant=%s, min=%d, cold_max=%d, continued=%d, trim=%d, align=%d)",
@@ -11077,6 +11098,9 @@ int main(int argc, char **argv) {
             snprintf(layout_dir, sizeof(layout_dir), "muse-vulkan-k%u-v%u",
                      (unsigned)cfg.engine.cache_type_k, (unsigned)cfg.engine.cache_type_v);
             subdir = layout_dir;
+            /* Every file holds the whole text: 0.8 GB at 128K tokens. */
+            if (cfg.kv_cache.continued_interval_tokens == KV_CACHE_DEFAULT_CONTINUED_INTERVAL_TOKENS)
+                cfg.kv_cache.continued_interval_tokens = 32768;
         } else if (!q36_engine_has_mtp(engine) && q36_session_enable_inkling_disk_cache(s.session)) {
             for (int i = 1; i < slot_count; i++)
                 q36_session_enable_inkling_disk_cache(s.slots[i].session);
@@ -13954,6 +13978,37 @@ static void test_kv_cache_eviction_values_fresh_snapshots(void) {
     rmdir(dir);
 }
 
+static void test_kv_cache_open_removes_leftovers(void) {
+    char tmpl[] = "/tmp/veyra-kv-leftover-test.XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    TEST_ASSERT(dir != NULL);
+    if (!dir) return;
+    const char *names[] = {
+        "1111111111111111111111111111111111111111.kv.tmp.12",  /* old: goes */
+        "2222222222222222222222222222222222222222.kv.tmp.34",  /* being written */
+        "3333333333333333333333333333333333333333.kv.other",
+        "notes.kv.tmp.56",
+    };
+    char *path[4];
+    for (int i = 0; i < 4; i++) {
+        path[i] = path_join(dir, names[i]);
+        FILE *fp = fopen(path[i], "wb");
+        TEST_ASSERT(fp != NULL);
+        if (fp) fclose(fp);
+        struct timeval then[2] = {{time(NULL) - 3600, 0}, {time(NULL) - 3600, 0}};
+        if (i != 1) TEST_ASSERT(utimes(path[i], then) == 0);
+    }
+    kv_disk_cache kc;
+    TEST_ASSERT(kv_cache_open(&kc, dir, 1, false, kv_cache_default_options()));
+    for (int i = 0; i < 4; i++) {
+        TEST_ASSERT((access(path[i], F_OK) == 0) == (i != 0));
+        unlink(path[i]);
+        free(path[i]);
+    }
+    kv_cache_close(&kc);
+    rmdir(dir);
+}
+
 static void test_kv_cache_eviction_keeps_aligned_continued_frontiers(void) {
     char tmpl[] = "/tmp/veyra-kv-live-prefix-test.XXXXXX";
     char *dir = mkdtemp(tmpl);
@@ -15074,6 +15129,7 @@ static void q36_server_unit_tests_run(void) {
     test_canonical_rewrite_rebuilds_when_live_tail_changes();
     test_kv_cache_store_len_uses_configured_boundary();
     test_kv_cache_continued_uses_aligned_frontiers();
+    test_kv_cache_open_removes_leftovers();
     test_sha1_bytes_hex_matches_known_vector();
     test_tool_id_set_handles_large_history();
     test_kv_cache_lookup_uses_longest_text_prefix();

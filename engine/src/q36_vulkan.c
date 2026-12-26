@@ -69,6 +69,7 @@ typedef struct q36_gpu_tensor {
     uint64_t write_gen;         /* bumped per recorded write dispatch, so
                                  * derived caches can tell reuses of the
                                  * same buffer apart */
+    struct vy_growth *growth;   /* memory that comes in pieces, vy_grow_vk.inc */
 } q36_gpu_tensor;
 
 static const struct {
@@ -185,6 +186,7 @@ typedef struct {
     bool subgroup_shuffle;
     bool bc250;
     bool ace_queue;
+    bool sparse;                /* memory can be bound behind a buffer while it is in use */
     uint32_t subgroup_size;
     char shader_root[PATH_MAX];
 
@@ -709,6 +711,8 @@ static uint64_t q36_vk_now_ns(void) {
 
 static void q36_vk_prof_report(void);
 static void vy_fused_free(void);
+static void vy_grow_free(q36_gpu_tensor *t);
+static int vy_grow_io(q36_gpu_tensor *t, uint64_t at, void *host, uint64_t bytes, bool write);
 static void vy_inputs_forget(const q36_gpu_tensor *t);
 static bool vy_q8_have(const q36_gpu_tensor *x, const q36_gpu_tensor *out, uint32_t width, uint32_t tokens);
 static void vy_q8_note(const q36_gpu_tensor *x, const q36_gpu_tensor *out, uint32_t width, uint32_t tokens);
@@ -1961,7 +1965,8 @@ static void q36_vk_tensor_free_unlocked(q36_gpu_tensor *tensor) {
     if (!tensor) return;
     vy_inputs_forget(tensor);
     if (tensor->borrowed) { free(tensor); return; }
-    if (!tensor->owner) {
+    if (tensor->growth) vy_grow_free(tensor);
+    else if (!tensor->owner) {
         q36_gpu_live_bytes -= tensor->bytes;
         if (tensor->private_scratch) q36_vk_private_bytes -= tensor->private_charge;
         if (tensor->data) vkUnmapMemory(q36_vk.device, tensor->memory);
@@ -3851,6 +3856,7 @@ int q36_gpu_init(void) {
             q36_vk.queue_count = qprops[qi].queueCount;
             q36_vk.timestamp_valid_bits = qprops[qi].timestampValidBits;
             q36_vk.ace_queue = use_ace;
+            q36_vk.sparse = qprops[qi].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT;
         }
         free(qprops);
     }
@@ -4037,6 +4043,9 @@ int q36_gpu_init(void) {
         .shaderFloat64 = VK_TRUE, .shaderInt64 = VK_TRUE,
         .shaderInt16 = feat2.features.shaderInt16,
     };
+    const char *cache = getenv("VEYRA_MUSE_CACHE");
+    q36_vk.sparse = q36_vk.sparse && cache && !strcmp(cache, "pieces") && feat2.features.sparseBinding && feat2.features.sparseResidencyBuffer;
+    enabled.sparseBinding = enabled.sparseResidencyBuffer = q36_vk.sparse;
     VkPhysicalDevice16BitStorageFeatures storage16_enable = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
         .storageBuffer16BitAccess = VK_TRUE,
@@ -4925,6 +4934,10 @@ void *q36_gpu_tensor_contents_named(q36_gpu_tensor *tensor, const char *reason) 
 }
 
 int q36_gpu_tensor_write(q36_gpu_tensor *tensor, uint64_t offset, const void *data, uint64_t bytes) {
+    uint64_t from = 0;
+    q36_gpu_tensor *root = q36_gpu_tensor_root(tensor, &from);
+    if (root && root->growth)
+        return data && q36_gpu_tensor_range_ok(tensor, offset, bytes) && vy_grow_io(root, from + offset, (void *)data, bytes, true);
     unsigned char *dst = q36_vk_tensor_contents_labeled(tensor, "submit_wait_tensor_write");
     if (!dst || !data || !q36_gpu_tensor_range_ok(tensor, offset, bytes)) return 0;
     memcpy(dst + offset, data, (size_t)bytes);
@@ -4933,6 +4946,9 @@ int q36_gpu_tensor_write(q36_gpu_tensor *tensor, uint64_t offset, const void *da
 }
 
 int q36_gpu_tensor_read(const q36_gpu_tensor *tensor, uint64_t offset, void *data, uint64_t bytes) {
+    uint64_t from = 0;
+    q36_gpu_tensor *root = q36_gpu_tensor_root(tensor, &from);
+    if (root && root->growth) return data && q36_gpu_tensor_range_ok(tensor, offset, bytes) && vy_grow_io(root, from + offset, data, bytes, false);
     unsigned char *src = q36_vk_tensor_contents_labeled((q36_gpu_tensor *)tensor, "submit_wait_tensor_read");
     if (!src || !data || !q36_gpu_tensor_range_ok(tensor, offset, bytes)) return 0;
     memcpy(data, src + offset, (size_t)bytes);
@@ -12136,3 +12152,4 @@ int q36_gpu_moe_ffn_tensor(q36_gpu_tensor *out,
 #include "vy_fused_vk.inc"
 #include "vy_kernels.inc"
 #include "vy_warm_vk.inc"
+#include "vy_grow_vk.inc"

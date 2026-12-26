@@ -29,6 +29,9 @@ struct Settings {
     // The chat on the TV, and Veyra's own engine.
     bool        thinking = true;    // the model may think before it answers
     bool        drafts = true;      // guess tokens ahead; the text stays the same, only faster
+    // Only in the file, until they are measured on the console:
+    bool        muse_on_veyra = false;    // Muse Glimmer on Veyra's own engine instead of llama.cpp
+    uint32_t    saved_texts_gib = 16;     // what that engine may keep of texts it has read, on the drive; 0: nothing
 
     bool operator==(const Settings &) const = default;
 };

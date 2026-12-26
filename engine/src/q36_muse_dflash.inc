@@ -31,6 +31,34 @@ static const q36_tensor *df_tensor(const q36_model *m,int layer,const char *name
     return t;
 }
 
+/* The selector reads only the 16 candidate rows from the mapping. */
+static uint64_t df_sizes(const q36_engine *e,uint64_t sizes[81],unsigned *count) {
+    const muse_dflash *w=e->dflash;
+    uint64_t total=0;
+    *count=0;
+    for (unsigned i=0;i<e->mtp_model.n_tensors;i++) {
+        const q36_tensor *t=&e->mtp_model.tensors[i];
+        if (t!=w->prev && t!=w->next) total+=sizes[(*count)++]=t->bytes;
+    }
+    return total;
+}
+
+static bool df_stage(q36_engine *e) {
+    const muse_dflash *w=e->dflash;
+    q36_model *m=&e->mtp_model;
+    uint64_t sizes[81];
+    unsigned count;
+    df_sizes(e,sizes,&count);
+    bool ok=q36_gpu_plan_extra_weights(sizes,count);
+    for (unsigned i=0;ok && i<m->n_tensors;i++) {
+        const q36_tensor *t=&m->tensors[i];
+        ok=t==w->prev || t==w->next || q36_gpu_cache_model_range(m->map,m->size,t->abs_offset,t->bytes,NULL);
+    }
+    ok=q36_gpu_finish_model_cache() && ok;
+    q36_model_drop_pages(m);
+    return ok;
+}
+
 static bool muse_dflash_bind(q36_engine *e,const char *path) {
     if (!*path || access(path,R_OK) || !q36_gpu_muse_aligned()) return false;
     q36_model *m=&e->mtp_model;
@@ -86,22 +114,7 @@ static bool muse_dflash_bind(q36_engine *e,const char *path) {
     w->prev=df_tensor(m,-1,"selector_predecessor",256,MUSE_VOCAB,0,Q36_TENSOR_Q1_0);
     w->next=df_tensor(m,-1,"selector_successor",256,MUSE_VOCAB,0,Q36_TENSOR_Q1_0);
     if (!w->fc || !w->enc || !w->norm || !w->selector || !w->prev || !w->next) return false;
-    /* The selector reads only the 16 candidate rows from the mapping. */
-    uint64_t sizes[81];
-    unsigned count=0;
-    for (unsigned i=0;i<m->n_tensors;i++) {
-        const q36_tensor *t=&m->tensors[i];
-        if (t!=w->prev && t!=w->next) sizes[count++]=t->bytes;
-    }
-    if (!q36_gpu_plan_extra_weights(sizes,count)) return false;
-    for (unsigned i=0;i<m->n_tensors;i++) {
-        const q36_tensor *t=&m->tensors[i];
-        if (t!=w->prev && t!=w->next &&
-            !q36_gpu_cache_model_range(m->map,m->size,t->abs_offset,t->bytes,NULL)) return false;
-    }
-    if (!q36_gpu_finish_model_cache()) return false;
-    q36_model_drop_pages(m);
-    return true;
+    return df_stage(e);
 }
 
 static void df_free(muse_draft *d) {

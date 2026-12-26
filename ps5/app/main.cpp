@@ -733,9 +733,8 @@ struct Models {
     std::string            running;          // path of the model the engine has
     pthread_t              server{};
     bool                   server_started = false;
+    bool                   server_own = false;  // it is Veyra's engine, not llama.cpp
     Settings               settings;
-
-    const char * kv_force() const { return settings.kv_type == "auto" ? nullptr : settings.kv_type.c_str(); }
 
     // plan_rows() on its own thread, for a settings change: the screen shows it
     // working instead of freezing while every header is read.
@@ -778,26 +777,34 @@ struct Models {
         return scan_state != 0;
     }
 
+    static Plan plan_for(const ModelInfo & m, const Settings & s, double budget_gib, const std::string & table) {
+        const char * kv = s.kv_type == "auto" ? nullptr : s.kv_type.c_str();
+        return m.pack                                ? plan_pack(m, budget_gib, s.ctx_cap, kv, s.drafts, table)
+               : runs_on_veyra(m, s.muse_on_veyra)   ? plan_muse(m, budget_gib, s.ctx_cap, kv, s.drafts)
+                                                     : plan_model(m, budget_gib, s.ctx_cap, kv);
+    }
+
     static std::vector<ModelRow> plan_rows(const Settings & settings, double budget_gib, const std::string & running) {
         std::vector<ModelRow> rows;
-        const char * kv = settings.kv_type == "auto" ? nullptr : settings.kv_type.c_str();
         const std::string table = find_table(kModelDirs);
         for (const auto & path : find_models(kModelDirs)) {
             const ModelInfo m = read_model_info(path);
+            if (m.arch == "dflash") {
+                continue;  // a drafter is not a model on its own
+            }
             ModelRow row;
             row.file = path;
             row.label = model_name(path);
             row.drive = drive_name(path);
             row.file_bytes = m.file_bytes;
             row.file_type = m.file_type;
-            row.veyra = m.pack;
+            row.veyra = runs_on_veyra(m, settings.muse_on_veyra);
             if (!m.ok) {
                 row.plan = m.error;
                 rows.push_back(row);
                 continue;
             }
-            const Plan p = m.pack ? plan_pack(m, budget_gib, settings.ctx_cap, kv, settings.drafts, table)
-                                  : plan_model(m, budget_gib, settings.ctx_cap, kv);
+            const Plan p = plan_for(m, settings, budget_gib, table);
             const Preset * pre = find_preset(m);
             row.arch = m.arch;
             row.plan = p.why;
@@ -823,16 +830,24 @@ struct Models {
     std::vector<std::string> args_for(const std::string & path, Live & model_part) {
         const ModelInfo m = read_model_info(path);
         const std::string table = m.pack ? find_table(kModelDirs) : std::string();
-        const Plan p = m.pack ? plan_pack(m, budget_gib, settings.ctx_cap, kv_force(), settings.drafts, table)
-                              : plan_model(m, budget_gib, settings.ctx_cap, kv_force());
+        const bool own = runs_on_veyra(m, settings.muse_on_veyra);
+        Plan p = plan_for(m, settings, budget_gib, table);
+        if (own && !m.pack) {
+            // The app's own folder in a sandbox is too small for this.
+            const std::vector<Drive> drives = mounted_drives();
+            const uint32_t mib = kDir == "/data/veyra" ? saved_texts_mib(settings.saved_texts_gib, drives.empty() ? 0 : drives[0].free) : 0;
+            if (mib) {
+                p.args.insert(p.args.end(), { "--kv-disk-dir", kDir + "/saved-texts", "--kv-disk-space-mb", std::to_string(mib) });
+            }
+        }
         if (m.pack) {
             setenv("VEYRA_EXPERTS", path.substr(0, path.find_last_of('/')).c_str(), 1);
             if (!table.empty()) {
                 setenv("Q36_QWEN4_ENGRAM", table.c_str(), 1);
             }
         }
-        model_part.engine      = m.pack ? "Veyra" : "llama.cpp";
-        model_part.load_gib    = m.pack ? p.total_gib - p.reserve_gib : 0;
+        model_part.engine      = own ? "Veyra" : "llama.cpp";
+        model_part.load_gib    = own ? p.total_gib - p.reserve_gib : 0;
         const Preset * pre = find_preset(m);
         model_part.model_label = model_name(path);
         model_part.model_file  = path;
@@ -848,8 +863,12 @@ struct Models {
     }
 
     void start(const std::string & path, std::vector<std::string> args, StatsCollector & stats, const Live & model_part) {
-        const bool own = model_part.engine == "Veyra";
+        const bool own = server_own = model_part.engine == "Veyra";
         if (own) {
+            if (model_part.model_arch == "muse-glimmer") {
+                // The cache grows where it is, and a long text gets the drafter's memory: plan_muse counts on both.
+                setenv("VEYRA_MUSE_CACHE", "pieces", 0);
+            }
             // The key goes in a file, not among the arguments that debug reports show. Without one the engine refuses other computers.
             args.insert(args.end(), { "--api-key-file", kDir + "/api-key" });
             if (std::freopen(kEngineLog.c_str(), "w", stderr) != nullptr) {
@@ -893,7 +912,7 @@ struct Models {
         if (!server_started) {
             return;
         }
-        if (getenv("VEYRA_EXPERTS")) {
+        if (server_own) {
             vy_server_stop();
         } else {
             llama_server_terminate();
@@ -1097,7 +1116,7 @@ int main(int, char **) {
             first_live.model_gib = info.file_bytes / 1073741824.0;
             first_live.model_file = first_path;
             first_live.args = first_args;
-            first_live.engine = info.pack ? "Veyra" : "llama.cpp";
+            first_live.engine = runs_on_veyra(info, models.settings.muse_on_veyra) ? "Veyra" : "llama.cpp";
             std::printf("veyra: app-args.txt overrides the planner\n");
         } else {
             auto chosen = read_lines(kChoice.c_str());
@@ -1150,7 +1169,7 @@ int main(int, char **) {
             if (access(token.c_str(), F_OK) == 0 ? control.start(token, lan) : control.start_with_key(api_key, lan)) {
                 std::printf("veyra: control API on %s:8082\n", lan ? "the network" : "this console only");
             }
-            market.start(models.budget_gib, kDir + "/downloads.json");
+            market.start(models.budget_gib, kDir + "/downloads.json", models.settings.muse_on_veyra);
             // Downloads left queued or running carry on, on their own page.
             market.load_queue();
             for (const auto & d : market.snapshot().downloads) {

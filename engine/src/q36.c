@@ -707,7 +707,7 @@ struct q36_session {
     bool checkpoint_valid;
     bool vision_state;
     bool ink_disk_cache;
-    uint64_t muse_disk_key;
+    uint64_t muse_disk_key, muse_draft_key;
     q36_vision_span *vision_spans;
     size_t vision_count;
     int32_t rope_delta;
@@ -910,6 +910,7 @@ enum {
     Q36_PAYLOAD_VERSION_INK_VULKAN = 6,
     Q36_PAYLOAD_VERSION_INK_STATE = 7,
     Q36_PAYLOAD_VERSION_MUSE = 8,
+    Q36_PAYLOAD_VERSION_MUSE_DRAFT = 9, /* and the rows of its drafter */
     Q36_PAYLOAD_U32_FIELDS = 14,
     Q36_PAYLOAD_U32_FIELDS_TYPED_KV = 16,
 };
@@ -12817,7 +12818,7 @@ int q36_engine_debug_tensor_row_packed(q36_engine *e, const char *tensor_name, u
 int q36_session_create(q36_session **out, q36_engine *e, int ctx_size) {
     q36_session *s;
     if (!out || !e || ctx_size <= 0 || ctx_size > Q36_CONTEXT_ALLOC_MAX) return 1;
-    if (ctx_size > Q36_CONTEXT_TRAIN + 1 && !q36_variant_is_qwen4(e->variant)) {
+    if (ctx_size > Q36_CONTEXT_TRAIN + 1 && !q36_variant_is_qwen4(e->variant) && e->variant != Q36_VARIANT_MUSE) {
         fprintf(stderr, "veyra: this model was made for %d tokens at most\n", Q36_CONTEXT_TRAIN);
         return 1;
     }
@@ -13093,6 +13094,7 @@ static int q36_session_prefill_range(q36_session *s, const q36_tokens *prompt, i
     muse_gpu *muse=s->engine->variant==Q36_VARIANT_MUSE &&
         s->engine->backend==Q36_BACKEND_VULKAN ? s->runtime : NULL;
     if (muse) muse->prompt=muse->saved_written=0;
+    if (muse && !start) muse_draft_return(s,prompt->len);
     q36_q4_gpu *ple=s->engine->variant==Q36_VARIANT_QWEN4_35B &&
         s->engine->backend==Q36_BACKEND_VULKAN && !s->engine->ssd_streaming ?
         ((q36_q4_state *)s->runtime)->gpu : NULL;
@@ -14269,6 +14271,7 @@ static int muse_dflash_step(q36_session *s,int first,int budget,int eos,int excl
     int ids[DF_MAX]={first},top[2*DF_MAX];
     float margins[DF_MAX]={0};
     if (!muse_gpu_reserve(s,pos+n,pos)) goto fail;
+    if (!g->draft) goto single; /* the text took its memory */
     uint32_t previous=q36_gpu_submit_limit(128);
     q36_gpu_set_micro_batch(true);
     bool ok=df_propose(s,ids,n,excluded,margins);
@@ -14878,7 +14881,7 @@ uint64_t q36_session_kv_bytes(const q36_session *s) {
         if (s->engine->backend==Q36_BACKEND_VULKAN) {
             const muse_gpu *g=s->runtime;
             for (int i=0;i<MUSE_LAYERS;i++)
-                bytes+=q36_gpu_tensor_bytes(g->k[i])+q36_gpu_tensor_bytes(g->v[i]);
+                bytes+=q36_gpu_tensor_held(g->k[i])+q36_gpu_tensor_held(g->v[i]);
             if (g->draft) for (int i=0;i<DF_L;i++)
                 bytes+=q36_gpu_tensor_bytes(g->draft->kv[i]);
             if (g->saved) bytes+=muse_prompt_bytes(g->ring,g->kb+g->vb,g->draft!=NULL);
@@ -15197,13 +15200,21 @@ static uint32_t muse_disk_layout(void) {
     return q36_gpu_vy_muse_attn() ? 2 : q36_gpu_muse_aligned();
 }
 
+/* After the header, and the drafter's rows after the model's. Another drafter, or none, reads all but these. */
+typedef struct { uint64_t model, rows; } muse_disk_draft;
+
 static unsigned muse_disk_rows(const muse_gpu *g, unsigned layer, unsigned rows) {
     return muse_sliding(layer) && rows > g->ring ? g->ring : rows;
 }
 
-static uint64_t muse_disk_bytes(const muse_gpu *g, unsigned rows, bool logits) {
+static uint64_t muse_disk_draft_rows(const muse_gpu *g, unsigned rows) {
+    return rows < g->ring + DF_MAX ? rows : g->ring + DF_MAX;
+}
+
+static uint64_t muse_disk_bytes(const muse_gpu *g, unsigned rows, bool logits, bool draft) {
     uint64_t bytes = sizeof(muse_disk_header) + (uint64_t)rows * sizeof(int32_t);
     if (logits) bytes += MUSE_VOCAB * sizeof(float);
+    if (draft) bytes += sizeof(muse_disk_draft) + 4ull * DF_L * DF_K * muse_disk_draft_rows(g, rows);
     for (unsigned i = 0; i < MUSE_LAYERS; i++)
         bytes += (uint64_t)muse_disk_rows(g, i, rows) * (g->kb + g->vb);
     return bytes;
@@ -15219,36 +15230,48 @@ static int muse_disk_kv(muse_gpu *g, FILE *fp, unsigned rows, uint64_t *remainin
     return 0;
 }
 
+static int muse_disk_draft_kv(muse_gpu *g, FILE *fp, uint64_t rows, uint64_t *remaining, char *err, size_t errlen) {
+    for (unsigned i = 0; g->draft && i < DF_L; i++)
+        if (q36_payload_tensor_io(fp, g->draft->kv[i], 4*DF_K*rows, remaining, err, errlen)) return 1;
+    return 0;
+}
+
 static int muse_disk_save(q36_session *s, FILE *fp, unsigned rows, char *err, size_t errlen) {
     muse_gpu *g = s->runtime;
-    q36_payload_header h = {Q36_PAYLOAD_MAGIC, Q36_PAYLOAD_VERSION_MUSE, rows};
+    q36_payload_header h = {Q36_PAYLOAD_MAGIC, g->draft ? Q36_PAYLOAD_VERSION_MUSE_DRAFT : Q36_PAYLOAD_VERSION_MUSE, rows};
+    muse_disk_draft d = {s->muse_draft_key, muse_disk_draft_rows(g, rows)};
     muse_disk_header m = {s->muse_disk_key, q36_session_directional_steering_key(s),
         s->engine->cache_type_k, s->engine->cache_type_v, muse_disk_layout(),
         g->ring, g->written, s->logits_host_valid};
     return q36_payload_write_bytes(fp, &h, sizeof(h), err, errlen) ||
            q36_payload_write_bytes(fp, &m, sizeof(m), err, errlen) ||
+           (g->draft && q36_payload_write_bytes(fp, &d, sizeof(d), err, errlen)) ||
            q36_payload_write_bytes(fp, s->checkpoint.v, rows*sizeof(int32_t), err, errlen) ||
            (m.logits && q36_payload_write_bytes(fp, s->logits, MUSE_VOCAB*sizeof(float), err, errlen)) ||
-           muse_disk_kv(g, fp, rows, NULL, err, errlen);
+           muse_disk_kv(g, fp, rows, NULL, err, errlen) || muse_disk_draft_kv(g, fp, d.rows, NULL, err, errlen);
 }
 
-static int muse_disk_load(q36_session *s, FILE *fp, unsigned rows, uint64_t remaining,
+static int muse_disk_load(q36_session *s, FILE *fp, unsigned rows, bool drafted, uint64_t remaining,
                           char *err, size_t errlen) {
     muse_gpu *g = s->runtime;
     muse_disk_header m;
+    muse_disk_draft d = {0};
     uint64_t bytes = remaining;
-    if (q36_payload_read_bytes(fp, &m, sizeof(m), &remaining, err, errlen)) return 1;
+    if (q36_payload_read_bytes(fp, &m, sizeof(m), &remaining, err, errlen) ||
+        (drafted && q36_payload_read_bytes(fp, &d, sizeof(d), &remaining, err, errlen))) return 1;
     if (!s->muse_disk_key || !rows || rows >= (unsigned)s->ctx_size ||
         m.model != s->muse_disk_key || m.steering != q36_session_directional_steering_key(s) ||
         m.key_type != s->engine->cache_type_k || m.value_type != s->engine->cache_type_v ||
         m.aligned != muse_disk_layout() || m.ring != g->ring ||
         m.written < rows || m.written > (unsigned)s->ctx_size ||
         (m.written > g->ring && m.written - rows > g->batch) ||
-        m.logits > 1 || bytes != muse_disk_bytes(g, rows, m.logits)) {
+        m.logits > 1 || bytes != muse_disk_bytes(g, rows, m.logits, drafted) ||
+        (drafted && d.rows != muse_disk_draft_rows(g, rows))) {
         q36_payload_set_err(err, errlen, "incompatible Muse checkpoint");
         return 1;
     }
     q36_session_invalidate(s);
+    muse_draft_return(s, rows);
     if (!muse_gpu_reserve(s, rows, 0)) {
         q36_payload_set_err(err, errlen, "failed to reserve Muse checkpoint");
         return 1;
@@ -15268,6 +15291,21 @@ static int muse_disk_load(q36_session *s, FILE *fp, unsigned rows, uint64_t rema
     if ((m.logits && q36_payload_read_bytes(fp, s->logits, MUSE_VOCAB*sizeof(float),
                                              &remaining, err, errlen)) ||
         muse_disk_kv(g, fp, rows, &remaining, err, errlen)) return 1;
+    if (g->draft) {
+        g->draft->depth = g->draft->full_blocks = 0;
+        if (drafted && d.model == s->muse_draft_key) {
+            if (muse_disk_draft_kv(g, fp, d.rows, &remaining, err, errlen)) return 1;
+        } else for (unsigned i = 0; i < DF_L; i++) {
+            /* Without its rows it guesses badly until the window has passed. The model checks every guess. */
+            void *ring = q36_gpu_tensor_contents(g->draft->kv[i]);
+            if (!ring) return 1;
+            memset(ring, 0, q36_gpu_tensor_bytes(g->draft->kv[i]));
+        }
+    }
+    if (remaining && fseeko(fp, (off_t)remaining, SEEK_CUR)) { /* rows of a drafter that is not here */
+        q36_payload_set_err(err, errlen, "failed to skip the drafter's rows");
+        return 1;
+    }
     g->written = m.written;
     s->logits_host_valid = m.logits;
     t->len = rows;
@@ -15554,8 +15592,9 @@ bool q36_session_enable_inkling_disk_cache(q36_session *s) {
 bool q36_session_enable_muse_disk_cache(q36_session *s) {
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
     if (s && !s->dist && q36_engine_is_muse(s->engine) &&
-        s->engine->backend == Q36_BACKEND_VULKAN && !s->engine->dflash) {
+        s->engine->backend == Q36_BACKEND_VULKAN) {
         s->muse_disk_key = q36_model_fingerprint(&s->engine->model, false);
+        if (s->engine->dflash) s->muse_draft_key = q36_model_fingerprint(&s->engine->mtp_model, false);
         return s->muse_disk_key != 0;
     }
 #else
@@ -15564,12 +15603,39 @@ bool q36_session_enable_muse_disk_cache(q36_session *s) {
     return false;
 }
 
+bool q36_session_pretend(q36_session *s, const q36_tokens *text, int n) {
+#if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
+    if (!s || !text || n < 1 || n > text->len || n >= s->ctx_size || !q36_engine_is_muse(s->engine) ||
+        s->engine->backend != Q36_BACKEND_VULKAN) return false;
+    muse_gpu *g = s->runtime;
+    q36_session_invalidate(s);
+    muse_draft_return(s, n);
+    enum { PART = 1 << 20 };
+    void *zeros = xcalloc(1, PART);
+    bool ok = muse_gpu_reserve(s, n, 0);
+    for (unsigned i = 0; ok && i < 2 * MUSE_LAYERS + (g->draft ? DF_L : 0); i++) {
+        q36_gpu_tensor *t = i < MUSE_LAYERS ? g->k[i] : i < 2 * MUSE_LAYERS ? g->v[i - MUSE_LAYERS] : g->draft->kv[i - 2 * MUSE_LAYERS];
+        const uint64_t bytes = q36_gpu_tensor_held(t) < q36_gpu_tensor_bytes(t) ? q36_gpu_tensor_held(t) : q36_gpu_tensor_bytes(t);
+        for (uint64_t at = 0; ok && at < bytes; at += PART)
+            ok = q36_gpu_tensor_write(t, at, zeros, bytes - at < PART ? bytes - at : PART);
+    }
+    free(zeros);
+    for (int i = 0; ok && i < n; i++) q36_tokens_push(&s->checkpoint, text->v[i]);
+    g->written = n;
+    return s->checkpoint_valid = ok;
+#else
+    (void)s, (void)text, (void)n;
+    return false;
+#endif
+}
+
 uint64_t q36_session_payload_bytes(q36_session *s) {
     if (!s || s->vision_state) return 0;
     uint32_t rows = (uint32_t)s->checkpoint.len;
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
     if (rows && s->muse_disk_key)
-        return sizeof(q36_payload_header) + muse_disk_bytes(s->runtime, rows, s->logits_host_valid);
+        return sizeof(q36_payload_header) +
+               muse_disk_bytes(s->runtime, rows, s->logits_host_valid, ((muse_gpu *)s->runtime)->draft != NULL);
     if (rows && s->ink_disk_cache) {
         ink_dspark *d = ink_payload_draft(s);
         return sizeof(q36_payload_header) + INK_DISK_FIELDS * sizeof(uint32_t) + 3 * sizeof(uint64_t) +
@@ -15902,8 +15968,8 @@ int q36_session_load_payload(q36_session *s, FILE *fp, uint64_t payload_bytes, c
         return 1;
     }
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
-    if (version == Q36_PAYLOAD_VERSION_MUSE)
-        return muse_disk_load(s, fp, third, remaining, err, errlen);
+    if (version == Q36_PAYLOAD_VERSION_MUSE || version == Q36_PAYLOAD_VERSION_MUSE_DRAFT)
+        return muse_disk_load(s, fp, third, version == Q36_PAYLOAD_VERSION_MUSE_DRAFT, remaining, err, errlen);
     if (version == Q36_PAYLOAD_VERSION_INK_VULKAN)
         return ink_load_vk_payload(s, fp, third, remaining, err, errlen);
 #endif
