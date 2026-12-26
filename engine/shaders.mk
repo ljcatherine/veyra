@@ -35,6 +35,7 @@ VULKAN_SHADERS := \
 	vulkan/stream_bf16_split.spv \
 	vulkan/muse.spv vulkan/muse_gqa.spv vulkan/muse_decode.spv vulkan/muse_verify.spv vulkan/muse_dflash.spv \
 	vulkan/muse_q4k_verify.spv vulkan/muse_iq2_s_verify.spv vulkan/muse_iq3_s_verify.spv \
+	vulkan/vy_muse_attn.spv vulkan/vy_muse_attn_2.spv vulkan/vy_muse_attn_q4.spv vulkan/vy_muse_attn_q4_2.spv vulkan/vy_muse_fold.spv \
 	vulkan/tensor_ops.spv vulkan/inkling_dspark.spv vulkan/q8_matmul_verify.spv vulkan/quant_matvec.spv vulkan/quant_matvec_dot.spv vulkan/quant_matmul_tile.spv \
 	vulkan/quant_matvec_fma.spv vulkan/qwen4_k_routed_tile.spv vulkan/quant_matvec_qwen4_routed_pair.spv vulkan/quant_matvec_iq.spv vulkan/quant_matmul_tile_fma.spv vulkan/quant_matmul_tile_half.spv vulkan/tensor_ops_fma.spv \
 	vulkan/quant_matmul_tile_min.spv vulkan/quant_matvec_i16_tile.spv vulkan/inkling_situ_i16.spv vulkan/inkling_expert_verify.spv \
@@ -977,6 +978,21 @@ vulkan/vy_quant.spv: vulkan/quantize_q8_k.comp vulkan/expf.glsl
 
 vulkan/vy_hc_%.spv: vulkan/vy_hc_%.comp vulkan/vy_hc.glsl vulkan/expf.glsl vulkan/reference_math.glsl
 	$(GLSLC) -O --target-env=vulkan1.1 -DQ36_QWEN4_FMA=1 -o $@ $<
+
+vulkan/vy_muse_attn.spv: vulkan/vy_muse_attn.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+
+vulkan/vy_muse_attn_2.spv: vulkan/vy_muse_attn.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -DROWS=2 -o $@ $<
+
+vulkan/vy_muse_attn_q4.spv: vulkan/vy_muse_attn.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -DKEYS=4 -o $@ $<
+
+vulkan/vy_muse_attn_q4_2.spv: vulkan/vy_muse_attn.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -DKEYS=4 -DROWS=2 -o $@ $<
+
+vulkan/vy_muse_fold.spv: vulkan/vy_muse_fold.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 vulkan/vy_q8_down.spv: vulkan/vy_q8_down.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<

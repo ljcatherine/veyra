@@ -127,6 +127,10 @@ int q36_gpu_qwen4_kv_store(q36_gpu_tensor *kc, q36_gpu_tensor *vc,
         const q36_gpu_tensor *k, const q36_gpu_tensor *v, uint32_t pos, uint32_t cap,
         uint32_t kt, uint32_t vt, uint32_t n, uint32_t src_stride, bool aligned);
 bool q36_gpu_muse_aligned(void);
+bool q36_gpu_vy_muse_attn(void);
+uint64_t q36_gpu_vy_muse_partials(void);
+int q36_gpu_vy_muse_attention(q36_gpu_tensor *out, q36_gpu_tensor *partials, const q36_gpu_tensor *q, const q36_gpu_tensor *k, const q36_gpu_tensor *v,
+        const q36_gpu_tensor *gate, uint32_t key_type, uint32_t pos, uint32_t n, uint32_t ring);
 int q36_gpu_muse_kv_store(q36_gpu_tensor *kc,q36_gpu_tensor *vc,
         const q36_gpu_tensor *k,const q36_gpu_tensor *v,uint32_t pos,uint32_t n,
         uint32_t cap,uint32_t width,uint32_t kt,uint32_t vt,bool aligned);

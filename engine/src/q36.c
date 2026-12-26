@@ -15192,6 +15192,11 @@ typedef struct {
     uint32_t key_type, value_type, aligned, ring, written, logits;
 } muse_disk_header;
 
+/* How rows of the caches are laid out: 2 is aligned in all layers, 1 in the full-attention ones. */
+static uint32_t muse_disk_layout(void) {
+    return q36_gpu_vy_muse_attn() ? 2 : q36_gpu_muse_aligned();
+}
+
 static unsigned muse_disk_rows(const muse_gpu *g, unsigned layer, unsigned rows) {
     return muse_sliding(layer) && rows > g->ring ? g->ring : rows;
 }
@@ -15218,7 +15223,7 @@ static int muse_disk_save(q36_session *s, FILE *fp, unsigned rows, char *err, si
     muse_gpu *g = s->runtime;
     q36_payload_header h = {Q36_PAYLOAD_MAGIC, Q36_PAYLOAD_VERSION_MUSE, rows};
     muse_disk_header m = {s->muse_disk_key, q36_session_directional_steering_key(s),
-        s->engine->cache_type_k, s->engine->cache_type_v, q36_gpu_muse_aligned(),
+        s->engine->cache_type_k, s->engine->cache_type_v, muse_disk_layout(),
         g->ring, g->written, s->logits_host_valid};
     return q36_payload_write_bytes(fp, &h, sizeof(h), err, errlen) ||
            q36_payload_write_bytes(fp, &m, sizeof(m), err, errlen) ||
@@ -15236,7 +15241,7 @@ static int muse_disk_load(q36_session *s, FILE *fp, unsigned rows, uint64_t rema
     if (!s->muse_disk_key || !rows || rows >= (unsigned)s->ctx_size ||
         m.model != s->muse_disk_key || m.steering != q36_session_directional_steering_key(s) ||
         m.key_type != s->engine->cache_type_k || m.value_type != s->engine->cache_type_v ||
-        m.aligned != (unsigned)q36_gpu_muse_aligned() || m.ring != g->ring ||
+        m.aligned != muse_disk_layout() || m.ring != g->ring ||
         m.written < rows || m.written > (unsigned)s->ctx_size ||
         (m.written > g->ring && m.written - rows > g->batch) ||
         m.logits > 1 || bytes != muse_disk_bytes(g, rows, m.logits)) {

@@ -55,7 +55,9 @@ static muse_gpu *muse_gpu_create(const q36_engine *e,unsigned ctx) {
     ALLOC(mid,4*n*MUSE_F);
     ALLOC(rope,4*n*MUSE_HD);
     ALLOC(packed,n*(MUSE_F/256)*Q36_VK_Q8_K_BYTES);
-    ALLOC(partials,muse_partial_bytes(n,ctx));
+    uint64_t partial=muse_partial_bytes(n,ctx);
+    if (q36_gpu_vy_muse_attn() && partial<q36_gpu_vy_muse_partials()) partial=q36_gpu_vy_muse_partials();
+    ALLOC(partials,partial);
     unsigned width=e->dflash ? e->mtp_draft_tokens : 1;
     if (width>n) width=n;
     ALLOC(logits,4*MUSE_VOCAB*width);
@@ -131,8 +133,10 @@ static bool muse_gpu_attention(muse_gpu *g,const q36_engine *e,unsigned i,unsign
     unsigned kt=e->cache_type_k, vt=e->cache_type_v;
     /* The aligned layout saves key loads on long spans. The 2K window
      * is faster to decode in the original block layout. */
-    bool aligned=!ring && kt==Q36_KV_CACHE_Q8_0 && vt==Q36_KV_CACHE_Q4_0 &&
-                 q36_gpu_muse_aligned();
+    bool vy=vt==Q36_KV_CACHE_Q4_0 && (kt==Q36_KV_CACHE_Q8_0 || kt==Q36_KV_CACHE_Q4_0) &&
+            q36_gpu_vy_muse_attn();
+    bool aligned=vy || (!ring && kt==Q36_KV_CACHE_Q8_0 && vt==Q36_KV_CACHE_Q4_0 &&
+                        q36_gpu_muse_aligned());
     unsigned cap=ring && ring<g->cap ? ring : g->cap;
     unsigned row=ring ? pos%ring : pos;
     if (ring && !q36_gpu_muse_op(g->q,g->key,g->rope,NULL,NULL,
@@ -148,6 +152,7 @@ static bool muse_gpu_attention(muse_gpu *g,const q36_engine *e,unsigned i,unsign
         off+=count;
         row=0;
     }
+    if (vy) return q36_gpu_vy_muse_attention(g->up,g->partials,g->q,g->k[i],g->v[i],g->gate,kt,pos,n,ring);
     unsigned keys=ring && pos+n>MUSE_WINDOW ? MUSE_WINDOW : pos+n;
     unsigned limit=q36_gpu_tensor_bytes(g->partials)/(n*MUSE_H*(MUSE_HD+2)*4);
     unsigned span=((keys+limit-1)/limit+511u)&~511u;

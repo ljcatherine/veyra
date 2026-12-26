@@ -46,7 +46,7 @@ upstream's fixes easy to take.
 
 Useful variables: `VEYRA_CONFIG`, `VEYRA_MODELS`, `VEYRA_HOME`, `VEYRA_URL`, `VEYRA_API_KEY`, `VEYRA_SHADER_ROOT`. For
 experiments: `VEYRA_EXPERT_MIB` (memory for experts), `VEYRA_EXPERT_THREADS`, `VEYRA_PROF` (time per kernel),
-`VEYRA_TIMELINE`, `VEYRA_ROUTE_TRACE`, `VEYRA_DRAFTS`.
+`VEYRA_TIMELINE`, `VEYRA_ROUTE_TRACE`, `VEYRA_DRAFTS`, `VEYRA_MUSE_ATTN`.
 
 ## Commits
 

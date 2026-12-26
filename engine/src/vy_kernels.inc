@@ -891,9 +891,160 @@ static bool vyk_cache(void) {
     return true;
 }
 
+/* ---------------------------------------------------------- attention of Muse */
+
+/* Times one call that records several dispatches: from the first one's begin to the last one's end. */
+static bool vyk_calls(bool (*call)(const void *), const void *with, uint32_t count, double *middle) {
+    static uint64_t ticks[Q36_VK_PROF_QUERY_CAP][2];
+    static double took[VYK_RUNS];
+    uint32_t begin[VYK_RUNS + 1];
+    pthread_mutex_lock(&q36_vk_mu);
+    bool ok = q36_vk_flush_unlocked();
+    for (uint32_t i = 0; ok && i < count; i++) {
+        begin[i] = q36_vk_prof_query_count;
+        q36_vk_hazard_all = true;
+        pthread_mutex_unlock(&q36_vk_mu);
+        ok = call(with);
+        pthread_mutex_lock(&q36_vk_mu);
+        if (q36_vk_prof_query_count <= begin[i]) ok = false;
+    }
+    begin[count] = q36_vk_prof_query_count;
+    const uint32_t all = begin[count];
+    ok = q36_vk_flush_unlocked() && ok;
+    ok = ok && vkGetQueryPoolResults(q36_vk.device, q36_vk.query_pool, 0, all, sizeof ticks[0] * all, ticks, sizeof ticks[0],
+                                     VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) == VK_SUCCESS;
+    for (uint32_t i = 0; ok && i < count; i++) {
+        uint64_t last = 0;
+        for (uint32_t t = begin[i]; t < begin[i + 1]; t++) if (ticks[t][0] > last) last = ticks[t][0];
+        took[i] = (double)(last - ticks[begin[i]][0]) * q36_vk.props.limits.timestampPeriod * 1e-3;
+    }
+    pthread_mutex_unlock(&q36_vk_mu);
+    if (ok) qsort(took, count, sizeof *took, vyk_by_value), *middle = took[count / 2];
+    return ok;
+}
+
+struct vyk_muse { q36_gpu_tensor *out, *parts, *q, *k, *v, *gate; uint32_t keys, pos, n, ring; bool old, blocks; };
+
+static bool vyk_muse_call(const void *with) {
+    const struct vyk_muse *m = with;
+    if (!m->old) return q36_gpu_vy_muse_attention(m->out, m->parts, m->q, m->k, m->v, m->gate, m->keys, m->pos, m->n, m->ring);
+    /* As muse_gpu_attention does it. */
+    const uint32_t end = m->pos + m->n, keys = m->ring && end > VY_MUSE_WINDOW ? VY_MUSE_WINDOW : end;
+    const uint32_t limit = (uint32_t)(m->parts->bytes / ((uint64_t)m->n * VY_MUSE_SUMS)), span = ((keys + limit - 1) / limit + 511) & ~511u, spans = (keys + span - 1) / span;
+    uint32_t p[8] = {1, m->pos, m->ring, m->keys, 2, spans, span, !m->blocks};
+    if (!q36_gpu_muse_op(spans > 1 ? m->parts : m->out, m->q, m->k, m->v, m->gate, p, VY_MUSE_HEADS, m->n, spans)) return false;
+    p[0] = 2;
+    return spans == 1 || q36_gpu_muse_op(m->out, m->parts, NULL, NULL, m->gate, p, VY_MUSE_HEADS, m->n, 1);
+}
+
+/* The rows of a cache: aligned ones, and for the first of them the same numbers in blocks. */
+static void vyk_muse_rows(uint8_t *to, uint8_t *blocks, uint64_t rows, uint64_t some, bool q4, float scale) {
+    const uint32_t body = q4 ? 16 : 32;
+    for (uint64_t r = 0; r < rows; r++) {
+        uint8_t row[272];
+        for (unsigned i = 0; i < 8; i++) {
+            const uint16_t d = q36_quant_f32_to_f16(scale * (0.75f + (float)(vyk_random() & 255) / 512));
+            memcpy(row + 2 * i, &d, 2);
+        }
+        for (unsigned i = 0; i < 2 * body; i++) {
+            const uint32_t bits = vyk_random();
+            memcpy(row + 16 + 4 * i, &bits, 4);
+        }
+        memcpy(to + r * (16 + 8 * body), row, 16 + 8 * body);
+        if (r < some) for (unsigned i = 0; i < 8; i++) {
+            uint8_t *b = blocks + (r * 8 + i) * (2 + body);
+            memcpy(b, row + 2 * i, 2);
+            for (unsigned c = 0; c < body; c++) b[2 + c] = row[16 + i * body + (q4 ? c : 4 * (c % 8) + c / 8)];
+        }
+    }
+}
+
+/* The kernels of VEYRA_MUSE_ATTN against the ones they replace, over a cache of random numbers, which lies once in
+ * the memory the engine takes for it and once in the kind the weights have. "off" is the difference between the
+ * two; "bits" says whether each row of a batch has the bits it has by itself. */
+static bool vyk_muse(void) {
+    enum { MOST = 8, RING = VY_MUSE_WINDOW + 127, ROW = 128 * VY_MUSE_HEADS, KEYS, VALUES, QUERY, GATE, OUT, PARTS, BLOCK_KEYS, BLOCK_VALUES, TENSORS };
+    if (!vyk.only || strcmp(vyk.only, "muse")) return true;
+    setenv("VEYRA_MUSE_ATTN", "1", 1);
+    if (!q36_gpu_vy_muse_attn()) { printf("vyk muse: needs 64 lanes and fp16\n"); return true; }
+    static const uint32_t contexts[] = {300, 2100, 8192, 32768, 131072, 262144, 524288}, together[] = {1, 2, 3, 4, 8};
+    const uint32_t times = vyk.runs == 1 ? 1 : 16;
+    const uint64_t cap = vyk.pool / 416 < 524288 + MOST ? vyk.pool / 416 : 524288 + MOST, some = cap < 131072 + MOST ? cap : 131072 + MOST;
+    const uint64_t sizes[] = {cap * 272, cap * 144, MOST * ROW * 4, MOST * ROW * 4, MOST * ROW * 4, 2048ull * VY_MUSE_SUMS, some * 272, some * 144};
+    float *alone = malloc(MOST * ROW * 4), *got = malloc(MOST * ROW * 4);
+    bool ok = alone && got;
+    for (unsigned local = 0; ok && local < 2; local++) {
+        q36_gpu_tensor *t[TENSORS - KEYS] = {0};
+#define T(name) t[name - KEYS]
+        for (unsigned i = 0; i < TENSORS - KEYS; i++) ok = (t[i] = q36_vk_tensor_alloc_kind_unlocked(sizes[i], local && i < 2, false)) != NULL && ok;
+        for (uint32_t i = 0; ok && i < MOST * ROW; i++) {
+            ((float *)T(QUERY)->data)[i] = ((float)(vyk_random() & 0xffff) / 32768 - 1) * 1.7f;
+            ((float *)T(GATE)->data)[i] = (float)(vyk_random() & 0xffff) / 32768 - 1;
+        }
+        pthread_mutex_unlock(&q36_vk_mu);
+        for (unsigned q4 = 0; ok && q4 < 2; q4++) {
+            vyk_muse_rows(T(KEYS)->data, T(BLOCK_KEYS)->data, cap, some, q4, q4 ? 0.2f : 0.012f);
+            vyk_muse_rows(T(VALUES)->data, T(BLOCK_VALUES)->data, cap, some, true, 0.2f);
+            for (unsigned c = 0; ok && c < 2 * sizeof contexts / sizeof *contexts; c++) {
+                const uint32_t at = contexts[c / 2], ring = c % 2 ? RING : 0;
+                if (at + MOST > cap || (ring && at != 2100)) continue;
+                struct vyk_muse m = {T(OUT), T(PARTS), NULL, T(KEYS), T(VALUES), NULL, q4 ? 2 : 1, at, 1, ring, false, false};
+                double single = 0, before = 0, off = 0, scale = 0;
+                for (uint32_t r = 0; ok && r < MOST; r++) {
+                    q36_gpu_tensor q = vyk_view(T(QUERY), (uint64_t)r * ROW * 4, ROW * 4), g = vyk_view(T(GATE), (uint64_t)r * ROW * 4, ROW * 4);
+                    m.q = &q, m.gate = &g, m.pos = at + r;
+                    ok = vyk_muse_call(&m) && q36_gpu_tensor_read(m.out, 0, alone + r * ROW, ROW * 4);
+                }
+                m.q = T(QUERY), m.gate = T(GATE), m.pos = at;
+                /* The kernels of today know aligned rows only with q8_0 keys, only without a window, and only on the console. */
+                struct vyk_muse old = m;
+                old.old = true, old.blocks = q4 || ring || !q36_gpu_muse_aligned();
+                if (old.blocks) old.k = T(BLOCK_KEYS), old.v = T(BLOCK_VALUES);
+                if (ok && (!old.blocks || at + 1 <= some)) {
+                    ok = vyk_muse_call(&old) && q36_gpu_tensor_read(old.out, 0, got, ROW * 4) && vyk_calls(vyk_muse_call, &old, times, &before);
+                    for (uint32_t i = 0; i < ROW; i++) off += ((double)got[i] - alone[i]) * ((double)got[i] - alone[i]), scale += (double)got[i] * got[i];
+                }
+                char name[64];
+                snprintf(name, sizeof name, "vyk muse/%s_%s_%s_%u", q4 ? "q4_0" : "q8_0", ring ? "window" : "global", local ? "local" : "cached", at);
+                for (unsigned n = 0; ok && n < sizeof together / sizeof *together; n++) {
+                    double took = 0;
+                    m.n = together[n];
+                    ok = vyk_muse_call(&m) && q36_gpu_tensor_read(m.out, 0, got, (uint64_t)m.n * ROW * 4) && vyk_calls(vyk_muse_call, &m, times, &took);
+                    const bool same = ok && !memcmp(got, alone, (uint64_t)m.n * ROW * 4);
+                    if (!same) vyk.failed = true;
+                    if (m.n == 1) single = took;
+                    printf("%s rows=%u us=%.1f a_row=%.2f bits=%s", name, m.n, took, took / m.n / (single > 0 ? single : 1), same ? "as_alone" : "OTHER");
+                    if (m.n == 1 && scale > 0) {
+                        off = sqrt(off / scale);
+                        printf(" before=%.1f off=%.1e", before, off);
+                        if (!(off < 2e-2)) vyk.failed = true;
+                    }
+                    printf("\n");
+                }
+                /* More waves at a time, or fewer partial sums to add? */
+                m.n = 1;
+                if (times > 1 && !ring && at >= 8192) for (uint32_t most = 72; ok && most <= 252; most += 36) {
+                    double took = 0;
+                    vy_muse_most = most;
+                    ok = vyk_calls(vyk_muse_call, &m, times, &took);
+                    printf("%s spans=%u us=%.1f\n", name, most, took);
+                }
+                vy_muse_most = VY_MUSE_SPANS;
+            }
+        }
+        pthread_mutex_lock(&q36_vk_mu);
+        for (unsigned i = 0; i < TENSORS - KEYS; i++) if (t[i]) q36_vk_tensor_free_unlocked(t[i]);
+#undef T
+    }
+    if (!ok) vyk.failed = true, printf("vyk muse: FAIL\n");
+    free(alone), free(got);
+    return true;
+}
+
 /* kernels [-n RUNS] [-mib POOL] [-only PART]: PART is part of a line's name.
  * One run only compares the results, which is all a PC can do. The parts "read"
- * and "cache" measure plain reads and barriers, and only run by their name. */
+ * and "cache" measure plain reads and barriers, and only run by their name, as
+ * does "muse", the attention of Muse at up to 512K tokens (-mib 224 for all). */
 int q36_gpu_vy_kernels(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     vyk.runs = 32, vyk.seed = 1, vyk.pool = 192ull << 20;
@@ -907,7 +1058,7 @@ int q36_gpu_vy_kernels(int argc, char **argv) {
     setenv("Q36_VK_PROF_KERNEL", "1", 1);
     if (!q36_gpu_init()) { printf("FAIL no GPU\n"); return 1; }
     pthread_mutex_lock(&q36_vk_mu);
-    const bool ok = vyk_reads() && vyk_cache() && vyk_quant() && vyk_hc() && vyk_matrix() && vyk_matrix_q8() && vyk_experts();
+    const bool ok = vyk_reads() && vyk_cache() && vyk_muse() && vyk_quant() && vyk_hc() && vyk_matrix() && vyk_matrix_q8() && vyk_experts();
     pthread_mutex_unlock(&q36_vk_mu);
     printf("kernels: %s\n", ok && !vyk.failed ? "all right" : "FAIL");
     return ok && !vyk.failed ? 0 : 1;

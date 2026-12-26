@@ -1,0 +1,42 @@
+#version 460
+/* Adds what vy_muse_attn.comp found in each span of keys, and applies the gate: one wave for a head of a row.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * A lane takes two channels and goes through the spans in the order of the text, 16 reads at a time. The weights' sum is
+ * added by lanes chosen by a span's place in the text. So spans without weight before or after change no bit, and a row's
+ * result does not depend on the batch it came in. */
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+layout(local_size_x=64) in;
+layout(binding=0) writeonly buffer Output { vec2 y[]; };
+layout(binding=1) readonly buffer Partial { float part[]; };
+layout(binding=1) readonly buffer Partial2 { vec2 part2[]; };
+layout(binding=2) readonly buffer Gate { vec2 gate[]; };
+/* origin: the text's number of span 0 */
+layout(push_constant) uniform Params { uint origin, spans; } p;
+
+shared float factor[256];
+
+void main() {
+    const uint j=gl_SubgroupInvocationID, head=gl_WorkGroupID.y*32+gl_WorkGroupID.x, at=head*p.spans*130;
+    const uint mine=(j-p.origin)%64;                /* the first span whose number in the text is j, modulo 64 */
+    float top=-1e30;
+    for (uint s=mine;s<p.spans;s+=64) top=max(top,part[at+s*130+128]);
+    top=subgroupMax(top);
+    float total=0;
+    for (uint s=mine;s<p.spans;s+=64) {
+        const float f=exp(part[at+s*130+128]-top);
+        factor[s]=f;
+        total=fma(part[at+s*130+129],f,total);
+    }
+    total=subgroupAdd(total);
+    barrier();
+    precise vec2 sum=vec2(0);
+    for (uint s=0;s<p.spans;s+=16) {
+        vec2 x[16];
+        const uint left=p.spans-s;
+        [[unroll]] for (uint i=0;i<16;i++) x[i]=part2[(at+(s+min(i,left-1))*130)/2+j];
+        [[unroll]] for (uint i=0;i<16;i++) sum=fma(x[i],vec2(i<left ? factor[s+i] : 0),sum);
+    }
+    y[head*64+j]=(sum/total)/(1.0+exp(-gate[head*64+j]));
+}

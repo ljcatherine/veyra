@@ -9692,7 +9692,7 @@ static int q36_vk_kv_store(q36_gpu_tensor *k_cache,
     k_expect = q36_vk_kv_cache_row_bytes(k_cache_type, k_row);
     v_expect = q36_vk_kv_cache_row_bytes(v_cache_type, v_row);
     if (k_cache_row_bytes != k_expect || v_cache_row_bytes != v_expect) return 0;
-    if (aligned && (k_cache_type!=1 || v_cache_type!=2 || k_row!=v_row ||
+    if (aligned && ((k_cache_type!=1 && k_cache_type!=2) || v_cache_type!=2 || k_row!=v_row ||
                     k_row>512 || k_row%64)) return 0;
     if (src_stride && (src_stride<k_row || src_stride<v_row)) return 0;
     uint32_t ks=src_stride ? src_stride : k_row, vs=src_stride ? src_stride : v_row;
@@ -9774,12 +9774,18 @@ static int q36_vk_kv_store(q36_gpu_tensor *k_cache,
         if (aligned) {
             unsigned char key[544], value[288];
             unsigned blocks=k_row/32, header=2*blocks;
-            q36_quant_q8_0(kt,key,k_row);
             q36_quant_q4_0_value(vt,value,v_row);
+            if (k_cache_type==1u) q36_quant_q8_0(kt,key,k_row);
+            else q36_quant_q4_0_key(kt,key,k_row);
             for (unsigned block=0;block<blocks;block++) {
-                memcpy(kdst+2*block,key+34*block,2);
                 memcpy(vdst+2*block,value+18*block,2);
                 memcpy(vdst+header+16*block,value+18*block+2,16);
+                if (k_cache_type==2u) {
+                    memcpy(kdst+2*block,key+18*block,2);
+                    memcpy(kdst+header+16*block,key+18*block+2,16);
+                    continue;
+                }
+                memcpy(kdst+2*block,key+34*block,2);
                 for (unsigned i=0;i<8;i++) for (unsigned j=0;j<4;j++)
                     kdst[header+32*block+4*i+j]=key[34*block+2+i+8*j];
             }
@@ -9818,7 +9824,7 @@ int q36_gpu_attn_kv_store_tensor(q36_gpu_tensor *kc, q36_gpu_tensor *vc,
 int q36_gpu_muse_kv_store(q36_gpu_tensor *kc,q36_gpu_tensor *vc,
         const q36_gpu_tensor *k,const q36_gpu_tensor *v,uint32_t pos,uint32_t n,
         uint32_t cap,uint32_t width,uint32_t kt,uint32_t vt,bool aligned) {
-    if (aligned && (!q36_gpu_muse_aligned() || width!=256)) return 0;
+    if (aligned && ((!q36_gpu_muse_aligned() && !q36_gpu_vy_muse_attn()) || width!=256)) return 0;
     return q36_vk_kv_store(kc,vc,k,v,pos,n,cap,width,width,kt,vt,
         q36_vk_kv_cache_row_bytes(kt,width),q36_vk_kv_cache_row_bytes(vt,width),0,true,aligned);
 }

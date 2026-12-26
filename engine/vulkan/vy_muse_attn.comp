@@ -1,0 +1,224 @@
+#version 460
+/* Attention of Muse over its cache, for one token or for two that share one read of it.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * A wave owns the 16 heads of one key head and a span of keys, 64 at a time. A lane takes one of a key's four
+ * blocks and four keys at once, so a query value read from shared memory serves four keys. Afterwards it owns two
+ * channels of the values. Products are packed fp16, sums over blocks and over tiles fp32.
+ *
+ * Scores are kept in powers of two, and weights are taken against a reference for each head: the best score of the
+ * first tile, raised only when a later one passes it by more than MARGIN. That takes one comparison for a tile where
+ * a maximum for every head would take a reduction over the wave.
+ *
+ * A row has the same bits alone and in a pair: tiles and spans lie at fixed places of the text, keys a row must not
+ * see get no weight, and nothing a row does depends on the other.
+ *
+ * Rows of the cache have their eight scales first (q36_gpu_muse_kv_store, aligned). KEYS is 8 for q8_0 or 4 for q4_0.
+ * Output, for vy_muse_fold.comp: a head's 128 sums, its reference and its weights' sum, for every span. */
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_quad : require
+#extension GL_KHR_shader_subgroup_vote : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+layout(local_size_x=64) in;
+
+#ifndef ROWS
+#define ROWS 1
+#endif
+#ifndef KEYS
+#define KEYS 8
+#endif
+#ifndef KEY_PARTS
+#define KEY_PARTS 2     /* a key's words in so many turns of a loop: keeps the code in the instruction cache */
+#endif
+#ifndef VALUE_PARTS
+#define VALUE_PARTS 4
+#endif
+
+layout(binding=0) writeonly buffer Output { float y[]; };
+layout(binding=1) readonly buffer Query { float q[]; };
+layout(binding=2) readonly buffer Key { uint k[]; };
+layout(binding=2) readonly buffer Key2 { uvec2 k2[]; };
+layout(binding=2) readonly buffer Key4 { uvec4 k4[]; };
+layout(binding=3) readonly buffer Value { uint v[]; };
+/* pos: the place of row 0. ring: rows of a window layer's cache, 0 for a global layer.
+ * origin: where span 0 begins, a multiple of span. */
+layout(push_constant) uniform Params { uint pos, ring, origin, spans, span; } p;
+
+const uint TILE=64, WINDOW=2048, G=4*ROWS;  /* G: groups of four heads */
+const uint KEY_ROW=KEYS==8 ? 68 : 36, VALUE_ROW=36;     /* words */
+const float LOG2E=1.44269504089, MARGIN=1.0, NEVER=-1e30;
+
+/* Eight heads in 16 bytes. query: by block, then in the order in which the key's words are taken apart. */
+shared uvec4 query[128][G/2];
+shared uvec4 weight[TILE][G/2];
+
+uvec4 pack8(f16vec4 a, f16vec4 b) { return uvec4(packFloat2x16(a.xy),packFloat2x16(a.zw),packFloat2x16(b.xy),packFloat2x16(b.zw)); }
+f16vec4 half8(uvec4 w, uint second) { return second==0 ? f16vec4(unpackFloat2x16(w.x),unpackFloat2x16(w.y)) : f16vec4(unpackFloat2x16(w.z),unpackFloat2x16(w.w)); }
+/* Two channels 16 bits apart: 1024+n as fp16 bits, less 1032, is the exact signed value. */
+f16vec2 nibbles(uint word, uint shift) { return unpackFloat2x16((word>>shift&0x000f000fu)|0x64006400u)-f16vec2(1032.0); }
+
+uint query_place(uint d) {
+    if (KEYS==8) return (d&96)+d%8*4+d/8%4;                     /* byte b of word c: channel c+8b */
+    return (d&96)+d/4%4*8+(d%2*2+d/16%2)*2+d/2%2;               /* word c; shifts 0 4 8 12: channels 4c, +16, +1, +17, and those 2 further */
+}
+
+void main() {
+    const uint j=gl_SubgroupInvocationID, block=j%4, kv=gl_WorkGroupID.x, span=gl_WorkGroupID.z;
+    const uint t0=gl_WorkGroupID.y*ROWS;
+    /* Keys any row here sees: from low to end. */
+    const uint low=p.ring!=0 && p.pos+t0+1>WINDOW ? p.pos+t0+1-WINDOW : 0;
+    const uint start=max(p.origin+span*p.span, low&~(TILE-1)), stop=min(p.pos+t0+ROWS, p.origin+(span+1)*p.span);
+    if (start>=stop) {
+        /* No key of this span is for these rows: sums of 0, and no weight. */
+        [[unroll]] for (uint r=0;r<ROWS;r++) for (uint i=j;i<16*130;i+=64)
+            y[(((t0+r)*32+kv*16+i/130)*p.spans+span)*130+i%130]=i%130==128 ? NEVER : 0.0;
+        return;
+    }
+    const uint end=p.pos+t0+ROWS;
+    uint begin[ROWS];                                           /* each row's own first tile */
+    [[unroll]] for (uint r=0;r<ROWS;r++) begin[r]=max(start, p.ring!=0 && end-ROWS+r+1>WINDOW ? (end-ROWS+r+1-WINDOW)&~(TILE-1) : 0);
+
+    [[unroll]] for (uint r=0;r<ROWS;r++) [[unroll]] for (uint h=0;h<4;h+=2) [[unroll]] for (uint d=j;d<128;d+=64) {
+        const uint at=((t0+r)*32+kv*16+h*4)*128+d;
+        query[query_place(d)][(4*r+h)/2]=pack8(f16vec4(q[at],q[at+128],q[at+256],q[at+384]),f16vec4(q[at+512],q[at+640],q[at+768],q[at+896]));
+    }
+    vec4 ref[G], sum[G], ax[G], ay[G];
+    [[unroll]] for (uint g=0;g<G;g++) ref[g]=sum[g]=ax[g]=ay[g]=vec4(0);
+    barrier();
+
+    /* Lane to channels: a word has four channels in its low and four in its high halves of bytes. */
+    const uint vblock=kv*4+j/16, vword=4+vblock*4+j%8/2, vshift=j%2*8+j/8%2*4;
+    const uint channel=j/16*32+j/8%2*16+j%8/2*4+j%2;
+    const uint ring=p.ring!=0 ? p.ring : ~0u;
+    uint slot=p.ring!=0 ? start%p.ring : start;                 /* the cache row of the tile's first key */
+
+    for (uint base=start;base<stop;base+=TILE) {
+        /* At the ends of a row's keys a tile reads others again in place of keys nobody sees, and drops them. */
+        const bool inner=base+TILE<=p.pos+t0+1 && (p.ring==0 || base+WINDOW>=end);
+        const uint least=base<low ? low-base : 0, most=min(end-base,TILE)-1;
+        /* ------------------------------------------------------------ keys */
+        f16vec4 dots[4][G];
+        uint row[4];
+        float scale[4];
+        [[unroll]] for (uint s=0;s<4;s++) {
+            uint at=slot+clamp(j/4+16*s,least,most);
+            if (p.ring!=0) at=min(at,at-ring);                  /* the smaller, as unsigned: the row after the wrap */
+            row[s]=at*KEY_ROW&0x3fffffffu;
+            scale[s]=unpackHalf2x16(k[row[s]+kv*2+block/2])[block%2]*(LOG2E*inversesqrt(128.0));
+            [[unroll]] for (uint g=0;g<G;g++) dots[s][g]=f16vec4(0);
+        }
+        [[dont_unroll]] for (uint part=0;part<KEY_PARTS;part++) {
+#if KEYS==8
+            const uint words=8/KEY_PARTS;
+            uint word[4][words];
+            [[unroll]] for (uint s=0;s<4;s++) [[unroll]] for (uint i=0;i<words;i+=4) {
+                const uvec4 w=k4[row[s]/4+1+(kv*4+block)*2+part*(words/4)+i/4];
+                word[s][i]=w.x; word[s][i+1]=w.y; word[s][i+2]=w.z; word[s][i+3]=w.w;
+            }
+            const uint each=4;
+#else
+            const uint words=4/KEY_PARTS;
+            uint word[4][words];
+            [[unroll]] for (uint s=0;s<4;s++) [[unroll]] for (uint i=0;i<words;i+=2) {
+                const uvec2 w=k2[row[s]/2+2+(kv*4+block)*2+part*(words/2)+i/2];
+                word[s][i]=w.x; word[s][i+1]=w.y;
+            }
+            const uint each=8;
+#endif
+            [[unroll]] for (uint i=0;i<words;i++) [[unroll]] for (uint b=0;b<each;b+=2) {
+                f16vec2 key[4];
+                [[unroll]] for (uint s=0;s<4;s++) {
+#if KEYS==8
+                    const int w=int(word[s][i]);
+                    key[s]=f16vec2(float16_t(int16_t(bitfieldExtract(w,int(8*b),8))),float16_t(int16_t(bitfieldExtract(w,int(8*b+8),8))));
+#else
+                    key[s]=nibbles(word[s][i],2*b);
+#endif
+                }
+                [[unroll]] for (uint a=0;a<2;a++) [[unroll]] for (uint g=0;g<G;g+=2) {
+                    const uvec4 o=query[block*32+part*(32/KEY_PARTS)+i*each+b+a][g/2];
+                    const f16vec4 x=half8(o,0), z=half8(o,1);
+                    [[unroll]] for (uint s=0;s<4;s++) {
+                        dots[s][g]=fma(x,f16vec4(key[s][a]),dots[s][g]);
+                        dots[s][g+1]=fma(z,f16vec4(key[s][a]),dots[s][g+1]);
+                    }
+                }
+            }
+        }
+        /* Add the four blocks of a key. Lanes swap halves of their keys, so that lane b of four ends with key b. */
+        vec4 score[G];
+        [[unroll]] for (uint g=0;g<G;g++) {
+            const vec4 less=ref[g]*-0.25;
+            vec4 a[4], b[2];
+            [[unroll]] for (uint s=0;s<4;s++) a[s]=fma(vec4(dots[s][g]),vec4(scale[s]),less);
+            const bool odd=(j&1)!=0, upper=(j&2)!=0;
+            [[unroll]] for (uint s=0;s<2;s++) {
+                const vec4 keep=odd ? a[2*s+1] : a[2*s], give=odd ? a[2*s] : a[2*s+1];
+                b[s]=keep+subgroupQuadSwapHorizontal(give);
+            }
+            const vec4 keep=upper ? b[1] : b[0], give=upper ? b[0] : b[1];
+            score[g]=keep+subgroupQuadSwapVertical(give);
+        }
+        const uint mine=j/4+16*block;
+        if (!inner) [[unroll]] for (uint r=0;r<ROWS;r++) {
+            const bool live=base+mine<=p.pos+t0+r && (p.ring==0 || base+mine+WINDOW>p.pos+t0+r);
+            [[unroll]] for (uint h=0;h<4;h++) score[4*r+h]=live ? score[4*r+h] : vec4(NEVER);
+        }
+        [[unroll]] for (uint r=0;r<ROWS;r++) {
+            float high=NEVER;
+            [[unroll]] for (uint g=4*r;g<4*r+4;g++) high=max(high,max(max(score[g].x,score[g].y),max(score[g].z,score[g].w)));
+            if (base==begin[r] || subgroupAny(high>MARGIN)) [[unroll]] for (uint g=4*r;g<4*r+4;g++) {
+                vec4 up=subgroupMax(score[g]);
+                if (base!=begin[r]) up=max(up,vec4(0));
+                else up=mix(up,vec4(0),lessThan(up,vec4(NEVER*0.5)));   /* no key for this row in the tile */
+                precise vec4 f=exp2(-up), nr=ref[g]+up, ns=score[g]-up, nx=ax[g]*f, ny=ay[g]*f, nz=sum[g]*f;
+                ref[g]=nr; score[g]=ns; ax[g]=nx; ay[g]=ny; sum[g]=nz;
+            }
+        }
+        [[unroll]] for (uint g=0;g<G;g+=2) {
+            const f16vec4 a=f16vec4(exp2(score[g])), b=f16vec4(exp2(score[g+1]));
+            sum[g]+=vec4(a); sum[g+1]+=vec4(b);
+            weight[mine][g/2]=pack8(a,b);
+        }
+        barrier();
+        /* ---------------------------------------------------------- values */
+        f16vec4 sx[G], sy[G];
+        [[unroll]] for (uint g=0;g<G;g++) sx[g]=sy[g]=f16vec4(0);
+        const bool straight=inner && (p.ring==0 || slot+TILE<=p.ring);
+        [[dont_unroll]] for (uint part=0;part<VALUE_PARTS;part++) {
+            const uint n=TILE/VALUE_PARTS;
+            uint word[n], halves[n];
+            if (straight) {
+                const uint at=(slot+part*n)*VALUE_ROW, a=at+vword, b=at+vblock/2;
+                [[unroll]] for (uint i=0;i<n;i++) { word[i]=v[a+i*VALUE_ROW]; halves[i]=v[b+i*VALUE_ROW]; }
+            } else [[unroll]] for (uint i=0;i<n;i++) {
+                uint at=slot+clamp(part*n+i,least,most);
+                at=min(at,at-ring)*VALUE_ROW;
+                word[i]=v[at+vword]; halves[i]=v[at+vblock/2];
+            }
+            [[unroll]] for (uint i=0;i<n;i++) {
+                const f16vec2 x=nibbles(word[i],vshift)*unpackFloat2x16(halves[i])[vblock%2];
+                [[unroll]] for (uint g=0;g<G;g++) {
+                    const f16vec4 w=half8(weight[part*n+i][g/2],g%2);
+                    sx[g]=fma(w,x.xxxx,sx[g]);
+                    sy[g]=fma(w,x.yyyy,sy[g]);
+                }
+            }
+        }
+        [[unroll]] for (uint g=0;g<G;g++) { precise vec4 nx=ax[g]+vec4(sx[g]), ny=ay[g]+vec4(sy[g]); ax[g]=nx; ay[g]=ny; }
+        slot+=TILE;
+        if (p.ring!=0 && slot>=p.ring) slot-=p.ring;
+        barrier();
+    }
+    [[unroll]] for (uint g=0;g<G;g++) {
+        const vec4 total=subgroupAdd(sum[g]);
+        [[unroll]] for (uint c=0;c<4;c++) {
+            const uint o=(((t0+g/4)*32+kv*16+g%4*4+c)*p.spans+span)*130;
+            y[o+channel]=ax[g][c];
+            y[o+channel+2]=ay[g][c];
+            if (j==0) { y[o+128]=total[c]>0 ? ref[g][c]*(1.0/LOG2E) : NEVER; y[o+129]=total[c]; }
+        }
+    }
+}

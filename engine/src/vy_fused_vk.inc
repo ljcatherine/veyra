@@ -48,6 +48,8 @@ static void vy_q8_note(const q36_gpu_tensor *x, const q36_gpu_tensor *out, uint3
     vy_q8_in[tokens > 1] = vy_input_now(x, out, width, tokens);
 }
 
+static q36_vk_kernel vy_muse_attn[2][2], vy_muse_fold;   /* [q4_0 keys][two rows] */
+
 static q36_gpu_tensor *vy_side[VY_SIDES];
 static uint32_t vy_side_rows;
 
@@ -65,6 +67,93 @@ static void vy_fused_free(void) {
     q36_vk_kernel_destroy(&vy_hc_in);
     q36_vk_kernel_destroy(&vy_hc_out);
     for (unsigned i = 0; i < 8; i++) q36_vk_kernel_destroy(&vy_q8_down[i]);
+    for (unsigned i = 0; i < 4; i++) q36_vk_kernel_destroy(&vy_muse_attn[i / 2][i % 2]);
+    q36_vk_kernel_destroy(&vy_muse_fold);
+}
+
+/* VEYRA_MUSE_ATTN=1: attention of Muse with vy_muse_attn.comp, for q8_0 or q4_0 keys and q4_0
+ * values. Off by default. The caches of all layers then have aligned rows. */
+bool q36_gpu_vy_muse_attn(void) {
+    return q36_vk.subgroup_size == 64 && q36_vk.subgroup_shuffle && q36_vk.subgroup_arithmetic && q36_vk.have_f16 && q36_vk.have_int16 && vy_setting("VEYRA_MUSE_ATTN", false);
+}
+
+enum { VY_MUSE_HEADS = 32, VY_MUSE_WINDOW = 2048, VY_MUSE_SUMS = VY_MUSE_HEADS * 130 * 4, VY_MUSE_TOGETHER = 8, VY_MUSE_SPANS = 144 };
+static uint32_t vy_muse_most = VY_MUSE_SPANS;   /* only the kernel laboratory tries others */
+
+/* The partial sums it needs at least: the spans of eight rows. */
+uint64_t q36_gpu_vy_muse_partials(void) { return (uint64_t)VY_MUSE_TOGETHER * VY_MUSE_SPANS * VY_MUSE_SUMS; }
+
+/* Keys of a span for a row that sees the text up to end. A span is a wave for each key head,
+ * and 144 spans are four waves on each of the 72 SIMDs. More would only wait for a place. */
+static uint32_t vy_muse_span(uint32_t end, uint32_t ring) {
+    return ring ? 64 : 64 * ((end + 64 * vy_muse_most - 1) / (64 * vy_muse_most));
+}
+
+static uint32_t vy_muse_spans(uint32_t pos, uint32_t n, uint32_t ring, uint32_t span, uint32_t *origin) {
+    const uint32_t low = ring && pos + 1 > VY_MUSE_WINDOW ? pos + 1 - VY_MUSE_WINDOW : 0;
+    *origin = low / span * span;
+    return (pos + n - *origin + span - 1) / span;
+}
+
+/* Rows that share a span size, from pos on. The tensors begin at the first of them. */
+static int vy_muse_rows(q36_gpu_tensor *out, q36_gpu_tensor *partials, const q36_gpu_tensor *q, const q36_gpu_tensor *k, const q36_gpu_tensor *v,
+                        const q36_gpu_tensor *gate, bool q4, uint32_t pos, uint32_t n, uint32_t ring, uint32_t span) {
+    uint32_t origin;
+    const uint32_t spans = vy_muse_spans(pos, n, ring, span, &origin), last = n - 1;
+    const uint64_t bytes = (uint64_t)spans * VY_MUSE_SUMS;
+    if (spans > 256 || !q36_gpu_tensor_range_ok(partials, 0, n * bytes)) return 0;
+    int ok = 1;
+    if (n > 1) {
+        const uint32_t push[5] = {pos, ring, origin, spans, span};
+        const q36_gpu_tensor y = {.owner = partials, .bytes = (n & ~1u) * bytes}, *b[4] = {&y, q, k, v};
+        ok = q36_vk_run_unlocked("vy_muse_attn", &vy_muse_attn[q4][1], b, push, sizeof push, 2, n / 2, spans);
+    }
+    if (ok && n % 2) {   /* its own part of the tensors, so the two dispatches need no barrier */
+        const uint32_t push[5] = {pos + last, ring, origin, spans, span};
+        const q36_gpu_tensor y = {.owner = partials, .offset = last * bytes, .bytes = bytes}, x = {.owner = (q36_gpu_tensor *)q, .offset = last * 16384u, .bytes = 16384};
+        const q36_gpu_tensor *b[4] = {&y, &x, k, v};
+        ok = q36_vk_run_unlocked("vy_muse_attn", &vy_muse_attn[q4][0], b, push, sizeof push, 2, 1, spans);
+    }
+    const uint32_t push[2] = {origin / span, spans};
+    const q36_gpu_tensor *b[3] = {out, partials, gate};
+    return ok && q36_vk_run_unlocked("vy_muse_fold", &vy_muse_fold, b, push, sizeof push, VY_MUSE_HEADS, n, 1);
+}
+
+/* Attention of rows pos to pos+n of a layer, which are in its cache already, and the gate.
+ * Up to 16 rows are taken as they would be alone, so that a checked row has the bits of a
+ * generated one: the spans of a row depend on its own place only. More rows are a prompt. */
+int q36_gpu_vy_muse_attention(q36_gpu_tensor *out, q36_gpu_tensor *partials, const q36_gpu_tensor *q, const q36_gpu_tensor *k, const q36_gpu_tensor *v,
+                              const q36_gpu_tensor *gate, uint32_t key_type, uint32_t pos, uint32_t n, uint32_t ring) {
+    if (!q36_gpu_vy_muse_attn() || !n || (key_type != 1 && key_type != 2) || (ring && ring < VY_MUSE_WINDOW + n - 1)) return 0;
+    const uint64_t bytes = (uint64_t)n * 16384;
+    if (!q36_gpu_tensor_range_ok(out, 0, bytes) || !q36_gpu_tensor_range_ok(q, 0, bytes) || !q36_gpu_tensor_range_ok(gate, 0, bytes)) return 0;
+    const uint32_t rows = ring && pos + n > ring ? ring : pos + n;
+    if (!q36_gpu_tensor_range_ok(k, 0, (uint64_t)rows * (key_type == 1 ? 272 : 144)) || !q36_gpu_tensor_range_ok(v, 0, (uint64_t)rows * 144)) return 0;
+    const uint64_t room = q36_gpu_tensor_bytes(partials) / VY_MUSE_SUMS;
+    if (room < n) return 0;
+    int ok = 1;
+    pthread_mutex_lock(&q36_vk_mu);
+    if (!vy_muse_fold.path) {
+        static const char *const paths[4] = {"vulkan/vy_muse_attn.spv", "vulkan/vy_muse_attn_2.spv", "vulkan/vy_muse_attn_q4.spv", "vulkan/vy_muse_attn_q4_2.spv"};
+        for (unsigned i = 0; i < 4; i++) vy_muse_attn[i / 2][i % 2] = Q36_VK_KERNEL(paths[i], 4, 20, 1), vy_muse_attn[i / 2][i % 2].wave = 64;
+        vy_muse_fold = Q36_VK_KERNEL("vulkan/vy_muse_fold.spv", 3, 8, 1), vy_muse_fold.wave = 64;
+    }
+    if (n > 2 * VY_MUSE_TOGETHER) {
+        uint32_t span = 512, origin;
+        while (vy_muse_spans(pos, n, ring, span, &origin) * (uint64_t)n > room) span += 64;
+        ok = vy_muse_rows(out, partials, q, k, v, gate, key_type == 2, pos, n, ring, span);
+    } else for (uint32_t first = 0; ok && first < n;) {
+        const uint32_t span = vy_muse_span(pos + first + 1, ring);
+        uint32_t count = 1;
+        while (first + count < n && count < VY_MUSE_TOGETHER && vy_muse_span(pos + first + count + 1, ring) == span) count++;
+        const uint64_t at = (uint64_t)first * 16384, size = (uint64_t)count * 16384;
+        q36_gpu_tensor y = {.owner = out, .offset = at, .bytes = size};
+        const q36_gpu_tensor x = {.owner = (q36_gpu_tensor *)q, .offset = at, .bytes = size}, g = {.owner = (q36_gpu_tensor *)gate, .offset = at, .bytes = size};
+        ok = vy_muse_rows(&y, partials, &x, k, v, &g, key_type == 2, pos + first, count, ring, span);
+        first += count;
+    }
+    pthread_mutex_unlock(&q36_vk_mu);
+    return ok;
 }
 
 /* A hyper-connection: norm, down to 260, and up again, for rows of 65536 bytes.

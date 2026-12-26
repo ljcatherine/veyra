@@ -82,6 +82,12 @@ In the order of what they should bring. "Computed" is not measured.
 7. **The engine on PC graphics cards**: check logits against the processor, then speed.
 8. The screen says "Writing" also while the question is still being read.
 9. llama.cpp on the PS5 with a key, once no client needs it open.
+10. **Attention of Muse over a long context** (`VEYRA_MUSE_ATTN=1`, off by default). `vy_muse_attn.comp` takes one or two
+    rows for one read of the cache, with 16-bit arithmetic, for q8_0 or q4_0 keys and q4_0 values. Computed from the
+    compiler's output: 15 ns per token of context and row, 13 for two rows together, where the present kernel needs 66 by
+    the same count. On the PC it differs from the present kernel by 1e-3 of the output's size, which is far less than what
+    rounding the cache does, and a row has the same bits alone and in a batch. Needs the lab's `kernels -only muse` on the
+    console and a comparison of losses. Caches saved with the switch cannot be read without it.
 
 A caution about one development computer: a memory test found that its RAM flips a bit now and then. Repeat any result
 from it that is wrong in a single byte. The console's files were compared and are right.

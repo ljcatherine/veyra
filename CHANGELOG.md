@@ -8,6 +8,7 @@ Veyra follows [semantic versioning](https://semver.org). Breaking changes are ma
 
 - Long conversations are summed up when they fill 80 % of the context. The chat on the TV asks the model for a summary and
   goes on with it; the screen and the saved file keep every word. `veyra claude` tells Claude Code to do the same at 80 %.
+- Muse: a new attention kernel for long contexts, off until it is measured on the console (`VEYRA_MUSE_ATTN=1`).
 
 ## 1.0.0 (2026-12-26)
 
