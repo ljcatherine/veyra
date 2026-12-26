@@ -1378,6 +1378,7 @@ int main(void) {
     setenv("radv_enable_unified_heap_on_apu", "true", 1);
     setenv("HOME", DIR_LAB, 0);
     setenv("TMPDIR", DIR_LAB, 0);
+    unlink(DIR_LAB "/quit"); /* meant for a run before this one */
     setenv("MESA_SHADER_CACHE_DIR", DIR_LAB "/shader-cache", 0);
     pthread_t quit;
     pthread_create(&quit, NULL, quit_main, NULL);

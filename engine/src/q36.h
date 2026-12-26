@@ -403,6 +403,18 @@ int q36_session_eval_speculative_argmax_excluding(q36_session *s, int first_toke
                                         int max_tokens, int excluded_id,
                                         int *accepted, int accepted_cap,
                                         char *err, size_t errlen);
+/* Drafts at a positive temperature, with the distribution of the target: every token is drawn from the target's own row and
+ * a draft stays while it is what was drawn. One draw a token, so a seed gives the same text with and without drafts. */
+typedef struct {
+    /* How the token behind tokens[0..n-1] is drawn. False ends the block there, before anything is drawn.
+     * eos_becomes is what a drawn end of the text turns into, -1: it stays. */
+    bool (*rule)(void *ud, const int *tokens, int n, float *temperature, int *top_k, float *top_p, float *min_p, int *eos_becomes);
+    void *ud;
+    uint64_t *rng;
+    int next; /* out: drawn in place of a draft, it has to be the next token. -1: none */
+} q36_draws;
+int q36_session_eval_speculative_drawn(q36_session *s, int first_token, int max_tokens, int eos_token,
+                                       int *accepted, int accepted_cap, q36_draws *draws, char *err, size_t errlen);
 const float *q36_session_logits(q36_session *s, int *n_vocab);
 void q36_session_invalidate(q36_session *s);
 void q36_session_rewind(q36_session *s, int pos);

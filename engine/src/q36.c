@@ -710,6 +710,7 @@ struct q36_session {
     uint64_t reserved_context_bytes;
     float *logits;
     float *sample_probs;
+    q36_draws *draws; /* during q36_session_eval_speculative_drawn */
     float *mtp_logits;
     bool logits_host_valid;
     bool gpu_top2_valid;
@@ -911,6 +912,10 @@ enum {
 
 static void q36_session_reset_runtime(q36_session *s);
 static int sample_argmax(const float *logits, uint32_t n_vocab);
+static int q36_sample_top_p_min_p(const float *logits, uint32_t n_vocab,
+                                  float temperature, int top_k,
+                                  float top_p, float min_p,
+                                  uint64_t *rng, float *prob_scratch);
 #ifndef Q36_NO_GPU
 static int sample_argmax_margin(const float *logits, uint32_t n_vocab, int excluded_id, float *margin);
 
@@ -11569,6 +11574,10 @@ static int q36_sample_top_p_min_p(const float *logits, uint32_t n_vocab,
 
                 {
                     float r = q36_sample_rng_f32(rng) * filtered_sum;
+                    static int trace = -1; /* VEYRA_TRACE_DRAWS=1: the best tokens of every row that is drawn from */
+                    if (trace < 0) trace = getenv("VEYRA_TRACE_DRAWS") != NULL;
+                    if (trace) fprintf(stderr, "vyr %d:%.4f %d:%.4f %d:%.4f of %d, %.5f\n", ids[0], vals[0], n > 1 ? ids[1] : -1,
+                                       n > 1 ? vals[1] : 0, n > 2 ? ids[2] : -1, n > 2 ? vals[2] : 0, filtered, r / filtered_sum);
                     for (int i = 0; i < filtered; i++) {
                         r -= probs[i];
                         if (r <= 0.0f) return ids[i];
@@ -14103,6 +14112,7 @@ static int q36_q4_mtp_step(q36_session *s, int first, int budget, int eos, int e
     if (count>budget) count=budget;
     if (count>capacity) count=capacity;
     if (count>s->ctx_size-s->checkpoint.len) count=s->ctx_size-s->checkpoint.len;
+    if (s->draws && (!batched || s->dist)) goto single;
     if (count<2 || !s->checkpoint_valid || !pos || (uint32_t)first>=Q36_N_VOCAB ||
         first==eos || (boundary && boundary(ud,first))) goto single;
 
@@ -14639,6 +14649,23 @@ int q36_session_eval_speculative_argmax_excluding(q36_session *s, int first_toke
                                         char *err, size_t errlen) {
     return q36_session_eval_speculative(s, first_token, max_tokens, -1, excluded_id,
                                         accepted, accepted_cap, NULL, NULL, err, errlen);
+}
+
+int q36_session_eval_speculative_drawn(q36_session *s, int first_token, int max_tokens, int eos_token,
+                                       int *accepted, int accepted_cap, q36_draws *draws, char *err, size_t errlen) {
+    if (!s || !draws || !accepted || accepted_cap <= 0 || max_tokens <= 0) return 0;
+    draws->next = -1;
+    /* Only this model's verifier draws. The others would keep the target's best token. */
+    if (!s->engine->q4_mtp) {
+        if (q36_session_eval_internal(s, first_token, err, errlen)) return -1;
+        accepted[0] = first_token;
+        return 1;
+    }
+    s->draws = draws;
+    int n = q36_session_eval_speculative(s, first_token, max_tokens, eos_token, -1,
+                                         accepted, accepted_cap, NULL, NULL, err, errlen);
+    s->draws = NULL;
+    return n;
 }
 
 const float *q36_session_logits(q36_session *s, int *n_vocab) {

@@ -8390,6 +8390,55 @@ static void thinking_state_feed(thinking_state *st, const char *p, size_t len) {
     }
 }
 
+/* Follows thinking and tool calls through a piece that was just appended to text. */
+static void decode_state_feed(const request *r, thinking_state *thinking, qwen_tool_decode_tracker *tool,
+                              const buf *text, const char *piece, size_t len) {
+    const bool was_thinking = thinking->inside;
+    if (!qwen_tool_decode_state_is_tool(tool->decode)) thinking_state_feed(thinking, piece, len);
+    if (r->kind != REQ_CHAT || !r->has_tools) return;
+    if (thinking->inside) {
+        qwen_tool_decode_tracker_init(tool);
+        tool->pos = text->len;
+        return;
+    }
+    if (was_thinking) {
+        const char *end = find_tool_structural_text(text->ptr, "</think>", true);
+        tool->pos = end ? (size_t)(end + 8 - text->ptr) : text->len;
+    }
+    qwen_tool_decode_tracker_update(tool, text->ptr, text->len);
+}
+
+/* The state a draft block would leave, one token after the other. Pieces go behind text, the caller cuts them off again. */
+typedef struct {
+    q36_engine *engine;
+    const request *req;
+    thinking_state thinking;
+    qwen_tool_decode_tracker tool;
+    q36_chat_stream chat;
+    buf *text;
+    bool show_thinking;
+    int completion, think_end, fed;
+} draw_state;
+
+static bool draw_rule(void *ud, const int *tokens, int n, float *temperature, int *top_k, float *top_p, float *min_p, int *eos_becomes) {
+    draw_state *d = ud;
+    for (; d->fed < n; d->fed++) {
+        size_t len = 0;
+        char *piece = q36_chat_stream_text(d->engine, tokens[d->fed], d->show_thinking, &d->chat, &len);
+        buf_append(d->text, piece, len);
+        decode_state_feed(d->req, &d->thinking, &d->tool, d->text, piece, len);
+        free(piece);
+    }
+    /* Past its budget the end of the thinking is ranked token by token. */
+    if (d->thinking.inside && d->req->thinking_budget > 0 &&
+        q36_think_close_rank_limit(d->completion + n, d->req->thinking_budget) > 0) return false;
+    request_sampling(d->req, temperature, top_k, top_p, min_p);
+    if (d->req->kind == REQ_CHAT && d->req->has_tools && qwen_tool_decode_state_is_tool(d->tool.decode) &&
+        !qwen_tool_decode_state_uses_payload_sampling(d->tool.decode)) *temperature = 0.0f;
+    *eos_becomes = d->thinking.inside ? d->think_end : -1;
+    return true;
+}
+
 static thinking_state thinking_state_from_prompt(const request *r) {
     thinking_state st = {0};
     if (r && r->prompt_text) {
@@ -9300,6 +9349,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     bool tool_scan_waiting_for_think_close =
         thinking_gates_tool_markers && thinking.inside;
     size_t think_recovery_scan_from = 0;
+    int drawn = -1; /* the token that was drawn in place of a draft */
     qwen_tool_decode_tracker qwen_tool_tracker;
     qwen_tool_decode_tracker_init(&qwen_tool_tracker);
 
@@ -9347,7 +9397,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
             trace_event(s, trace_id, "closing repeated Inkling reasoning at token=%d", completion);
         bool close_thinking = close_rank > 0 || reasoning_loop;
         if (guard_reasoning && close_thinking) excluded_token = q36_token_think_start(s->engine);
-        int token = close_thinking ? think_close_id :
+        int token = close_thinking ? think_close_id : drawn >= 0 ? drawn :
             q36_session_sample_penalized_excluding(
                 slot->session, excluded_token, temperature, top_k, top_p, min_p,
                 generated_tokens.v, generated_tokens.len,
@@ -9369,9 +9419,35 @@ static void generate_job(server *s, server_slot *slot, job *j) {
             break;
         }
 
+        drawn = -1;
+
         int toks[17];
         int ntok = 0;
+        bool exact = false;
         const int block_start = q36_session_pos(slot->session);
+        if (!multimodal && !s->batched_mode && excluded_token < 0 && !j->req.ignore_eos &&
+            presence_penalty == 0.0f && frequency_penalty == 0.0f &&
+            q36_engine_is_qwen4(s->engine) && q36_engine_mtp_draft_tokens(s->engine) > 1 &&
+            getenv("Q36_MTP_SPEC_DISABLE") == NULL)
+        {
+            /* The rules for the tokens inside a block come from a copy of the state, so the block ends or changes its
+             * sampling where the text asks for it, and nothing has to be rewound. */
+            draw_state look = {.engine = s->engine, .req = &j->req, .thinking = thinking, .tool = qwen_tool_tracker,
+                               .chat = native_tools.chat, .text = &text, .show_thinking = show_thinking,
+                               .completion = completion, .think_end = q36_token_think_end(s->engine)};
+            q36_draws draws = {.rule = draw_rule, .ud = &look, .rng = &rng};
+            const size_t length = text.len;
+            exact = true;
+            ntok = q36_session_eval_speculative_drawn(slot->session, token, max_tokens - completion,
+                                                      q36_token_eos(s->engine), toks, (int)(sizeof(toks) / sizeof(toks[0])),
+                                                      &draws, err, sizeof(err));
+            if (text.len != length) text.len = length, text.ptr[length] = '\0';
+            if (ntok < 0) {
+                finish = "error";
+                break;
+            }
+            drawn = draws.next;
+        } else
         /* Tool parsing can stop or change sampling inside a draft block.
          * Rewinding that block otherwise rebuilds the entire recurrent state. */
         if ((!multimodal || (muse_image && !j->req.ignore_eos)) &&
@@ -9445,21 +9521,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
 
             trace_piece(s, trace_id, piece, piece_len);
             buf_append(&text, piece, piece_len);
-            bool was_thinking = thinking.inside;
-            if (!qwen_tool_decode_state_is_tool(qwen_tool_tracker.decode))
-                thinking_state_feed(&thinking, piece, piece_len);
-            if (j->req.kind == REQ_CHAT && j->req.has_tools) {
-                if (thinking.inside) {
-                    qwen_tool_decode_tracker_init(&qwen_tool_tracker);
-                    qwen_tool_tracker.pos = text.len;
-                } else {
-                    if (was_thinking) {
-                        const char *end = find_tool_structural_text(text.ptr, "</think>", true);
-                        qwen_tool_tracker.pos = end ? (size_t)(end + 8 - text.ptr) : text.len;
-                    }
-                    qwen_tool_decode_tracker_update(&qwen_tool_tracker, text.ptr, text.len);
-                }
-            }
+            decode_state_feed(&j->req, &thinking, &qwen_tool_tracker, &text, piece, piece_len);
 
             size_t stop_pos = 0, stop_len = 0;
             bool hit_stop = stop_list_find_from(&j->req.stops, text.ptr,
@@ -9605,7 +9667,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
 
             bool next_greedy = qwen_tool_decode_state_is_tool(qwen_tool_tracker.decode) &&
                 !qwen_tool_decode_state_uses_payload_sampling(qwen_tool_tracker.decode);
-            if (ti + 1 < ntok && payload_temperature > 0.0f &&
+            if (!exact && ti + 1 < ntok && payload_temperature > 0.0f &&
                 next_greedy != greedy_tool_syntax) break;
         }
         if (kept < ntok && !text_stop && strcmp(finish, "error")) {

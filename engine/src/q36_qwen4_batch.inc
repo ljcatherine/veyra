@@ -542,6 +542,26 @@ static bool q36_q4_gpu_block_commit(q36_q4_state *st, const int *tokens, uint32_
     return ok;
 }
 
+/* How many tokens of a block stay when each is drawn as s->draws says. top holds the two best tokens of every row. 0: failed. */
+static int q36_q4_gpu_mtp_draw(q36_session *s, q36_q4_gpu *g, const int *tokens, int count, const int *top, int eos) {
+    q36_draws *d=s->draws;
+    const uint64_t bytes=(uint64_t)Q36_N_VOCAB*sizeof(float);
+    int n=1;
+    for (; n<count && tokens[n-1]!=eos; n++) {
+        float temperature=0, top_p=1, min_p=0;
+        int top_k=0, change=-1, token=top[2*(n-1)];
+        if (!d->rule(d->ud,tokens,n,&temperature,&top_k,&top_p,&min_p,&change)) break;
+        if (temperature>0) {
+            s->logits_host_valid=false;
+            if (!q36_gpu_tensor_read(g->mtp->logits,(uint64_t)(n-1)*bytes,s->logits,bytes)) return 0;
+            token=q36_sample_top_p_min_p(s->logits,Q36_N_VOCAB,temperature,top_k,top_p,min_p,d->rng,s->sample_probs);
+        }
+        if (token==eos && change>=0) token=change;
+        if (token!=tokens[n]) { d->next=token; break; }
+    }
+    return n;
+}
+
 static int q36_q4_gpu_mtp_verify(q36_session *s, const int *tokens, uint32_t n, uint32_t pos, int eos, int excluded) {
     q36_q4_state *st=s->runtime;
     q36_q4_gpu *g=st->gpu;
@@ -552,7 +572,8 @@ static int q36_q4_gpu_mtp_verify(q36_session *s, const int *tokens, uint32_t n, 
         q36_q4_gpu_mtp_project(s,g,n,top,false);
     g->verify.block=false;
     if (!ran) return 0;
-    uint32_t keep=q36_mtp_accepted_prefix(tokens,top,n,eos,excluded);
+    uint32_t keep=s->draws ? q36_q4_gpu_mtp_draw(s,g,tokens,n,top,eos) : q36_mtp_accepted_prefix(tokens,top,n,eos,excluded);
+    if (!keep) return 0;
     if (n==2) q36_q4_gpu_verify_commit(st,keep);
     else if (block) {
         if (!q36_q4_gpu_block_commit(st,tokens,n,keep,pos)) return 0;
