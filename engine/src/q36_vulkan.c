@@ -750,7 +750,7 @@ static void q36_vk_stream_profile_init(void) {
     q36_vk_stream_prof.active = true;
     q36_vk_stream_prof.path = path;
     atexit(q36_vk_stream_profile_report);
-    fprintf(stderr, "q36: Vulkan streaming expert profiler active: %s\n", path);
+    fprintf(stderr, "veyra: Vulkan streaming expert profiler active: %s\n", path);
 }
 
 static void q36_vk_stream_profile_record_unlocked(const q36_gpu_stream_expert_table *t,
@@ -786,7 +786,7 @@ static void q36_vk_stream_profile_report(void) {
     qsort(entries, n, sizeof(entries[0]), q36_vk_stream_profile_cmp);
     fp = fopen(p->path, "wb");
     if (!fp) {
-        fprintf(stderr, "q36: failed to write streaming expert profile %s: %s\n",
+        fprintf(stderr, "veyra: failed to write streaming expert profile %s: %s\n",
                 p->path, strerror(errno));
         return;
     }
@@ -806,10 +806,10 @@ static void q36_vk_stream_profile_report(void) {
                 entries[i].count);
     }
     if (fclose(fp) != 0) {
-        fprintf(stderr, "q36: failed to close streaming expert profile %s: %s\n",
+        fprintf(stderr, "veyra: failed to close streaming expert profile %s: %s\n",
                 p->path, strerror(errno));
     } else {
-        fprintf(stderr, "q36: wrote Vulkan streaming expert profile %s (%" PRIu64 " selections)\n",
+        fprintf(stderr, "veyra: wrote Vulkan streaming expert profile %s (%" PRIu64 " selections)\n",
                 p->path, p->total);
     }
 }
@@ -1041,7 +1041,7 @@ static void q36_vk_host_threads_init(void) {
     for (uint32_t i = 1; i < n_threads; i++) {
         if (pthread_create(&q36_vk_host.threads[i], NULL,
                            q36_vk_host_worker_main, (void *)(uintptr_t)i) != 0) {
-            fprintf(stderr, "q36: Vulkan host pool started %u/%u threads\n", i, n_threads);
+            fprintf(stderr, "veyra: Vulkan host pool started %u/%u threads\n", i, n_threads);
             break;
         }
         q36_vk_host.n_threads = i + 1u;
@@ -1642,7 +1642,7 @@ static int q36_vk_kernel_init(q36_vk_kernel *k) {
     size_t code_size = 0;
     void *code = q36_read_file(k->path, &code_size);
     if (!code) {
-        fprintf(stderr, "q36: failed to read Vulkan shader %s\n", k->path);
+        fprintf(stderr, "veyra: failed to read Vulkan shader %s\n", k->path);
         return 0;
     }
 
@@ -1654,7 +1654,7 @@ static int q36_vk_kernel_init(q36_vk_kernel *k) {
     VkResult rc = vkCreateShaderModule(q36_vk.device, &smci, NULL, &k->shader);
     free(code);
     if (rc != VK_SUCCESS) {
-        fprintf(stderr, "q36: vkCreateShaderModule failed for %s (%d)\n", k->path, rc);
+        fprintf(stderr, "veyra: vkCreateShaderModule failed for %s (%d)\n", k->path, rc);
         return 0;
     }
 
@@ -1675,7 +1675,7 @@ static int q36_vk_kernel_init(q36_vk_kernel *k) {
     };
     rc = vkCreateDescriptorSetLayout(q36_vk.device, &dsci, NULL, &k->set_layout);
     if (rc != VK_SUCCESS) {
-        fprintf(stderr, "q36: vkCreateDescriptorSetLayout failed for %s (%d)\n", k->path, rc);
+        fprintf(stderr, "veyra: vkCreateDescriptorSetLayout failed for %s (%d)\n", k->path, rc);
         q36_vk_kernel_destroy(k);
         return 0;
     }
@@ -1694,7 +1694,7 @@ static int q36_vk_kernel_init(q36_vk_kernel *k) {
     };
     rc = vkCreatePipelineLayout(q36_vk.device, &plci, NULL, &k->layout);
     if (rc != VK_SUCCESS) {
-        fprintf(stderr, "q36: vkCreatePipelineLayout failed for %s (%d)\n", k->path, rc);
+        fprintf(stderr, "veyra: vkCreatePipelineLayout failed for %s (%d)\n", k->path, rc);
         q36_vk_kernel_destroy(k);
         return 0;
     }
@@ -1758,7 +1758,7 @@ static int q36_vk_kernel_init(q36_vk_kernel *k) {
     };
     rc = vkCreateComputePipelines(q36_vk.device, VK_NULL_HANDLE, 1, &cpci, NULL, &k->pipeline);
     if (rc != VK_SUCCESS) {
-        fprintf(stderr, "q36: vkCreateComputePipelines failed for %s (%d)\n", k->path, rc);
+        fprintf(stderr, "veyra: vkCreateComputePipelines failed for %s (%d)\n", k->path, rc);
         q36_vk_kernel_destroy(k);
         return 0;
     }
@@ -2106,7 +2106,7 @@ static int q36_vk_slot_wait_unlocked(q36_vk_cb_slot *s) {
     }
     /* The PS5's fence wait sleeps in 1 ms steps, up to 1 ms late on every
      * token. Keep polling, and leave a wait that outlasts any batch to it. */
-    if (rc == VK_NOT_READY && q36_vk_env_default_on("VY_FENCE_POLL")) {
+    if (rc == VK_NOT_READY && q36_vk_env_default_on("VEYRA_FENCE_POLL")) {
         const uint64_t limit = q36_vk_now_ns() + 2000000000ull;
         do {
             for (uint32_t i = 0; i < 64; i++) vy_cpu_relax();
@@ -2784,11 +2784,11 @@ static bool q36_vk_stream_cache_init_unlocked(const q36_gpu_stream_expert_table 
         q36_vk_stream.runtime_cap = next;
         q36_vk_stream.allocation_failures++;
         fprintf(stderr,
-                "q36: Vulkan streaming expert cache allocation failed at %u experts / %.2f GiB\n",
+                "veyra: Vulkan streaming expert cache allocation failed at %u experts / %.2f GiB\n",
                 cap, (double)cap * (double)expert_bytes / 1073741824.0);
         if (next != 0) {
             fprintf(stderr,
-                    "q36:   shrinking resident cache margin by %u experts / %.2f GiB; runtime cache cap now %u experts\n",
+                    "veyra:   shrinking resident cache margin by %u experts / %.2f GiB; runtime cache cap now %u experts\n",
                     cap - next,
                     (double)(cap - next) * (double)expert_bytes / 1073741824.0,
                     next);
@@ -3772,7 +3772,7 @@ int q36_gpu_init(void) {
 
     VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "q36",
+        .pApplicationName = "veyra",
         .applicationVersion = 1,
         .pEngineName = "q36_vulkan",
         .engineVersion = 1,
@@ -3832,14 +3832,14 @@ int q36_gpu_init(void) {
     }
     free(devs);
     if (!q36_vk.physical) {
-        fprintf(stderr, "q36: no compatible Vulkan compute device found\n");
+        fprintf(stderr, "veyra: no compatible Vulkan compute device found\n");
         goto fail;
     }
 
     vkGetPhysicalDeviceProperties(q36_vk.physical, &q36_vk.props);
     if (q36_vk.api_version < VK_API_VERSION_1_1 ||
         q36_vk.props.apiVersion < VK_API_VERSION_1_1) {
-        fprintf(stderr, "q36: Vulkan 1.1 or newer is required\n");
+        fprintf(stderr, "veyra: Vulkan 1.1 or newer is required\n");
         goto fail;
     }
     VkPhysicalDeviceSubgroupProperties subgroup = {
@@ -3878,7 +3878,7 @@ int q36_gpu_init(void) {
     }
 #ifdef Q36_VULKAN_REQUIRE_BC250
     if (!q36_vk.bc250) {
-        fprintf(stderr, "q36: this vulkan-bc250 build requires an AMD BC-250 (1002:13fe)\n");
+        fprintf(stderr, "veyra: this vulkan-bc250 build requires an AMD BC-250 (1002:13fe)\n");
         goto fail;
     }
 #endif
@@ -3886,16 +3886,16 @@ int q36_gpu_init(void) {
 
     uint64_t device_bytes = q36_vk_memory_total();
     if (device_bytes) {
-        fprintf(stderr, "q36: Vulkan device %s, %.2f GiB%s\n",
+        fprintf(stderr, "veyra: Vulkan device %s, %.2f GiB%s\n",
                 q36_vk.props.deviceName, (double)device_bytes / 1073741824.0,
                 q36_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? " UMA" : " memory");
     } else {
-        fprintf(stderr, "q36: Vulkan device %s\n", q36_vk.props.deviceName);
+        fprintf(stderr, "veyra: Vulkan device %s\n", q36_vk.props.deviceName);
     }
-    fprintf(stderr, "q36: Vulkan generic backend%s, subgroup %u\n",
+    fprintf(stderr, "veyra: Vulkan generic backend%s, subgroup %u\n",
             q36_vk.bc250 ? ", BC-250 fast path" : "", q36_vk.subgroup_size);
     if (q36_vk.bc250) {
-        fprintf(stderr, "q36: Vulkan queue family %u: %s (%u queue%s exposed)\n",
+        fprintf(stderr, "veyra: Vulkan queue family %u: %s (%u queue%s exposed)\n",
                 q36_vk.queue_family,
                 q36_vk.ace_queue ? "ACE compute" : "graphics fallback",
                 q36_vk.queue_count, q36_vk.queue_count == 1 ? "" : "s");
@@ -3944,7 +3944,7 @@ int q36_gpu_init(void) {
     };
     vkGetPhysicalDeviceFeatures2(q36_vk.physical, &feat2);
     if (!feat2.features.shaderFloat64 || !feat2.features.shaderInt64) {
-        fprintf(stderr, "q36: Vulkan shaderFloat64 and shaderInt64 are required\n");
+        fprintf(stderr, "veyra: Vulkan shaderFloat64 and shaderInt64 are required\n");
         goto fail;
     }
     q36_vk.have_int16 = feat2.features.shaderInt16;
@@ -4099,7 +4099,7 @@ int q36_gpu_init(void) {
     if (q36_vk.push_descriptors) {
         q36_vk.push_descriptor_set=(PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(q36_vk.device,"vkCmdPushDescriptorSetKHR");
         q36_vk.push_descriptors=q36_vk.push_descriptor_set!=NULL;
-        if (q36_vk.push_descriptors) fprintf(stderr,"q36: Vulkan push descriptors enabled\n");
+        if (q36_vk.push_descriptors) fprintf(stderr,"veyra: Vulkan push descriptors enabled\n");
     }
     vkGetDeviceQueue(q36_vk.device, q36_vk.queue_family, 0, &q36_vk.queue);
 
@@ -4379,17 +4379,17 @@ fail:
 
 static void q36_vk_prof_report(void) {
     fprintf(stderr,
-            "q36: Vulkan prof dispatches=%" PRIu64 " record_ms=%.1f flushes=%" PRIu64 " submit_wait_ms=%.1f weight_upload_bytes=%" PRIu64 "\n",
+            "veyra: Vulkan prof dispatches=%" PRIu64 " record_ms=%.1f flushes=%" PRIu64 " submit_wait_ms=%.1f weight_upload_bytes=%" PRIu64 "\n",
             q36_vk_prof_dispatches,
             (double)q36_vk_prof_record_ns / 1e6,
             q36_vk_prof_flushes,
             (double)q36_vk_prof_submit_ns / 1e6, q36_vk_weight_upload_bytes);
     if (q36_vk_prof_op_n != 0) {
-        fprintf(stderr, "q36: Vulkan op profile\n");
+        fprintf(stderr, "veyra: Vulkan op profile\n");
         for (uint32_t i = 0; i < q36_vk_prof_op_n; i++) {
             const q36_vk_prof_op_row *r = &q36_vk_prof_op_rows[i];
             fprintf(stderr,
-                    "q36:   op %-28s dispatches=%" PRIu64 " flushes=%" PRIu64 " groups=%" PRIu64
+                    "veyra:   op %-28s dispatches=%" PRIu64 " flushes=%" PRIu64 " groups=%" PRIu64
                     " record_ms=%.3f submit_wait_ms=%.3f gpu_ms=%.3f wall_ms=%.3f\n",
                     r->name,
                     r->dispatches,
@@ -4404,12 +4404,12 @@ static void q36_vk_prof_report(void) {
     if (q36_vk_prof_kernel_n != 0) {
         uint64_t total_ns = 0;
         for (uint32_t i = 0; i < q36_vk_prof_kernel_n; i++) total_ns += q36_vk_prof_kernel_rows[i].gpu_ns;
-        fprintf(stderr, "q36: Vulkan kernel GPU time total_ms=%.3f\n", (double)total_ns / 1e6);
+        fprintf(stderr, "veyra: Vulkan kernel GPU time total_ms=%.3f\n", (double)total_ns / 1e6);
         for (uint32_t i = 0; i < q36_vk_prof_kernel_n; i++) {
             const q36_vk_prof_kernel_row *r = &q36_vk_prof_kernel_rows[i];
             const double pct = total_ns ? 100.0 * (double)r->gpu_ns / (double)total_ns : 0.0;
             fprintf(stderr,
-                    "q36:   %-32s dispatches=%" PRIu64 " groups=%" PRIu64 " gpu_ms=%.3f pct=%.1f\n",
+                    "veyra:   %-32s dispatches=%" PRIu64 " groups=%" PRIu64 " gpu_ms=%.3f pct=%.1f\n",
                     r->path,
                     r->dispatches,
                     r->groups,
@@ -5388,7 +5388,7 @@ void q36_gpu_print_memory_report(const char *label) {
         arena_blocks++;
     }
     fprintf(stderr,
-            "q36: Vulkan memory%s%s live=%" PRIu64 " peak=%" PRIu64
+            "veyra: Vulkan memory%s%s live=%" PRIu64 " peak=%" PRIu64
             " arena=%" PRIu64 "/%" PRIu64 " arena_blocks=%u arena_max_slack=%" PRIu64
             " scratch_private=%" PRIu64 " scratch_private_peak=%" PRIu64
             " scratch_private_limit=%" PRIu64
@@ -5434,7 +5434,7 @@ void q36_gpu_prof_report(const char *label) {
     pthread_mutex_lock(&q36_vk_mu);
     (void)q36_vk_flush_reason_unlocked("submit_wait_prof_report");
     pthread_mutex_unlock(&q36_vk_mu);
-    if (label && label[0]) fprintf(stderr, "q36: Vulkan prof label=%s\n", label);
+    if (label && label[0]) fprintf(stderr, "veyra: Vulkan prof label=%s\n", label);
     q36_vk_prof_report();
 }
 
@@ -10930,7 +10930,7 @@ static int q36_vk_moe_matvec(q36_gpu_tensor *out,
         }
         q36_vk_moe_bank_cache = false;
         pthread_mutex_unlock(&q36_vk_mu);
-        fprintf(stderr, "q36: Vulkan expert bank cache exhausted device memory, "
+        fprintf(stderr, "veyra: Vulkan expert bank cache exhausted device memory, "
                         "falling back to per-call expert staging\n");
     }
 

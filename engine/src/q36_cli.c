@@ -84,16 +84,16 @@ static void cli_interrupt_clear(void) {
 
 static void usage(FILE *fp) {
     fprintf(fp,
-        "Usage: q36 [(-p PROMPT | --prompt-file FILE)] [options]\n"
+        "Usage: veyra run [(-p PROMPT | --prompt-file FILE)] [options]\n"
         "\n"
         "Invocation modes:\n"
-        "  q36\n"
-        "      Start the interactive chat prompt with a session backend: q36>\n"
-        "  q36 -p TEXT\n"
+        "  veyra run\n"
+        "      Start the interactive chat prompt with a session backend: veyra>\n"
+        "  veyra run -p TEXT\n"
         "      Run one prompt and exit.\n"
-        "  q36 --prompt-file FILE\n"
+        "  veyra run --prompt-file FILE\n"
         "      Run one prompt read from FILE and exit. Useful for long prompts.\n"
-        "  q36 --perplexity-file FILE\n"
+        "  veyra run --perplexity-file FILE\n"
         "      Score raw text and print log perplexity (avg_nll) and perplexity (ppl).\n"
         "      Use the first 32 tokens as context, then score up to -n more within --ctx.\n"
         "  --perplexity-all\n"
@@ -201,7 +201,7 @@ static void usage(FILE *fp) {
         "  /quit, /exit\n"
         "      Leave the interactive prompt.\n"
         "  Ctrl+C\n"
-        "      Stop the current generation and return to q36> without exiting.\n"
+        "      Stop the current generation and return to veyra> without exiting.\n"
         "\n"
         "Diagnostics:\n"
         "  --inspect\n"
@@ -236,9 +236,9 @@ static void usage(FILE *fp) {
         "      Compare CPU and GPU graph logits for the full prompt.\n"
         "\n"
         "Normal CLI commands:\n"
-        "  ./q36\n"
-        "  ./q36 -p \"Scrivi una storia su una papera scansafatiche\"\n"
-        "  ./q36 --think-max --prompt-file prompt.txt --ctx 98304\n"
+        "  veyra run\n"
+        "  veyra run -p \"Explain memory mapping in two sentences\"\n"
+        "  veyra run --think-max --prompt-file prompt.txt --ctx 98304\n"
         "\n"
         "Notes:\n"
         "  The CLI keeps KV cache state across interactive turns on session backends.\n"
@@ -254,7 +254,7 @@ static int parse_int(const char *s, const char *opt) {
     char *end = NULL;
     long v = strtol(s, &end, 10);
     if (s[0] == '\0' || *end != '\0' || v <= 0 || v > INT32_MAX) {
-        fprintf(stderr, "q36: invalid value for %s: %s\n", opt, s);
+        fprintf(stderr, "veyra: invalid value for %s: %s\n", opt, s);
         exit(2);
     }
     return (int)v;
@@ -264,7 +264,7 @@ static int parse_nonnegative_int(const char *s, const char *opt) {
     char *end = NULL;
     long v = strtol(s, &end, 10);
     if (s[0] == '\0' || *end != '\0' || v < 0 || v > INT32_MAX) {
-        fprintf(stderr, "q36: invalid value for %s: %s\n", opt, s);
+        fprintf(stderr, "veyra: invalid value for %s: %s\n", opt, s);
         exit(2);
     }
     return (int)v;
@@ -274,7 +274,7 @@ static uint64_t parse_u64(const char *s, const char *opt) {
     char *end = NULL;
     unsigned long long v = strtoull(s, &end, 10);
     if (s[0] == '\0' || *end != '\0' || v == 0) {
-        fprintf(stderr, "q36: invalid value for %s: %s\n", opt, s);
+        fprintf(stderr, "veyra: invalid value for %s: %s\n", opt, s);
         exit(2);
     }
     return (uint64_t)v;
@@ -284,7 +284,7 @@ static float parse_float_range(const char *s, const char *opt, float min, float 
     char *end = NULL;
     float v = strtof(s, &end);
     if (s[0] == '\0' || *end != '\0' || !isfinite(v) || v < min || v > max) {
-        fprintf(stderr, "q36: invalid value for %s: %s\n", opt, s);
+        fprintf(stderr, "veyra: invalid value for %s: %s\n", opt, s);
         exit(2);
     }
     return v;
@@ -294,8 +294,8 @@ static q36_backend parse_backend(const char *s) {
     if (!strcmp(s, "metal")) return Q36_BACKEND_METAL;
     if (!strcmp(s, "vulkan")) return Q36_BACKEND_VULKAN;
     if (!strcmp(s, "cpu")) return Q36_BACKEND_CPU;
-    fprintf(stderr, "q36: invalid backend: %s\n", s);
-    fprintf(stderr, "q36: valid backends are: metal, vulkan, cpu\n");
+    fprintf(stderr, "veyra: invalid backend: %s\n", s);
+    fprintf(stderr, "veyra: valid backends are: metal, vulkan, cpu\n");
     exit(2);
 }
 
@@ -321,7 +321,7 @@ static void log_context_memory(q36_backend backend, int ctx_size,
     const char *bright_green = color ? "\x1b[1;32m" : "";
     const char *reset = color ? "\x1b[0m" : "";
     fprintf(stderr,
-            "%sq36: memory: KV %.2f GiB (raw %.2f + compressed %.2f) "
+            "%sveyra: memory: KV %.2f GiB (raw %.2f + compressed %.2f) "
             "+ buffers %.2f GiB = %s%.2f GiB context%s\n",
             green,
             (double)kv_bytes / 1073741824.0,
@@ -332,7 +332,7 @@ static void log_context_memory(q36_backend backend, int ctx_size,
             (double)m.total_bytes / 1073741824.0,
             reset);
     fprintf(stderr,
-            "%sq36: memory detail: ctx=%d prefill_cap=%u raw_kv_rows=%u "
+            "%sveyra: memory detail: ctx=%d prefill_cap=%u raw_kv_rows=%u "
             "compressed_kv_rows=%u backend=%s%s\n",
             green,
             ctx_size,
@@ -368,7 +368,7 @@ static void cli_warn_think_max_downgraded(const cli_generation_options *gen, con
     if (!cli_think_max_downgraded(gen)) return;
     q36_log(stderr,
         Q36_LOG_WARNING,
-        "q36: warning: %s needs --ctx >= %u; ctx=%d uses normal thinking instead\n",
+        "veyra: warning: %s needs --ctx >= %u; ctx=%d uses normal thinking instead\n",
         name,
         q36_think_max_min_context(),
         gen->ctx_size);
@@ -600,7 +600,7 @@ static void build_prompt(q36_engine *engine, const cli_generation_options *gen, 
         is_rendered_chat_prompt(prompt);
     if (rendered) {
         if (gen->prefix.count) {
-            fprintf(stderr,"q36: --prefix-file cannot accompany an already-rendered prompt\n");
+            fprintf(stderr,"veyra: --prefix-file cannot accompany an already-rendered prompt\n");
             exit(2);
         }
         q36_tokenize_rendered_chat(engine, gen->prompt, out);
@@ -676,12 +676,12 @@ static int decode_reply(q36_engine *engine, const cli_config *cfg, q36_session *
                                                        err,
                                                        sizeof(err));
             if (ntok < 0) {
-                fprintf(stderr, "q36: decode failed: %s\n", err);
+                fprintf(stderr, "veyra: decode failed: %s\n", err);
                 return -1;
             }
         } else {
             if (eval_generated(session, cfg, token, generated + 1, err, sizeof(err)) != 0) {
-                fprintf(stderr, "q36: decode failed: %s\n", err);
+                fprintf(stderr, "veyra: decode failed: %s\n", err);
                 return -1;
             }
             toks[0] = token;
@@ -707,7 +707,7 @@ static int decode_reply(q36_engine *engine, const cli_config *cfg, q36_session *
 static int run_sampled_generation(q36_engine *engine, const cli_config *cfg, const q36_tokens *prompt) {
     q36_session *session = NULL;
     if (q36_session_create(&session, engine, cfg->gen.ctx_size) != 0) {
-        fprintf(stderr, "q36: sampled CLI generation requires a session backend\n");
+        fprintf(stderr, "veyra: sampled CLI generation requires a session backend\n");
         return 1;
     }
 
@@ -731,7 +731,7 @@ static int run_sampled_generation(q36_engine *engine, const cli_config *cfg, con
     q36_session_set_progress(session, cli_prefill_progress_cb, &progress);
     if (q36_session_sync(session, prompt, err, sizeof(err)) != 0) {
         q36_session_set_progress(session, NULL, NULL);
-        fprintf(stderr, "q36: prompt processing failed: %s\n", err);
+        fprintf(stderr, "veyra: prompt processing failed: %s\n", err);
         q36_session_free(session);
         return 1;
     }
@@ -753,7 +753,7 @@ static int run_sampled_generation(q36_engine *engine, const cli_config *cfg, con
     const double decode_s = t_decode1 - t_decode0;
     q36_log(stderr,
             Q36_LOG_TIMING,
-            "q36: prefill: %.2f t/s, generation: %.2f t/s\n",
+            "veyra: prefill: %.2f t/s, generation: %.2f t/s\n",
             prefill_s > 0.0 ? (double)prompt->len / prefill_s : 0.0,
             decode_s > 0.0 ? (double)generated / decode_s : 0.0);
 
@@ -831,7 +831,7 @@ static void json_write_token(FILE *fp, q36_engine *engine, int token) {
 static int run_logprob_dump(q36_engine *engine, const cli_config *cfg, const q36_tokens *prompt) {
     q36_session *session = NULL;
     if (q36_session_create(&session, engine, cfg->gen.ctx_size) != 0) {
-        fprintf(stderr, "q36: --dump-logprobs requires a session backend\n");
+        fprintf(stderr, "veyra: --dump-logprobs requires a session backend\n");
         return 1;
     }
 
@@ -844,7 +844,7 @@ static int run_logprob_dump(q36_engine *engine, const cli_config *cfg, const q36
     q36_session_set_progress(session, cli_prefill_progress_cb, &progress);
     if (q36_session_sync(session, prompt, err, sizeof(err)) != 0) {
         q36_session_set_progress(session, NULL, NULL);
-        fprintf(stderr, "q36: prompt processing failed: %s\n", err);
+        fprintf(stderr, "veyra: prompt processing failed: %s\n", err);
         q36_session_free(session);
         return 1;
     }
@@ -852,7 +852,7 @@ static int run_logprob_dump(q36_engine *engine, const cli_config *cfg, const q36
 
     FILE *fp = fopen(cfg->gen.dump_logprobs_path, "wb");
     if (!fp) {
-        fprintf(stderr, "q36: failed to open --dump-logprobs file: %s\n", cfg->gen.dump_logprobs_path);
+        fprintf(stderr, "veyra: failed to open --dump-logprobs file: %s\n", cfg->gen.dump_logprobs_path);
         q36_session_free(session);
         return 1;
     }
@@ -866,7 +866,7 @@ static int run_logprob_dump(q36_engine *engine, const cli_config *cfg, const q36
         return 1;
     }
 
-    fprintf(fp, "{\n  \"source\":\"q36\",\n  \"prompt_tokens\":%d,\n  \"ctx\":%d,\n  \"top_k\":%d,\n  \"steps\":[\n",
+    fprintf(fp, "{\n  \"source\":\"veyra\",\n  \"prompt_tokens\":%d,\n  \"ctx\":%d,\n  \"top_k\":%d,\n  \"steps\":[\n",
             prompt->len, cfg->gen.ctx_size, k);
     int generated = 0;
     int max_tokens = cfg->gen.n_predict;
@@ -890,7 +890,7 @@ static int run_logprob_dump(q36_engine *engine, const cli_config *cfg, const q36
 
         if (token == q36_token_eos(engine)) break;
         if (eval_generated(session, cfg, token, generated + 1, err, sizeof(err)) != 0) {
-            fprintf(stderr, "q36: decode failed while dumping logprobs: %s\n", err);
+            fprintf(stderr, "veyra: decode failed while dumping logprobs: %s\n", err);
             free(scores);
             fclose(fp);
             q36_session_free(session);
@@ -899,7 +899,7 @@ static int run_logprob_dump(q36_engine *engine, const cli_config *cfg, const q36
     }
     fputs("\n  ]\n}\n", fp);
     if (fclose(fp) != 0) {
-        fprintf(stderr, "q36: failed to close --dump-logprobs file: %s\n", cfg->gen.dump_logprobs_path);
+        fprintf(stderr, "veyra: failed to close --dump-logprobs file: %s\n", cfg->gen.dump_logprobs_path);
         free(scores);
         q36_session_free(session);
         return 1;
@@ -914,7 +914,7 @@ static int run_perplexity_file(q36_engine *engine, const cli_config *cfg) {
     char *text = read_prompt_file(cfg->gen.perplexity_file, false, &size);
     if (!text) return 1;
     if (memchr(text, '\0', size)) {
-        fprintf(stderr, "q36: embedded NUL in --perplexity-file\n");
+        fprintf(stderr, "veyra: embedded NUL in --perplexity-file\n");
         free(text);
         return 1;
     }
@@ -926,7 +926,7 @@ static int run_perplexity_file(q36_engine *engine, const cli_config *cfg) {
     int rc = 1;
     const int prefix_len = CLI_PERPLEXITY_PREFIX;
     if (tokens.len <= prefix_len) {
-        fprintf(stderr, "q36: --perplexity-file needs more than %d tokens\n", prefix_len);
+        fprintf(stderr, "veyra: --perplexity-file needs more than %d tokens\n", prefix_len);
         goto done;
     }
     int available = tokens.len - prefix_len;
@@ -935,13 +935,13 @@ static int run_perplexity_file(q36_engine *engine, const cli_config *cfg) {
     if (scored > cfg->gen.n_predict) scored = cfg->gen.n_predict;
     if (!cfg->gen.perplexity_all && scored > capacity) scored = capacity;
     if (scored < available) {
-        fprintf(stderr, "q36: scoring %d of %d tokens after the %d-token prefix "
+        fprintf(stderr, "veyra: scoring %d of %d tokens after the %d-token prefix "
                         "(limited by %s)\n", scored, available, prefix_len,
                         cfg->gen.perplexity_all ? "-n" : "-n or --ctx");
     }
 
     if (q36_session_create(&session, engine, cfg->gen.ctx_size) != 0) {
-        fprintf(stderr, "q36: failed to create a perplexity scoring session\n");
+        fprintf(stderr, "veyra: failed to create a perplexity scoring session\n");
         goto done;
     }
     double nll = 0.0;
@@ -957,27 +957,27 @@ static int run_perplexity_file(q36_engine *engine, const cli_config *cfg) {
             q36_session_invalidate(session);
             if (cfg->gen.steering_fade && q36_session_set_directional_steering_ffn(
                     session, cfg->engine.directional_steering_ffn)) {
-                fprintf(stderr, "q36: cannot reset FFN steering\n");
+                fprintf(stderr, "veyra: cannot reset FFN steering\n");
                 goto done;
             }
         }
         if (q36_session_sync(session, &prefix, err, sizeof(err)) != 0) {
-            fprintf(stderr, "q36: perplexity prefill failed at token %d: %s\n", start, err);
+            fprintf(stderr, "veyra: perplexity prefill failed at token %d: %s\n", start, err);
             goto done;
         }
         for (int j = 0; j < count; j++) {
             int i = start + prefix_len + j;
             double logprob;
             if (!q36_session_token_logprob(session, tokens.v[i], &logprob) || !isfinite(logprob)) {
-                fprintf(stderr, "q36: failed to score token %d\n", i);
+                fprintf(stderr, "veyra: failed to score token %d\n", i);
                 goto done;
             }
             nll -= logprob;
             int done_count = start + j + 1;
             if (done_count % 256 == 0 || done_count == scored)
-                fprintf(stderr, "q36: perplexity scored %d/%d\n", done_count, scored);
+                fprintf(stderr, "veyra: perplexity scored %d/%d\n", done_count, scored);
             if (j + 1 < count && eval_generated(session, cfg, tokens.v[i], j + 1, err, sizeof(err)) != 0) {
-                fprintf(stderr, "q36: perplexity decode failed at token %d: %s\n", i, err);
+                fprintf(stderr, "veyra: perplexity decode failed at token %d: %s\n", i, err);
                 goto done;
             }
         }
@@ -1045,7 +1045,7 @@ static int run_generation(q36_engine *engine, const cli_config *cfg) {
 
     if (diagnostic) {
         if (rc == 0) {
-            fprintf(stderr, "q36: diagnostic run completed on the %s path.\n",
+            fprintf(stderr, "veyra: diagnostic run completed on the %s path.\n",
                     q36_backend_name(cfg->engine.backend));
         }
     } else if (cfg->gen.inject || cfg->gen.steering_fade || cfg->gen.temperature > 0.0f ||
@@ -1105,7 +1105,7 @@ static void print_repl_help(void) {
 static void history_file_path(char *buf, size_t len) {
     const char *home = getenv("HOME");
     if (!home || !home[0]) home = ".";
-    snprintf(buf, len, "%s/.q36_history", home);
+    snprintf(buf, len, "%s/.veyra_history", home);
 }
 
 typedef struct {
@@ -1153,7 +1153,7 @@ static void tokens_insert(q36_tokens *dst, int pos, const q36_tokens *src) {
         dst->cap = dst->cap ? dst->cap * 2 : 64;
         int *next = realloc(dst->v, (size_t)dst->cap * sizeof(dst->v[0]));
         if (!next) {
-            perror("q36: realloc");
+            perror("veyra: realloc");
             exit(1);
         }
         dst->v = next;
@@ -1198,7 +1198,7 @@ static void repl_chat_apply_max_prefix(q36_engine *engine, repl_chat *chat, bool
 static int repl_chat_create_session(q36_engine *engine, repl_chat *chat, int ctx_size) {
     q36_session *session = NULL;
     if (q36_session_create(&session, engine, ctx_size) != 0) {
-        fprintf(stderr, "q36: interactive chat KV cache requires a session backend\n");
+        fprintf(stderr, "veyra: interactive chat KV cache requires a session backend\n");
         return 1;
     }
     if (chat->session) q36_session_free(chat->session);
@@ -1216,7 +1216,7 @@ static int repl_chat_prefill_prefix(repl_chat *chat) {
     q36_session_set_progress(chat->session, cli_prefill_progress_cb, &progress);
     int rc = q36_session_sync(chat->session, &chat->transcript, err, sizeof(err));
     q36_session_set_progress(chat->session, NULL, NULL);
-    if (rc) fprintf(stderr, "q36: prefix prefill failed: %s\n", err);
+    if (rc) fprintf(stderr, "veyra: prefix prefill failed: %s\n", err);
     return rc;
 }
 
@@ -1291,7 +1291,7 @@ static int repl_chat_set_ctx(q36_engine *engine, repl_chat *chat, int ctx_size) 
 static int run_chat_turn(q36_engine *engine, cli_config *cfg, repl_chat *chat,
                          const char *user_text, q36_vision_embedding *image) {
     if (!chat->session) {
-        fprintf(stderr, "q36: no active interactive KV cache\n");
+        fprintf(stderr, "veyra: no active interactive KV cache\n");
         return 1;
     }
 
@@ -1309,7 +1309,7 @@ static int run_chat_turn(q36_engine *engine, cli_config *cfg, repl_chat *chat,
                 span, image, err, sizeof(err))) {
             repl_chat_trim_images(chat, rollback_images);
             chat->transcript.len = rollback_len;
-            fprintf(stderr, "q36: failed to add image: %s\n",
+            fprintf(stderr, "veyra: failed to add image: %s\n",
                     err[0] ? err : "out of memory");
             return 1;
         }
@@ -1345,7 +1345,7 @@ static int run_chat_turn(q36_engine *engine, cli_config *cfg, repl_chat *chat,
         chat->thinking_enabled = old_thinking;
         repl_chat_apply_max_prefix(engine, chat,
                                    repl_chat_think_mode(chat) == Q36_THINK_MAX);
-        fprintf(stderr, "q36: prompt processing failed: %s\n", err);
+        fprintf(stderr, "veyra: prompt processing failed: %s\n", err);
         return 1;
     }
     q36_session_set_progress(chat->session, NULL, NULL);
@@ -1381,7 +1381,7 @@ static int run_chat_turn(q36_engine *engine, cli_config *cfg, repl_chat *chat,
     if (interrupted) cli_interrupt_clear();
     q36_log(stderr,
             Q36_LOG_TIMING,
-            "q36: prefill: %.2f t/s, generation: %.2f t/s\n",
+            "veyra: prefill: %.2f t/s, generation: %.2f t/s\n",
             prefill_s > 0.0 ? (double)suffix / prefill_s : 0.0,
             decode_s > 0.0 ? (double)generated / decode_s : 0.0);
     return 0;
@@ -1419,7 +1419,7 @@ static int run_repl(q36_engine *engine, cli_config *cfg) {
     int rc = 0;
     for (;;) {
         errno = 0;
-        char *line = linenoise("q36> ");
+        char *line = linenoise("veyra> ");
         if (!line) {
             if (errno == EAGAIN || cli_interrupt_requested()) {
                 cli_interrupt_clear();
@@ -1463,7 +1463,7 @@ static int run_repl(q36_engine *engine, cli_config *cfg) {
                 float scale = strtof(arg, &end);
                 if (*end || errno == ERANGE || !isfinite(scale) ||
                     scale < -100.0f || scale > 100.0f) {
-                    fprintf(stderr, "q36: /steer must be between -100 and 100\n");
+                    fprintf(stderr, "veyra: /steer must be between -100 and 100\n");
                 } else if (q36_session_set_directional_steering_ffn(
                                chat.session, scale) == 0) {
                     cfg->engine.directional_steering_ffn = scale;
@@ -1473,11 +1473,11 @@ static int run_repl(q36_engine *engine, cli_config *cfg) {
         } else if (!strncmp(cmd, "/ctx", 4) && (cmd[4] == '\0' || isspace((unsigned char)cmd[4]))) {
             char *arg = trim_inplace(cmd + 4);
             if (!arg[0]) {
-                fprintf(stderr, "q36: /ctx needs a positive integer\n");
+                fprintf(stderr, "veyra: /ctx needs a positive integer\n");
             } else {
                 int ctx_size = parse_int(arg, "/ctx");
                 if (ctx_size > Q36_CONTEXT_MAX) {
-                    fprintf(stderr, "q36: /ctx must not exceed %d\n", Q36_CONTEXT_MAX);
+                    fprintf(stderr, "veyra: /ctx must not exceed %d\n", Q36_CONTEXT_MAX);
                 } else {
                     cfg->gen.ctx_size = ctx_size;
                     log_context_memory(cfg->engine.backend, cfg->gen.ctx_size,
@@ -1522,22 +1522,22 @@ static int run_repl(q36_engine *engine, cli_config *cfg) {
                 home_dir && home_dir[0]) {
                 int len = snprintf(expanded, sizeof(expanded), "%s%s", home_dir, path + 1);
                 if (len < 0 || len >= (int)sizeof(expanded)) {
-                    fprintf(stderr, "q36: /read path is too long\n");
+                    fprintf(stderr, "veyra: /read path is too long\n");
                     linenoiseFree(line);
                     continue;
                 }
                 path = expanded;
             }
             if (!path[0]) {
-                fprintf(stderr, "q36: /read needs a file path\n");
+                fprintf(stderr, "veyra: /read needs a file path\n");
             } else if (cli_file_has_image_magic(path)) {
                 q36_vision_embedding image = {0};
                 char image_err[256] = {0};
                 if (!q36_engine_vision_encode_file(engine, path, &image,
                                                    image_err, sizeof(image_err))) {
-                    fprintf(stderr, "q36: /read image failed: %s\n", image_err);
+                    fprintf(stderr, "veyra: /read image failed: %s\n", image_err);
                 } else {
-                    fprintf(stderr, "q36: image %ux%u, %u image tokens\n",
+                    fprintf(stderr, "veyra: image %ux%u, %u image tokens\n",
                             image.width, image.height, image.token_count);
                     rc = run_chat_turn(engine, cfg, &chat, user_prompt, &image);
                     q36_vision_embedding_free(&image);
@@ -1550,8 +1550,8 @@ static int run_repl(q36_engine *engine, cli_config *cfg) {
                 }
             }
         } else if (cmd[0] == '/') {
-            fprintf(stderr, "q36: unknown command: %s\n", cmd);
-            fprintf(stderr, "q36: type /help for commands\n");
+            fprintf(stderr, "veyra: unknown command: %s\n", cmd);
+            fprintf(stderr, "veyra: type /help for commands\n");
         } else {
             rc = run_chat_turn(engine, cfg, &chat, cmd, NULL);
         }
@@ -1564,7 +1564,7 @@ static int run_repl(q36_engine *engine, cli_config *cfg) {
 
 static const char *need_arg(int *i, int argc, char **argv, const char *opt) {
     if (*i + 1 >= argc) {
-        fprintf(stderr, "q36: missing value for %s\n", opt);
+        fprintf(stderr, "veyra: missing value for %s\n", opt);
         exit(2);
     }
     return argv[++(*i)];
@@ -1573,19 +1573,19 @@ static const char *need_arg(int *i, int argc, char **argv, const char *opt) {
 static char *read_prompt_file(const char *path, bool fatal, size_t *size) {
     FILE *fp = fopen(path, "rb");
     if (!fp) {
-        fprintf(stderr, "q36: failed to open prompt file: %s\n", path);
+        fprintf(stderr, "veyra: failed to open prompt file: %s\n", path);
         if (fatal) exit(2);
         return NULL;
     }
     if (fseek(fp, 0, SEEK_END) != 0) {
-        fprintf(stderr, "q36: failed to seek prompt file: %s\n", path);
+        fprintf(stderr, "veyra: failed to seek prompt file: %s\n", path);
         fclose(fp);
         if (fatal) exit(2);
         return NULL;
     }
     long len = ftell(fp);
     if (len < 0) {
-        fprintf(stderr, "q36: failed to size prompt file: %s\n", path);
+        fprintf(stderr, "veyra: failed to size prompt file: %s\n", path);
         fclose(fp);
         if (fatal) exit(2);
         return NULL;
@@ -1594,21 +1594,21 @@ static char *read_prompt_file(const char *path, bool fatal, size_t *size) {
 
     char *buf = malloc((size_t)len + 1);
     if (!buf) {
-        fprintf(stderr, "q36: out of memory reading prompt file: %s\n", path);
+        fprintf(stderr, "veyra: out of memory reading prompt file: %s\n", path);
         fclose(fp);
         if (fatal) exit(2);
         return NULL;
     }
     size_t nread = fread(buf, 1, (size_t)len, fp);
     if (nread != (size_t)len) {
-        fprintf(stderr, "q36: failed to read prompt file: %s\n", path);
+        fprintf(stderr, "veyra: failed to read prompt file: %s\n", path);
         free(buf);
         fclose(fp);
         if (fatal) exit(2);
         return NULL;
     }
     if (fclose(fp) != 0) {
-        fprintf(stderr, "q36: failed to close prompt file: %s\n", path);
+        fprintf(stderr, "veyra: failed to close prompt file: %s\n", path);
         free(buf);
         if (fatal) exit(2);
         return NULL;
@@ -1648,7 +1648,7 @@ static cli_config parse_options(int argc, char **argv) {
         char dist_err[256] = {0};
         int dist_parse = q36_dist_parse_cli_arg(arg, &i, argc, argv,
                 &c.engine.distributed, dist_err, sizeof(dist_err));
-        if (dist_parse < 0) { fprintf(stderr, "q36: %s\n", dist_err); exit(2); }
+        if (dist_parse < 0) { fprintf(stderr, "veyra: %s\n", dist_err); exit(2); }
         if (dist_parse > 0) continue;
         if (!strcmp(arg, "-h") || !strcmp(arg, "--help")) {
             usage(stdout);
@@ -1656,13 +1656,13 @@ static cli_config parse_options(int argc, char **argv) {
             exit(0);
         } else if (!strcmp(arg, "-p") || !strcmp(arg, "--prompt")) {
             if (c.gen.prompt) {
-                fprintf(stderr, "q36: specify only one prompt source\n");
+                fprintf(stderr, "veyra: specify only one prompt source\n");
                 exit(2);
             }
             c.gen.prompt = need_arg(&i, argc, argv, arg);
         } else if (!strcmp(arg, "--prompt-file")) {
             if (c.gen.prompt) {
-                fprintf(stderr, "q36: specify only one prompt source\n");
+                fprintf(stderr, "veyra: specify only one prompt source\n");
                 exit(2);
             }
             c.prompt_owned = read_prompt_file(need_arg(&i, argc, argv, arg), true, NULL);
@@ -1701,13 +1701,13 @@ static cli_config parse_options(int argc, char **argv) {
             c.gen.ctx_size = parse_int(need_arg(&i, argc, argv, arg), arg);
         } else if (!strcmp(arg, "-ctk") || !strcmp(arg, "--cache-type-k")) {
             if (!q36_parse_kv_cache_type(need_arg(&i, argc, argv, arg), &c.engine.cache_type_k)) {
-                fprintf(stderr, "q36: invalid cache type for %s\n", arg);
+                fprintf(stderr, "veyra: invalid cache type for %s\n", arg);
                 exit(2);
             }
             cache_type_k_set = true;
         } else if (!strcmp(arg, "-ctv") || !strcmp(arg, "--cache-type-v")) {
             if (!q36_parse_kv_cache_type(need_arg(&i, argc, argv, arg), &c.engine.cache_type_v)) {
-                fprintf(stderr, "q36: invalid cache type for %s\n", arg);
+                fprintf(stderr, "veyra: invalid cache type for %s\n", arg);
                 exit(2);
             }
             cache_type_v_set = true;
@@ -1735,7 +1735,7 @@ static cli_config parse_options(int argc, char **argv) {
             if (!q36_parse_streaming_cache_experts_arg(
                     need_arg(&i, argc, argv, arg), &experts, &bytes)) {
                 fprintf(stderr,
-                        "q36: --ssd-streaming-cache-experts must be a positive count or <number>GB\n");
+                        "veyra: --ssd-streaming-cache-experts must be a positive count or <number>GB\n");
                 exit(2);
             }
             c.engine.ssd_streaming_cache_experts = experts;
@@ -1748,7 +1748,7 @@ static cli_config parse_options(int argc, char **argv) {
         } else if (!strcmp(arg, "--ssd-streaming-preload-experts")) {
             int v = parse_int(need_arg(&i, argc, argv, arg), arg);
             if (v <= 0) {
-                fprintf(stderr, "q36: --ssd-streaming-preload-experts must be positive\n");
+                fprintf(stderr, "veyra: --ssd-streaming-preload-experts must be positive\n");
                 exit(2);
             }
             c.engine.ssd_streaming_preload_experts = (uint32_t)v;
@@ -1756,13 +1756,13 @@ static cli_config parse_options(int argc, char **argv) {
             if (!q36_parse_gib_arg(need_arg(&i, argc, argv, arg),
                                    &c.engine.simulate_used_memory_bytes)) {
                 fprintf(stderr,
-                        "q36: --simulate-used-memory must be a positive GiB value, e.g. 64GB\n");
+                        "veyra: --simulate-used-memory must be a positive GiB value, e.g. 64GB\n");
                 exit(2);
             }
         } else if (!strcmp(arg, "--prefill-chunk")) {
             int v = parse_int(need_arg(&i, argc, argv, arg), arg);
             if (v <= 0) {
-                fprintf(stderr, "q36: --prefill-chunk must be positive\n");
+                fprintf(stderr, "veyra: --prefill-chunk must be positive\n");
                 exit(2);
             }
             c.engine.prefill_chunk = (uint32_t)v;
@@ -1841,9 +1841,9 @@ static cli_config parse_options(int argc, char **argv) {
         } else if (
                    !strcmp(arg, "--cuda")) {
 #ifdef Q36_METAL
-            fprintf(stderr, "q36: %s is not supported; use --metal or --cpu\n", arg);
+            fprintf(stderr, "veyra: %s is not supported; use --metal or --cpu\n", arg);
 #else
-            fprintf(stderr, "q36: %s is not supported; use --vulkan or --cpu\n", arg);
+            fprintf(stderr, "veyra: %s is not supported; use --vulkan or --cpu\n", arg);
 #endif
             exit(2);
         } else if (
@@ -1853,17 +1853,17 @@ static cli_config parse_options(int argc, char **argv) {
                    !strcmp(arg, "--metal-graph-prompt-test") ||
 #endif
                    !strcmp(arg, "--metal-graph-generate")) {
-            fprintf(stderr, "q36: Metal graph flags were renamed to Vulkan graph flags\n");
+            fprintf(stderr, "veyra: Metal graph flags were renamed to Vulkan graph flags\n");
             exit(2);
         } else if (!strcmp(arg, "--inspect")) {
             c.inspect = true;
         } else if (!strcmp(arg, "--warm-weights")) {
             c.engine.warm_weights = true;
         } else if (!strcmp(arg, "--server")) {
-            fprintf(stderr, "q36: use q36-server for the HTTP server\n");
+            fprintf(stderr, "veyra: use veyrad for the HTTP server\n");
             exit(2);
         } else {
-            fprintf(stderr, "q36: unknown option: %s\n", arg);
+            fprintf(stderr, "veyra: unknown option: %s\n", arg);
             usage(stderr);
             exit(2);
         }
@@ -1873,7 +1873,7 @@ static cli_config parse_options(int argc, char **argv) {
     c.gen.mtp_opportunistic = mtp_opportunistic < 0 ?
         c.engine.mtp_path && c.engine.mtp_draft_tokens > 1 : mtp_opportunistic;
     if (c.gen.mtp_opportunistic && (!c.engine.mtp_path || c.engine.mtp_draft_tokens <= 1)) {
-        fprintf(stderr, "q36: --mtp-opportunistic requires --mtp [FILE] and --mtp-draft > 1\n");
+        fprintf(stderr, "veyra: --mtp-opportunistic requires --mtp [FILE] and --mtp-draft > 1\n");
         exit(2);
     }
     if (c.engine.directional_steering_file && !directional_steering_scale_set) {
@@ -1881,40 +1881,40 @@ static cli_config parse_options(int argc, char **argv) {
     }
     if (c.gen.steering_fade && (!c.engine.directional_steering_file ||
                                 !*c.engine.directional_steering_file)) {
-        fprintf(stderr, "q36: --dir-steering-fade requires --dir-steering-file\n");
+        fprintf(stderr, "veyra: --dir-steering-fade requires --dir-steering-file\n");
         exit(2);
     }
     if (c.gen.inject && (c.gen.perplexity_file || c.gen.dump_tokens ||
                          c.engine.distributed.role == Q36_DISTRIBUTED_WORKER)) {
-        fprintf(stderr, "q36: --inject requires a generation prompt\n");
+        fprintf(stderr, "veyra: --inject requires a generation prompt\n");
         exit(2);
     }
     if (c.gen.ctx_size > Q36_CONTEXT_MAX) {
-        fprintf(stderr, "q36: --ctx must not exceed %d\n", Q36_CONTEXT_MAX);
+        fprintf(stderr, "veyra: --ctx must not exceed %d\n", Q36_CONTEXT_MAX);
         exit(2);
     }
     if (c.gen.perplexity_all && !c.gen.perplexity_file) {
-        fprintf(stderr, "q36: --perplexity-all requires --perplexity-file\n");
+        fprintf(stderr, "veyra: --perplexity-all requires --perplexity-file\n");
         exit(2);
     }
     if (!c.gen.n_predict) c.gen.n_predict = c.gen.perplexity_all ? INT_MAX : 50000;
     if (c.gen.perplexity_file) {
         if (c.gen.prompt || c.gen.prefix.count) {
-            fprintf(stderr, "q36: --perplexity-file does not use -p, --prompt-file, or --prefix-file\n");
+            fprintf(stderr, "veyra: --perplexity-file does not use -p, --prompt-file, or --prefix-file\n");
             exit(2);
         }
         if (c.gen.ctx_size <= CLI_PERPLEXITY_PREFIX) {
-            fprintf(stderr, "q36: --perplexity-file requires --ctx greater than %d\n", CLI_PERPLEXITY_PREFIX);
+            fprintf(stderr, "veyra: --perplexity-file requires --ctx greater than %d\n", CLI_PERPLEXITY_PREFIX);
             exit(2);
         }
         if (c.inspect || c.gen.dump_tokens || c.gen.dump_logprobs_path ||
             c.gen.head_test || c.gen.first_token_test || c.gen.vulkan_graph_test ||
             c.gen.vulkan_graph_full_test || c.gen.vulkan_graph_prompt_test) {
-            fprintf(stderr, "q36: use --perplexity-file as the only diagnostic mode\n");
+            fprintf(stderr, "veyra: use --perplexity-file as the only diagnostic mode\n");
             exit(2);
         }
         if (c.engine.distributed.role == Q36_DISTRIBUTED_WORKER) {
-            fprintf(stderr, "q36: pass --perplexity-file to the pipeline coordinator\n");
+            fprintf(stderr, "veyra: pass --perplexity-file to the pipeline coordinator\n");
             exit(2);
         }
     }
@@ -1924,18 +1924,18 @@ static cli_config parse_options(int argc, char **argv) {
         c.engine.cache_type_v = q36_default_kv_cache_type_v(c.engine.backend, c.engine.ssd_streaming);
 
     if (c.gen.prefix.count && is_rendered_chat_prompt(c.gen.prompt)) {
-        fprintf(stderr, "q36: --prefix-file cannot accompany an already-rendered prompt\n");
+        fprintf(stderr, "veyra: --prefix-file cannot accompany an already-rendered prompt\n");
         exit(2);
     }
     char dist_err[256] = {0};
     if (q36_dist_prepare_engine_options(&c.engine.distributed, &c.engine, dist_err, sizeof(dist_err))) {
-        fprintf(stderr, "q36: %s\n", dist_err);
+        fprintf(stderr, "veyra: %s\n", dist_err);
         exit(2);
     }
     if (q36_dist_enabled(&c.engine.distributed) &&
         (c.gen.head_test || c.gen.first_token_test || c.gen.vulkan_graph_test ||
          c.gen.vulkan_graph_full_test || c.gen.vulkan_graph_prompt_test)) {
-        fprintf(stderr, "q36: whole-model diagnostics are unavailable in pipeline mode\n");
+        fprintf(stderr, "veyra: whole-model diagnostics are unavailable in pipeline mode\n");
         exit(2);
     }
     return c;
@@ -1958,13 +1958,13 @@ int main(int argc, char **argv) {
     cli_config cfg = parse_options(argc, argv);
     if (cfg.gen.dump_tokens) {
         if (cfg.gen.prefix.count) {
-            fprintf(stderr, "q36: --dump-tokens cannot be combined with --prefix-file\n");
+            fprintf(stderr, "veyra: --dump-tokens cannot be combined with --prefix-file\n");
             q36_prompt_prefix_free(&cfg.gen.prefix);
             free(cfg.prompt_owned);
             return 2;
         }
         if (cfg.gen.prompt == NULL) {
-            fprintf(stderr, "q36: --dump-tokens requires -p or --prompt-file\n");
+            fprintf(stderr, "veyra: --dump-tokens requires -p or --prompt-file\n");
             free(cfg.prompt_owned);
             return 2;
         }

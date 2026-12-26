@@ -1221,7 +1221,7 @@ static bool q36_q4_gpu_mtp_proposal(q36_session *s, int excluded, int *proposal)
         const float *values=q36_gpu_tensor_contents_named(logits,"qwen4_mtp_margin");
         if (!values) return false;
         float margin=vy_draft_margin=values[top[0]]-values[top[1]];
-        if (debug) fprintf(stderr,"q36: pipeline draft at %d margin=%.3f token=%d\n",s->checkpoint.len,margin,top[0]);
+        if (debug) fprintf(stderr,"veyra: pipeline draft at %d margin=%.3f token=%d\n",s->checkpoint.len,margin,top[0]);
         if (s->engine->mtp_margin>0 && margin<s->engine->mtp_margin) top[0]=-1;
     }
     if (last && top[0]>=(int)few) top[0]+=moved;
@@ -1364,7 +1364,7 @@ static bool q36_q4_gpu_layer(q36_session *s, q36_q4_gpu *g, uint32_t il,
         !q36_q4_gpu_ffn_input(s,g,il) ||
         !q36_q4_gpu_moe(g,m,l,s,il,true) ||
         !q36_q4_gpu_steer(s,g,il,true)) {
-        fprintf(stderr,"q36: Qwen4 Vulkan failed at layer %u\n",il);
+        fprintf(stderr,"veyra: Qwen4 Vulkan failed at layer %u\n",il);
         return false;
     }
     if (getenv("Q36_Q4_DUMP_PREFIX")) {

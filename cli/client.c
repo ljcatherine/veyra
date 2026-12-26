@@ -1,0 +1,337 @@
+/* veyra status and veyra claude: the side that talks to a server, on this computer, on another one or on a PS5.
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+#include "cli.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <process.h>
+typedef SOCKET sock;
+#define close_sock closesocket
+#else
+#include <netdb.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+typedef int sock;
+#define INVALID_SOCKET (-1)
+#define close_sock close
+#endif
+
+#define DEFAULT_URL "http://127.0.0.1:8081"
+
+struct server { char url[256], host[200], port[8], key[256]; };
+
+static bool parse_url(const char *url, struct server *s) {
+    if (strncmp(url, "http://", 7)) {
+        fprintf(stderr, "veyra: %s is not an http:// address. For https, let a tunnel or a proxy on this computer do the encryption\n", url);
+        return false;
+    }
+    const char *host = url + 7, *end = host + strcspn(host, "/");
+    const char *colon = memchr(host, ':', (size_t)(end - host));
+    const char *stop = colon ? colon : end;
+    snprintf(s->port, sizeof s->port, "%.*s", colon ? (int)(end - colon - 1) : 4, colon ? colon + 1 : "8081");
+    snprintf(s->host, sizeof s->host, "%.*s", (int)(stop - host), host);
+    if (!s->host[0] || atoi(s->port) < 1 || atoi(s->port) > 65535 || (*end == '/' && end[1] && strcmp(end, "/v1") && strcmp(end, "/v1/"))) {
+        fprintf(stderr, "veyra: %s should look like http://192.168.1.20:8081\n", url);
+        return false;
+    }
+    snprintf(s->url, sizeof s->url, "http://%s:%s", s->host, s->port);
+    return true;
+}
+
+/* One GET. Returns the status and the body, to be freed, or 0 with the reason in errno's words. */
+static int get(const struct server *s, const char *path, char **body, const char **why) {
+    *body = NULL;
+#ifdef _WIN32
+    static WSADATA wsa;
+    if (!wsa.wVersion) WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
+    struct addrinfo hints = {.ai_socktype = SOCK_STREAM}, *list = NULL;
+    if (getaddrinfo(s->host, s->port, &hints, &list) || !list) { *why = "the name is not known"; return 0; }
+    sock fd = INVALID_SOCKET;
+    for (struct addrinfo *a = list; a; a = a->ai_next) {
+        fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (fd == INVALID_SOCKET) continue;
+#ifdef _WIN32
+        DWORD limit = 5000;
+#else
+        struct timeval limit = {.tv_sec = 5};
+#endif
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const void *)&limit, sizeof limit);
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const void *)&limit, sizeof limit);
+        if (!connect(fd, a->ai_addr, (int)a->ai_addrlen)) break;
+        close_sock(fd), fd = INVALID_SOCKET;
+    }
+    freeaddrinfo(list);
+    if (fd == INVALID_SOCKET) { *why = "nothing answers there"; return 0; }
+
+    char ask[1024];
+    int n = snprintf(ask, sizeof ask, "GET %s HTTP/1.1\r\nHost: %s:%s\r\n%s%s%sConnection: close\r\n\r\n", path, s->host, s->port,
+                     s->key[0] ? "Authorization: Bearer " : "", s->key, s->key[0] ? "\r\n" : "");
+    size_t used = 0, room = 1 << 16;
+    char *all = malloc(room + 1);
+    if (n < (int)sizeof ask && all && send(fd, ask, n, 0) == n)
+        for (;;) {
+            if (used == room) {
+                if (room >= 8u << 20) break;
+                char *more = realloc(all, (room *= 2) + 1);
+                if (!more) break;
+                all = more;
+            }
+            int got = (int)recv(fd, all + used, (int)(room - used), 0);
+            if (got <= 0) break;
+            used += (size_t)got;
+        }
+    close_sock(fd);
+    if (!all) { *why = "out of memory"; return 0; }
+    all[used] = '\0';
+    int code = 0;
+    char *text = strstr(all, "\r\n\r\n");
+    if (sscanf(all, "HTTP/1.%*c %d", &code) != 1 || !text) { free(all); *why = "the answer is not HTTP, or it did not come in 5 s"; return 0; }
+    text += 4;
+    /* A chunked body: put the pieces together. */
+    bool chunked = false;
+    for (char *line = all; line < text; line = strstr(line, "\r\n") + 2)
+        if (!strncmp(line, "Transfer-Encoding: chunked", 26) || !strncmp(line, "transfer-encoding: chunked", 26)) { chunked = true; break; }
+    if (chunked) {
+        char *from = text, *to = text, *end = all + used;
+        for (;;) {
+            unsigned long size = strtoul(from, &from, 16);
+            char *data = strstr(from, "\r\n");
+            if (!size || !data || data + 2 + size > end) break;
+            memmove(to, data + 2, size);
+            to += size, from = data + 2 + size + 2;
+            if (from >= end) break;
+        }
+        *to = '\0';
+    }
+    *body = malloc(strlen(text) + 1);
+    if (*body) strcpy(*body, text);
+    free(all);
+    return code;
+}
+
+/* The first value of a name in JSON text. Enough for the few flat answers read here, not a parser. */
+static bool json_value(const char *json, const char *name, char *out, size_t room) {
+    char key[64];
+    snprintf(key, sizeof key, "\"%s\"", name);
+    const char *p = json ? strstr(json, key) : NULL;
+    if (!p) return false;
+    p += strlen(key);
+    p += strspn(p, " \t\r\n");
+    if (*p++ != ':') return false;
+    p += strspn(p, " \t\r\n");
+    size_t n = 0;
+    if (*p == '"') { for (p++; *p && *p != '"' && n + 1 < room; p++) { if (*p == '\\' && p[1]) p++; out[n++] = *p; } }
+    else while (*p && !strchr(",}] \t\r\n", *p) && n + 1 < room) out[n++] = *p++;
+    out[n] = '\0';
+    return n > 0;
+}
+
+/* Reads --url and --key-file. Returns how many of the arguments it took, -1 for a mistake. */
+static int server_options(int argc, char **argv, struct server *s) {
+    memset(s, 0, sizeof *s);
+    const char *url = getenv("VEYRA_URL"), *key = getenv("VEYRA_API_KEY");
+    if (!url || !*url) url = DEFAULT_URL;
+    if (key) snprintf(s->key, sizeof s->key, "%s", key);
+    int i = 1;
+    for (; i + 1 < argc; i += 2) {
+        if (!strcmp(argv[i], "--url")) url = argv[i + 1];
+        else if (!strcmp(argv[i], "--key-file")) {
+            FILE *f = fopen(argv[i + 1], "r");
+            if (!f || !fgets(s->key, sizeof s->key, f)) { fprintf(stderr, "veyra: cannot read a key from %s\n", argv[i + 1]); if (f) fclose(f); return -1; }
+            fclose(f);
+            s->key[strcspn(s->key, "\r\n")] = '\0';
+        } else break;
+    }
+    return parse_url(url, s) ? i - 1 : -1;
+}
+
+struct served { char model[256], engine[32], version[32]; long context; };
+
+/* What a server runs: veyrad says it in /health, the app on a PS5 (llama.cpp) in /v1/models and /props. */
+static bool ask_server(const struct server *s, struct served *m, bool *busy) {
+    char *body, number[32];
+    const char *why = "";
+    memset(m, 0, sizeof *m), *busy = false;
+    int code = get(s, "/health", &body, &why);
+    if (!code) {
+        fprintf(stderr, "veyra: no server at %s: %s.\n", s->url, why);
+        if (!strcmp(s->host, "127.0.0.1")) fprintf(stderr, "Start one with: veyra serve MODEL. Or name another one: --url http://192.168.1.20:8081\n");
+        return false;
+    }
+    if (code == 503) { fprintf(stderr, "veyra: the server at %s is still loading its model\n", s->url); free(body); return false; }
+    if (json_value(body, "engine", m->engine, sizeof m->engine)) {
+        json_value(body, "version", m->version, sizeof m->version);
+        json_value(body, "model", m->model, sizeof m->model);
+        if (json_value(body, "context", number, sizeof number)) m->context = atol(number);
+        if (json_value(body, "busy", number, sizeof number)) *busy = atoi(number) > 0;
+    }
+    free(body);
+    code = get(s, "/v1/models", &body, &why);
+    if (code == 401) {
+        fprintf(stderr, "veyra: %s needs its API key: set VEYRA_API_KEY, or give --key-file FILE\n", s->url);
+        free(body);
+        return false;
+    }
+    if (!m->model[0] && !json_value(body, "id", m->model, sizeof m->model)) {
+        fprintf(stderr, "veyra: %s does not say which model it runs. Is it a Veyra server?\n", s->url);
+        free(body);
+        return false;
+    }
+    free(body);
+    if (!m->engine[0]) {
+        snprintf(m->engine, sizeof m->engine, "llama.cpp");
+        if (get(s, "/props", &body, &why) == 200 && json_value(body, "n_ctx", number, sizeof number)) m->context = atol(number);
+        free(body);
+    }
+    return true;
+}
+
+int cmd_status(int argc, char **argv) {
+    struct server s;
+    struct served m;
+    bool busy;
+    if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
+        puts("Usage: veyra status [--url http://HOST:PORT] [--key-file FILE]\n\n"
+             "Without --url: VEYRA_URL, else " DEFAULT_URL ". The exit status is 0 if the server can answer.");
+        return 0;
+    }
+    const int taken = server_options(argc, argv, &s);
+    if (taken < 0) return 2;
+    if (taken != argc - 1) { fprintf(stderr, "veyra status: unknown option %s\n", argv[taken + 1]); return 2; }
+    if (!ask_server(&s, &m, &busy)) return 1;
+    printf("server   %s\nengine   %s %s\nmodel    %s\ncontext  %ld tokens\nstate    %s\n", s.url, m.engine, m.version, m.model, m.context,
+           busy ? "working on a request" : "ready");
+    return 0;
+}
+
+/* ----------------------------------------------------------- Claude Code */
+
+static void put_env(const char *name, const char *value) {
+#ifdef _WIN32
+    _putenv_s(name, value ? value : "");
+#else
+    if (value) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
+}
+
+#ifdef _WIN32
+/* One argument the way CommandLineToArgvW reads it back. */
+static char *quoted(const char *s) {
+    char *out = malloc(strlen(s) * 2 + 3), *p = out;
+    if (!out) return NULL;
+    *p++ = '"';
+    for (;; s++) {
+        int slashes = 0;
+        while (*s == '\\') slashes++, s++;
+        if (!*s) { while (slashes--) *p++ = '\\', *p++ = '\\'; break; }
+        if (*s == '"') slashes = slashes * 2 + 1;
+        while (slashes--) *p++ = '\\';
+        *p++ = *s;
+    }
+    *p++ = '"', *p = '\0';
+    return out;
+}
+#endif
+
+int cmd_claude(int argc, char **argv) {
+    struct server s;
+    struct served m;
+    bool busy, own = false, show = false, full = false;
+    if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
+        puts("Usage: veyra claude [--url http://HOST:PORT] [--key-file FILE] [--full] [--own-settings] [--show] [--] [Claude Code's options]\n\n"
+             "Starts Claude Code with the model of a Veyra server. Only the started program sees the change: your Claude login,\n"
+             "settings and other sessions stay as they are.\n\n"
+             "  --url           The server. Default: VEYRA_URL, else " DEFAULT_URL ". A PS5 with Veyra: http://ITS-ADDRESS:8081\n"
+             "  --key-file      File with the server's API key. VEYRA_API_KEY works too\n"
+             "  --full          All of Claude Code's tools and its long instructions, about 25,000 tokens before your first word.\n"
+             "                  Default: the tools to read, search, edit and run, and short instructions\n"
+             "  --own-settings  Use your ~/.claude with its plugins, servers and memories, instead of a folder of its own\n"
+             "  --show          Print the environment and the command, do not start anything\n\n"
+             "Examples:\n"
+             "  veyra claude\n"
+             "  veyra claude --url http://192.168.1.20:8081 -- -p \"What does this project do?\"");
+        return 0;
+    }
+    int at = server_options(argc, argv, &s);
+    if (at < 0) return 2;
+    for (at++; at < argc; at++) {
+        if (!strcmp(argv[at], "--full")) full = true;
+        else if (!strcmp(argv[at], "--own-settings")) own = true;
+        else if (!strcmp(argv[at], "--show")) show = true;
+        else if (!strcmp(argv[at], "--")) { at++; break; }
+        else { fprintf(stderr, "veyra claude: unknown option %s. Claude Code's own options go behind --\n", argv[at]); return 2; }
+    }
+    if (!ask_server(&s, &m, &busy)) return 1;
+    const long needed = full ? 48000 : 16000;
+    if (m.context && m.context < needed) {
+        fprintf(stderr, "veyra: %s has a context of %ld tokens, Claude Code needs %ld or more%s. Start the server with --ctx %ld\n", m.model,
+                m.context, needed, full ? " with --full" : "", full ? 65536L : 32768L);
+        return 1;
+    }
+
+    char context[32], output[32], folder[PATH_ROOM];
+    snprintf(context, sizeof context, "%ld", m.context ? m.context : 32768);
+    snprintf(output, sizeof output, "%ld", (m.context ? m.context : 32768) / 4 < 8192 ? (m.context ? m.context : 32768) / 4 : 8192);
+    home_path(folder, "claude");
+    const struct { const char *name, *value; } environment[] = {
+        {"ANTHROPIC_BASE_URL", s.url},
+        /* A key even where the server wants none: with only the address set, Claude Code would send your claude.ai login there. */
+        {"ANTHROPIC_AUTH_TOKEN", s.key[0] ? s.key : "veyra"},
+        {"ANTHROPIC_API_KEY", NULL},
+        {"ANTHROPIC_MODEL", m.model},
+        {"ANTHROPIC_DEFAULT_FABLE_MODEL", m.model},
+        {"ANTHROPIC_DEFAULT_OPUS_MODEL", m.model},
+        {"ANTHROPIC_DEFAULT_SONNET_MODEL", m.model},
+        {"ANTHROPIC_DEFAULT_HAIKU_MODEL", m.model},
+        {"CLAUDE_CODE_SUBAGENT_MODEL", m.model},
+        {"CLAUDE_CODE_MAX_CONTEXT_TOKENS", context},
+        {"CLAUDE_CODE_MAX_OUTPUT_TOKENS", output},
+        /* The line it puts before its instructions differs from request to request, and would spoil the server's prompt cache. */
+        {"CLAUDE_CODE_ATTRIBUTION_HEADER", "0"},
+        {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"},
+        {"API_TIMEOUT_MS", "3600000"}, /* a long prompt takes minutes to read, not seconds */
+        {"CLAUDE_CONFIG_DIR", own ? getenv("CLAUDE_CONFIG_DIR") : folder},
+    };
+    char *command[64] = {"claude"};
+    int n = 1;
+    if (!full) {
+        command[n++] = "--tools", command[n++] = "Bash,Read,Edit,Write,Glob,Grep";
+        command[n++] = "--strict-mcp-config";
+        command[n++] = "--disable-slash-commands";
+        command[n++] = "--system-prompt";
+        command[n++] = "You are a coding agent in the user's terminal. Work in the current folder with the tools you have. Look at files "
+                       "before you change them, make the smallest change that does the job, and check it. Answer briefly and say what you did.";
+    }
+    for (; at < argc && n < 63; at++) command[n++] = argv[at];
+    if (at < argc) { fprintf(stderr, "veyra claude: too many options for Claude Code\n"); return 2; }
+
+    if (show) {
+        for (size_t i = 0; i < sizeof environment / sizeof *environment; i++)
+            if (!strcmp(environment[i].name, "ANTHROPIC_AUTH_TOKEN") && s.key[0]) printf("%s=(the server's key)\n", environment[i].name);
+            else if (environment[i].value) printf("%s=%s\n", environment[i].name, environment[i].value);
+            else printf("%s is unset\n", environment[i].name);
+        for (int i = 0; i < n; i++) printf(strchr(command[i], ' ') ? "\"%s\" " : "%s ", command[i]);
+        putchar('\n');
+        return 0;
+    }
+    for (size_t i = 0; i < sizeof environment / sizeof *environment; i++) put_env(environment[i].name, environment[i].value);
+    fprintf(stderr, "Veyra: Claude Code with %s, %s tokens of context, at %s\n", m.model, context, s.url);
+#ifdef _WIN32
+    for (int i = 0; i < n; i++) command[i] = quoted(command[i]);
+    const intptr_t rc = _spawnvp(_P_WAIT, "claude", (const char *const *)command);
+    if (rc != -1) return (int)rc;
+#else
+    execvp("claude", command);
+#endif
+    fprintf(stderr, "veyra: cannot start claude: %s. Install Claude Code first: https://code.claude.com/docs\n", strerror(errno));
+    return 1;
+}

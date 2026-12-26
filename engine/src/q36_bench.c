@@ -70,7 +70,7 @@ static double bench_now_sec(void) {
 
 static void usage(FILE *fp) {
     fprintf(fp,
-        "Usage: q36-bench --prompt-file FILE [options]\n"
+        "Usage: veyra bench --prompt-file FILE [options]\n"
         "\n"
         "Benchmarks instantaneous prefill and generation throughput at context\n"
         "frontiers such as 2048, 4096, 6144, ... . Generation defaults to greedy,\n"
@@ -137,7 +137,7 @@ static int parse_int(const char *s, const char *opt) {
     char *end = NULL;
     long v = strtol(s, &end, 10);
     if (s[0] == '\0' || *end != '\0' || v <= 0 || v > INT_MAX) {
-        fprintf(stderr, "q36-bench: invalid value for %s: %s\n", opt, s);
+        fprintf(stderr, "veyra bench: invalid value for %s: %s\n", opt, s);
         exit(2);
     }
     return (int)v;
@@ -147,7 +147,7 @@ static int parse_nonnegative_int(const char *s, const char *opt) {
     char *end = NULL;
     long v = strtol(s, &end, 10);
     if (s[0] == '\0' || *end != '\0' || v < 0 || v > INT_MAX) {
-        fprintf(stderr, "q36-bench: invalid value for %s: %s\n", opt, s);
+        fprintf(stderr, "veyra bench: invalid value for %s: %s\n", opt, s);
         exit(2);
     }
     return (int)v;
@@ -157,7 +157,7 @@ static double parse_double_arg(const char *s, const char *opt) {
     char *end = NULL;
     double v = strtod(s, &end);
     if (s[0] == '\0' || *end != '\0' || !isfinite(v)) {
-        fprintf(stderr, "q36-bench: invalid value for %s: %s\n", opt, s);
+        fprintf(stderr, "veyra bench: invalid value for %s: %s\n", opt, s);
         exit(2);
     }
     return v;
@@ -165,7 +165,7 @@ static double parse_double_arg(const char *s, const char *opt) {
 
 static const char *need_arg(int *i, int argc, char **argv, const char *opt) {
     if (*i + 1 >= argc) {
-        fprintf(stderr, "q36-bench: %s requires an argument\n", opt);
+        fprintf(stderr, "veyra bench: %s requires an argument\n", opt);
         exit(2);
     }
     return argv[++*i];
@@ -175,8 +175,8 @@ static q36_backend parse_backend(const char *s, const char *opt) {
     if (!strcmp(s, "metal")) return Q36_BACKEND_METAL;
     if (!strcmp(s, "vulkan")) return Q36_BACKEND_VULKAN;
     if (!strcmp(s, "cpu")) return Q36_BACKEND_CPU;
-    fprintf(stderr, "q36-bench: invalid value for %s: %s\n", opt, s);
-    fprintf(stderr, "q36-bench: valid backends are: metal, vulkan, cpu\n");
+    fprintf(stderr, "veyra bench: invalid value for %s: %s\n", opt, s);
+    fprintf(stderr, "veyra bench: valid backends are: metal, vulkan, cpu\n");
     exit(2);
 }
 
@@ -193,33 +193,33 @@ static q36_backend default_backend(void) {
 static char *read_file(const char *path) {
     FILE *fp = fopen(path, "rb");
     if (!fp) {
-        fprintf(stderr, "q36-bench: failed to open %s: %s\n", path, strerror(errno));
+        fprintf(stderr, "veyra bench: failed to open %s: %s\n", path, strerror(errno));
         exit(1);
     }
     if (fseek(fp, 0, SEEK_END) != 0) {
-        fprintf(stderr, "q36-bench: failed to seek %s\n", path);
+        fprintf(stderr, "veyra bench: failed to seek %s\n", path);
         fclose(fp);
         exit(1);
     }
     long n = ftell(fp);
     if (n < 0) {
-        fprintf(stderr, "q36-bench: failed to tell %s\n", path);
+        fprintf(stderr, "veyra bench: failed to tell %s\n", path);
         fclose(fp);
         exit(1);
     }
     if (fseek(fp, 0, SEEK_SET) != 0) {
-        fprintf(stderr, "q36-bench: failed to rewind %s\n", path);
+        fprintf(stderr, "veyra bench: failed to rewind %s\n", path);
         fclose(fp);
         exit(1);
     }
     char *buf = malloc((size_t)n + 1);
     if (!buf) {
-        fprintf(stderr, "q36-bench: out of memory reading %s\n", path);
+        fprintf(stderr, "veyra bench: out of memory reading %s\n", path);
         fclose(fp);
         exit(1);
     }
     if (fread(buf, 1, (size_t)n, fp) != (size_t)n) {
-        fprintf(stderr, "q36-bench: failed to read %s\n", path);
+        fprintf(stderr, "veyra bench: failed to read %s\n", path);
         free(buf);
         fclose(fp);
         exit(1);
@@ -252,7 +252,7 @@ static bench_config parse_options(int argc, char **argv) {
         char dist_err[256] = {0};
         int dist_parse = q36_dist_parse_cli_arg(arg, &i, argc, argv,
                 &c.distributed, dist_err, sizeof(dist_err));
-        if (dist_parse < 0) { fprintf(stderr, "q36: %s\n", dist_err); exit(2); }
+        if (dist_parse < 0) { fprintf(stderr, "veyra: %s\n", dist_err); exit(2); }
         if (dist_parse > 0) continue;
         if (!strcmp(arg, "-h") || !strcmp(arg, "--help")) {
             usage(stdout);
@@ -298,17 +298,17 @@ static bench_config parse_options(int argc, char **argv) {
         } else if (!strcmp(arg, "--cpu")) {
             c.backend = Q36_BACKEND_CPU;
         } else if (!strcmp(arg, "--cuda")) {
-            fprintf(stderr, "q36-bench: %s is not supported; use --metal, --vulkan, or --cpu\n", arg);
+            fprintf(stderr, "veyra bench: %s is not supported; use --metal, --vulkan, or --cpu\n", arg);
             exit(2);
         } else if (!strcmp(arg, "-ctk") || !strcmp(arg, "--cache-type-k")) {
             if (!q36_parse_kv_cache_type(need_arg(&i, argc, argv, arg), &c.cache_type_k)) {
-                fprintf(stderr, "q36-bench: invalid cache type for %s\n", arg);
+                fprintf(stderr, "veyra bench: invalid cache type for %s\n", arg);
                 exit(2);
             }
             cache_type_k_set = true;
         } else if (!strcmp(arg, "-ctv") || !strcmp(arg, "--cache-type-v")) {
             if (!q36_parse_kv_cache_type(need_arg(&i, argc, argv, arg), &c.cache_type_v)) {
-                fprintf(stderr, "q36-bench: invalid cache type for %s\n", arg);
+                fprintf(stderr, "veyra bench: invalid cache type for %s\n", arg);
                 exit(2);
             }
             cache_type_v_set = true;
@@ -324,7 +324,7 @@ static bench_config parse_options(int argc, char **argv) {
         } else if (!strcmp(arg, "--temp")) {
             double v = parse_double_arg(need_arg(&i, argc, argv, arg), arg);
             if (v < 0.0 || v > 100.0) {
-                fprintf(stderr, "q36-bench: --temp must be between 0 and 100\n");
+                fprintf(stderr, "veyra bench: --temp must be between 0 and 100\n");
                 exit(2);
             }
             c.temperature = (float)v;
@@ -334,13 +334,13 @@ static bench_config parse_options(int argc, char **argv) {
             errno = 0;
             c.seed = strtoull(value, &end, 10);
             if (!value[0] || value[0] == '-' || *end || errno) {
-                fprintf(stderr, "q36-bench: invalid seed: %s\n", value);
+                fprintf(stderr, "veyra bench: invalid seed: %s\n", value);
                 exit(2);
             }
         } else if (!strcmp(arg, "--mtp-margin")) {
             double v = parse_double_arg(need_arg(&i, argc, argv, arg), arg);
             if (v < 0.0) {
-                fprintf(stderr, "q36-bench: --mtp-margin must be >= 0\n");
+                fprintf(stderr, "veyra bench: --mtp-margin must be >= 0\n");
                 exit(2);
             }
             c.mtp_margin = (float)v;
@@ -354,7 +354,7 @@ static bench_config parse_options(int argc, char **argv) {
             if (!q36_parse_streaming_cache_experts_arg(
                     need_arg(&i, argc, argv, arg), &experts, &bytes)) {
                 fprintf(stderr,
-                        "q36-bench: --ssd-streaming-cache-experts must be a positive count or <number>GB\n");
+                        "veyra bench: --ssd-streaming-cache-experts must be a positive count or <number>GB\n");
                 exit(2);
             }
             c.ssd_streaming_cache_experts = experts;
@@ -368,54 +368,54 @@ static bench_config parse_options(int argc, char **argv) {
             int v = parse_int(need_arg(&i, argc, argv, arg), arg);
             c.ssd_streaming_preload_experts = (uint32_t)v;
         } else {
-            fprintf(stderr, "q36-bench: unknown option: %s\n", arg);
+            fprintf(stderr, "veyra bench: unknown option: %s\n", arg);
             usage(stderr);
             exit(2);
         }
     }
 
     if (!!c.prompt_path == !!c.chat_prompt_path) {
-        fprintf(stderr, "q36-bench: specify exactly one of --prompt-file or --chat-prompt-file\n");
+        fprintf(stderr, "veyra bench: specify exactly one of --prompt-file or --chat-prompt-file\n");
         exit(2);
     }
     if (c.ctx_start > c.ctx_max) {
-        fprintf(stderr, "q36-bench: --ctx-start must be <= --ctx-max\n");
+        fprintf(stderr, "veyra bench: --ctx-start must be <= --ctx-max\n");
         exit(2);
     }
     if (c.step_mul < 1.0) {
-        fprintf(stderr, "q36-bench: --step-mul must be >= 1\n");
+        fprintf(stderr, "veyra bench: --step-mul must be >= 1\n");
         exit(2);
     }
     if (c.step_mul == 1.0 && c.step_incr <= 0) {
-        fprintf(stderr, "q36-bench: --step-incr must be positive when --step-mul is 1\n");
+        fprintf(stderr, "veyra bench: --step-incr must be positive when --step-mul is 1\n");
         exit(2);
     }
     if (c.ctx_max > INT_MAX - c.gen_tokens - 1) {
-        fprintf(stderr, "q36-bench: requested context is too large\n");
+        fprintf(stderr, "veyra bench: requested context is too large\n");
         exit(2);
     }
     if (c.ctx_max + c.gen_tokens > Q36_CONTEXT_MAX) {
-        fprintf(stderr, "q36-bench: ctx-max + gen-tokens must not exceed %d\n",
+        fprintf(stderr, "veyra bench: ctx-max + gen-tokens must not exceed %d\n",
                 Q36_CONTEXT_MAX);
         exit(2);
     }
     if (c.ctx_alloc == 0) c.ctx_alloc = c.ctx_max + c.gen_tokens + 1;
     if (c.ctx_alloc <= c.ctx_max + c.gen_tokens) {
-        fprintf(stderr, "q36-bench: --ctx-alloc must be greater than ctx-max + gen-tokens\n");
+        fprintf(stderr, "veyra bench: --ctx-alloc must be greater than ctx-max + gen-tokens\n");
         exit(2);
     }
     if (c.ctx_alloc > Q36_CONTEXT_ALLOC_MAX) {
-        fprintf(stderr, "q36-bench: --ctx-alloc must not exceed %d\n",
+        fprintf(stderr, "veyra bench: --ctx-alloc must not exceed %d\n",
                 Q36_CONTEXT_ALLOC_MAX);
         exit(2);
     }
     if (mtp_embedded) c.mtp_path = c.model_path;
     if (c.mtp_opportunistic && (!c.mtp_path || c.mtp_draft_tokens <= 1)) {
-        fprintf(stderr, "q36-bench: --mtp-opportunistic requires --mtp and --mtp-draft > 1\n");
+        fprintf(stderr, "veyra bench: --mtp-opportunistic requires --mtp and --mtp-draft > 1\n");
         exit(2);
     }
     if (c.mtp_path && c.mtp_draft_tokens <= 1)
-        fprintf(stderr, "q36-bench: --mtp with --mtp-draft <= 1 benchmarks the plain decode path\n");
+        fprintf(stderr, "veyra bench: --mtp with --mtp-draft <= 1 benchmarks the plain decode path\n");
     if (!cache_type_k_set)
         c.cache_type_k = q36_default_kv_cache_type_k(c.backend, c.ssd_streaming);
     if (!cache_type_v_set)
@@ -423,7 +423,7 @@ static bench_config parse_options(int argc, char **argv) {
     char dist_err[256] = {0};
     if (q36_dist_prepare_engine_options(&c.distributed, NULL, dist_err, sizeof(dist_err)) ||
         c.distributed.role == Q36_DISTRIBUTED_WORKER) {
-        fprintf(stderr, "q36: %s\n", dist_err[0] ? dist_err : "run workers with q36");
+        fprintf(stderr, "veyra: %s\n", dist_err[0] ? dist_err : "run workers with veyra run");
         exit(2);
     }
     return c;
@@ -463,12 +463,12 @@ static int write_frontier_logits_json(
     int got = 0;
     const float *logits = q36_session_logits(session, &got);
     if (!logits || got != vocab) {
-        fprintf(stderr, "q36-bench: missing frontier logits at %d\n", frontier);
+        fprintf(stderr, "veyra bench: missing frontier logits at %d\n", frontier);
         return 1;
     }
     for (int i = 0; i < vocab; i++) {
         if (!isfinite(logits[i])) {
-            fprintf(stderr, "q36-bench: non-finite frontier logit %d at %d\n", i, frontier);
+            fprintf(stderr, "veyra bench: non-finite frontier logit %d at %d\n", i, frontier);
             return 1;
         }
     }
@@ -480,18 +480,18 @@ static int write_frontier_logits_json(
                            cfg->dump_frontier_logits_dir,
                            frontier);
     if (n <= 0 || (size_t)n >= sizeof(path)) {
-        fprintf(stderr, "q36-bench: frontier logits path is too long\n");
+        fprintf(stderr, "veyra bench: frontier logits path is too long\n");
         return 1;
     }
 
     FILE *fp = fopen(path, "wb");
     if (!fp) {
-        fprintf(stderr, "q36-bench: failed to open %s: %s\n", path, strerror(errno));
+        fprintf(stderr, "veyra bench: failed to open %s: %s\n", path, strerror(errno));
         return 1;
     }
 
     const int argmax = q36_session_argmax(session);
-    fprintf(fp, "{\n  \"source\":\"q36-bench\",\n  \"model\":");
+    fprintf(fp, "{\n  \"source\":\"veyra bench\",\n  \"model\":");
     json_write_string(fp, cfg->model_path);
     fprintf(fp,
             ",\n  \"backend\":\"%s\",\n"
@@ -518,7 +518,7 @@ static int write_frontier_logits_json(
     int failed = ferror(fp);
     if (fclose(fp) != 0) failed = 1;
     if (failed) {
-        fprintf(stderr, "q36-bench: failed to close %s\n", path);
+        fprintf(stderr, "veyra bench: failed to close %s\n", path);
         return 1;
     }
     return 0;
@@ -546,7 +546,7 @@ static void log_context_memory(const bench_config *c, q36_engine *engine) {
             c->backend, c->ctx_alloc, info.prefill_cap,
             c->cache_type_k, c->cache_type_v);
     fprintf(stderr,
-            "q36-bench: context buffers %.2f MiB (scratch=%.2f MiB, raw=%.2f MiB, compressed=%.2f MiB, ctx=%d, backend=%s, prefill_chunk=%u, raw_kv_rows=%u, compressed_kv_rows=%u)\n",
+            "veyra bench: context buffers %.2f MiB (scratch=%.2f MiB, raw=%.2f MiB, compressed=%.2f MiB, ctx=%d, backend=%s, prefill_chunk=%u, raw_kv_rows=%u, compressed_kv_rows=%u)\n",
             (double)m.total_bytes / (1024.0 * 1024.0),
             (double)m.scratch_bytes / (1024.0 * 1024.0),
             (double)m.raw_bytes / (1024.0 * 1024.0),
@@ -589,7 +589,7 @@ int main(int argc, char **argv) {
     float default_temp, top_p, min_p;
     q36_engine_sampling_defaults(engine, &default_temp, &top_k, &top_p, &min_p);
     if (cfg.temperature > 0.0f)
-        fprintf(stderr, "q36-bench: sampling temperature=%g top_k=%d top_p=%g min_p=%g seed=%llu opportunistic=%d\n",
+        fprintf(stderr, "veyra bench: sampling temperature=%g top_k=%d top_p=%g min_p=%g seed=%llu opportunistic=%d\n",
                 cfg.temperature, top_k, top_p, min_p,
                 (unsigned long long)cfg.seed, cfg.mtp_opportunistic);
 
@@ -604,7 +604,7 @@ int main(int argc, char **argv) {
 
     if (prompt.len < cfg.ctx_max) {
         fprintf(stderr,
-                "q36-bench: prompt has %d tokens, need at least --ctx-max=%d\n",
+                "veyra bench: prompt has %d tokens, need at least --ctx-max=%d\n",
                 prompt.len,
                 cfg.ctx_max);
         q36_tokens_free(&prompt);
@@ -614,7 +614,7 @@ int main(int argc, char **argv) {
 
     q36_session *session = NULL;
     if (q36_session_create(&session, engine, cfg.ctx_alloc) != 0) {
-        fprintf(stderr, "q36-bench: failed to create session\n");
+        fprintf(stderr, "veyra bench: failed to create session\n");
         q36_tokens_free(&prompt);
         q36_engine_close(engine);
         return 1;
@@ -632,7 +632,7 @@ int main(int argc, char **argv) {
             q36_tokens prefix = {.v=prompt.v, .len=frontier, .cap=frontier};
             q36_session_invalidate(session);
             if (q36_session_sync(session, &prefix, warm_err, sizeof(warm_err))) {
-                fprintf(stderr, "q36-bench: warm-up prefill failed: %s\n", warm_err);
+                fprintf(stderr, "veyra bench: warm-up prefill failed: %s\n", warm_err);
                 q36_session_free(session); q36_tokens_free(&prompt); q36_engine_close(engine);
                 return 1;
             }
@@ -646,7 +646,7 @@ int main(int argc, char **argv) {
                         limit, eos, accepted, 16, warm_err, sizeof(warm_err));
                 else if (token < 0 || q36_session_eval(session, token, warm_err, sizeof(warm_err))) n = -1;
                 if (n < 1) {
-                    fprintf(stderr, "q36-bench: warm-up decode failed: %s\n", warm_err);
+                    fprintf(stderr, "veyra bench: warm-up decode failed: %s\n", warm_err);
                     q36_session_free(session); q36_tokens_free(&prompt); q36_engine_close(engine);
                     return 1;
                 }
@@ -658,7 +658,7 @@ int main(int argc, char **argv) {
 #ifndef Q36_NO_GPU
         q36_gpu_prof_reset();
 #endif
-        fprintf(stderr, "q36-bench: warm-up complete in %.3f s; measured run starts now\n",
+        fprintf(stderr, "veyra bench: warm-up complete in %.3f s; measured run starts now\n",
                 bench_now_sec() - started);
     }
 
@@ -666,7 +666,7 @@ int main(int argc, char **argv) {
     if (cfg.csv_path) {
         out = fopen(cfg.csv_path, "wb");
         if (!out) {
-            fprintf(stderr, "q36-bench: failed to open %s: %s\n", cfg.csv_path, strerror(errno));
+            fprintf(stderr, "veyra bench: failed to open %s: %s\n", cfg.csv_path, strerror(errno));
             q36_session_free(session);
             q36_tokens_free(&prompt);
             q36_engine_close(engine);
@@ -696,7 +696,7 @@ int main(int argc, char **argv) {
 #endif
         const double prefill_t0 = bench_now_sec();
         if (q36_session_sync(session, &prefix, err, sizeof(err)) != 0) {
-            fprintf(stderr, "q36-bench: prefill to %d failed: %s\n", frontier, err);
+            fprintf(stderr, "veyra bench: prefill to %d failed: %s\n", frontier, err);
             rc = 1;
             break;
         }
@@ -708,7 +708,7 @@ int main(int argc, char **argv) {
         const double prefill_sec = prefill_t1 - prefill_t0;
         const int prefill_tokens = frontier - previous;
         if (getenv("Q36_BENCH_TRACE"))
-            fprintf(stderr, "q36-bench: prefill frontier=%d tokens=%d seconds=%.6f\n",
+            fprintf(stderr, "veyra bench: prefill frontier=%d tokens=%d seconds=%.6f\n",
                     frontier, prefill_tokens, prefill_sec);
         if (write_frontier_logits_json(&cfg, engine, session, frontier, previous)) {
             rc = 1;
@@ -717,7 +717,7 @@ int main(int argc, char **argv) {
 
         if (cfg.gen_tokens > 0 &&
             q36_session_save_snapshot(session, &snap, err, sizeof(err)) != 0) {
-            fprintf(stderr, "q36-bench: snapshot at %d failed: %s\n", frontier, err);
+            fprintf(stderr, "veyra bench: snapshot at %d failed: %s\n", frontier, err);
             rc = 1;
             break;
         }
@@ -734,14 +734,14 @@ int main(int argc, char **argv) {
         const double gen_t0 = bench_now_sec();
         for (int i = 0; i < cfg.gen_tokens; ) {
             if (q36_session_pos(session) + 1 >= q36_session_ctx(session)) {
-                fprintf(stderr, "q36-bench: generation would exceed allocated context at frontier %d\n", frontier);
+                fprintf(stderr, "veyra bench: generation would exceed allocated context at frontier %d\n", frontier);
                 rc = 1;
                 break;
             }
             const int token = q36_session_sample_excluding(session, eos,
                 cfg.temperature, top_k, top_p, min_p, &rng);
             if (token < 0) {
-                fprintf(stderr, "q36-bench: failed to choose non-EOS token at frontier %d\n", frontier);
+                fprintf(stderr, "veyra bench: failed to choose non-EOS token at frontier %d\n", frontier);
                 rc = 1;
                 break;
             }
@@ -754,7 +754,7 @@ int main(int argc, char **argv) {
                         toks, (int)(sizeof(toks) / sizeof(toks[0])),
                         err, sizeof(err));
                 if (n <= 0) {
-                    fprintf(stderr, "q36-bench: speculative decode at frontier %d failed: %s\n",
+                    fprintf(stderr, "veyra bench: speculative decode at frontier %d failed: %s\n",
                             frontier, n < 0 ? err : "no tokens accepted");
                     rc = 1;
                     break;
@@ -764,13 +764,13 @@ int main(int argc, char **argv) {
                     spec_tokens += n;
                     if (n <= 17) spec_hist[n]++;
                     if (spec_calls % 32 == 0)
-                        fprintf(stderr, "q36-bench: spec calls=%u accepted=%u avg=%.3f\n",
+                        fprintf(stderr, "veyra bench: spec calls=%u accepted=%u avg=%.3f\n",
                                 spec_calls, spec_tokens, (double)spec_tokens / spec_calls);
                 }
                 i += n;
             } else {
                 if (q36_session_eval(session, token, err, sizeof(err)) != 0) {
-                    fprintf(stderr, "q36-bench: decode at frontier %d failed: %s\n", frontier, err);
+                    fprintf(stderr, "veyra bench: decode at frontier %d failed: %s\n", frontier, err);
                     rc = 1;
                     break;
                 }
@@ -779,7 +779,7 @@ int main(int argc, char **argv) {
         }
         const double gen_t1 = bench_now_sec();
         if (spec_trace && spec_calls) {
-            fprintf(stderr, "q36-bench: spec frontier=%d calls=%u avg=%.3f histogram=",
+            fprintf(stderr, "veyra bench: spec frontier=%d calls=%u avg=%.3f histogram=",
                     frontier, spec_calls, (double)spec_tokens / spec_calls);
             for (int n = 1; n <= 17; n++) fprintf(stderr, "%s%d:%u", n == 1 ? "" : ",", n, spec_hist[n]);
             fputc('\n', stderr);
@@ -795,7 +795,7 @@ int main(int argc, char **argv) {
          * frontier needs no replay after its measurements are complete. */
         if (cfg.gen_tokens > 0 && frontier < cfg.ctx_max &&
             q36_session_load_snapshot(session, &snap, err, sizeof(err)) != 0) {
-            fprintf(stderr, "q36-bench: restore at %d failed: %s\n", frontier, err);
+            fprintf(stderr, "veyra bench: restore at %d failed: %s\n", frontier, err);
             rc = 1;
             break;
         }

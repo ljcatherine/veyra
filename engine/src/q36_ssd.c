@@ -205,7 +205,7 @@ bool q36_ssd_memory_lock_acquire(q36_ssd_memory_lock *lock,
     if (bytes == 0) return true;
     if (bytes > (uint64_t)SIZE_MAX) {
         fprintf(stderr,
-                "q36: --simulate-used-memory is too large for this process\n");
+                "veyra: --simulate-used-memory is too large for this process\n");
         return false;
     }
 
@@ -217,7 +217,7 @@ bool q36_ssd_memory_lock_acquire(q36_ssd_memory_lock *lock,
                      0);
     if (ptr == MAP_FAILED) {
         fprintf(stderr,
-                "q36: --simulate-used-memory mmap %.2f GiB failed: %s\n",
+                "veyra: --simulate-used-memory mmap %.2f GiB failed: %s\n",
                 (double)bytes / (double)Q36_GIB,
                 strerror(errno));
         return false;
@@ -245,7 +245,7 @@ bool q36_ssd_memory_lock_acquire(q36_ssd_memory_lock *lock,
 
         if (mlock((void *)(p + off), (size_t)len) != 0) {
             fprintf(stderr,
-                    "q36: --simulate-used-memory mlock failed after %.2f/%.2f GiB: %s\n",
+                    "veyra: --simulate-used-memory mlock failed after %.2f/%.2f GiB: %s\n",
                     (double)locked / (double)Q36_GIB,
                     (double)bytes / (double)Q36_GIB,
                     strerror(errno));
@@ -259,7 +259,7 @@ bool q36_ssd_memory_lock_acquire(q36_ssd_memory_lock *lock,
     lock->ptr = ptr;
     lock->bytes = bytes;
     fprintf(stderr,
-            "q36: simulated used memory: locked %.2f GiB before model load\n",
+            "veyra: simulated used memory: locked %.2f GiB before model load\n",
             (double)bytes / (double)Q36_GIB);
     return true;
 }

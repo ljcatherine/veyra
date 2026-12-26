@@ -928,7 +928,7 @@ static pthread_mutex_t q36_mtp_stat_mu=PTHREAD_MUTEX_INITIALIZER;
 static void q36_mtp_stats_report(void) {
     if (!q36_mtp_stat_calls) return;
     fprintf(stderr,
-            "q36: MTP stats calls=%" PRIu64 " drafted=%" PRIu64 " accepted=%" PRIu64 " full=%" PRIu64 " accept=%.1f%% lookup=%" PRIu64 " lookup_accept=%.1f%%\n",
+            "veyra: MTP stats calls=%" PRIu64 " drafted=%" PRIu64 " accepted=%" PRIu64 " full=%" PRIu64 " accept=%.1f%% lookup=%" PRIu64 " lookup_accept=%.1f%%\n",
             q36_mtp_stat_calls,
             q36_mtp_stat_drafted,
             q36_mtp_stat_accepted,
@@ -936,7 +936,7 @@ static void q36_mtp_stats_report(void) {
             q36_mtp_stat_drafted ? 100.0 * (double)q36_mtp_stat_accepted / (double)q36_mtp_stat_drafted : 0.0,
             q36_mtp_stat_lookup,
             q36_mtp_stat_lookup_drafted ? 100.0 * (double)q36_mtp_stat_lookup_accepted / (double)q36_mtp_stat_lookup_drafted : 0.0);
-    fprintf(stderr, "q36: MTP recursive depths 2=%" PRIu64 " 3=%" PRIu64 " 4=%" PRIu64 "\n",
+    fprintf(stderr, "veyra: MTP recursive depths 2=%" PRIu64 " 3=%" PRIu64 " 4=%" PRIu64 "\n",
             q36_mtp_stat_depth[2], q36_mtp_stat_depth[3], q36_mtp_stat_depth[4]);
 }
 
@@ -1303,12 +1303,12 @@ static bool q36_engine_uses_vulkan_runtime(const q36_engine *e) {
 }
 
 static void q36_die(const char *msg) {
-    fprintf(stderr, "q36: %s\n", msg);
+    fprintf(stderr, "veyra: %s\n", msg);
     exit(1);
 }
 
 static void q36_die_errno(const char *what, const char *path) {
-    fprintf(stderr, "q36: %s '%s': %s\n", what, path, strerror(errno));
+    fprintf(stderr, "veyra: %s '%s': %s\n", what, path, strerror(errno));
     exit(1);
 }
 
@@ -3984,7 +3984,7 @@ static bool q36_dump_write(q36_session *s, uint32_t kind, uint32_t layer,
     bool ok = fp && q36_all_finite(row, Q36_N_EMBD);
     if (ok) ok = fwrite(row, sizeof(float), Q36_N_EMBD, fp) == Q36_N_EMBD;
     if (fp && fclose(fp) != 0) ok = false;
-    if (!ok) fprintf(stderr, "q36: failed to capture activation row: %s\n", path);
+    if (!ok) fprintf(stderr, "veyra: failed to capture activation row: %s\n", path);
     free(path);
     return ok;
 }
@@ -4455,7 +4455,7 @@ static void parse_tensors(q36_model *m, q36_cursor *c) {
         if (!cursor_u32(c, &t->type)) q36_die(c->error);
         if (!cursor_u64(c, &t->rel_offset)) q36_die(c->error);
         if (!tensor_nbytes(t->type, t->elements, &t->bytes)) {
-            fprintf(stderr, "q36: unsupported tensor type %u for %.*s\n", t->type, (int)t->name.len, t->name.ptr);
+            fprintf(stderr, "veyra: unsupported tensor type %u for %.*s\n", t->type, (int)t->name.len, t->name.ptr);
             exit(1);
         }
     }
@@ -4534,7 +4534,7 @@ static q36_tensor *model_find_tensor(const q36_model *m, const char *name) {
 static uint32_t required_u32(const q36_model *m, const char *key) {
     uint32_t v = 0;
     if (!model_get_u32(m, key, &v)) {
-        fprintf(stderr, "q36: required metadata key is missing: %s\n", key);
+        fprintf(stderr, "veyra: required metadata key is missing: %s\n", key);
         exit(1);
     }
     return v;
@@ -4543,7 +4543,7 @@ static uint32_t required_u32(const q36_model *m, const char *key) {
 static float required_f32(const q36_model *m, const char *key) {
     float v = 0.0f;
     if (!model_get_f32_compat(m, key, &v)) {
-        fprintf(stderr, "q36: required metadata key is missing: %s\n", key);
+        fprintf(stderr, "veyra: required metadata key is missing: %s\n", key);
         exit(1);
     }
     return v;
@@ -4552,7 +4552,7 @@ static float required_f32(const q36_model *m, const char *key) {
 static q36_str required_string(const q36_model *m, const char *key) {
     q36_str s = {0};
     if (!model_get_string(m, key, &s)) {
-        fprintf(stderr, "q36: required metadata key is missing: %s\n", key);
+        fprintf(stderr, "veyra: required metadata key is missing: %s\n", key);
         exit(1);
     }
     return s;
@@ -4561,7 +4561,7 @@ static q36_str required_string(const q36_model *m, const char *key) {
 static q36_tensor *required_tensor(const q36_model *m, const char *name) {
     q36_tensor *t = model_find_tensor(m, name);
     if (!t) {
-        fprintf(stderr, "q36: required tensor is missing: %s\n", name);
+        fprintf(stderr, "veyra: required tensor is missing: %s\n", name);
         exit(1);
     }
     return t;
@@ -5083,20 +5083,20 @@ done:
 
 static void config_expect_u32(const char *name, uint32_t got, uint32_t expected) {
     if (got == expected) return;
-    fprintf(stderr, "q36: expected %s=%u, got %u\n", name, expected, got);
+    fprintf(stderr, "veyra: expected %s=%u, got %u\n", name, expected, got);
     exit(1);
 }
 
 static void config_expect_f32(const char *name, float got, float expected) {
     float scale = fabsf(expected) > 1.0f ? fabsf(expected) : 1.0f;
     if (fabsf(got - expected) <= scale * 1.0e-6f) return;
-    fprintf(stderr, "q36: expected %s=%.9g, got %.9g\n", name, (double)expected, (double)got);
+    fprintf(stderr, "veyra: expected %s=%.9g, got %.9g\n", name, (double)expected, (double)got);
     exit(1);
 }
 
 static void config_expect_string(const char *name, q36_str got, const char *expected) {
     if (q36_streq(got, expected)) return;
-    fprintf(stderr, "q36: expected %s=%s\n", name, expected);
+    fprintf(stderr, "veyra: expected %s=%s\n", name, expected);
     exit(1);
 }
 
@@ -5104,11 +5104,11 @@ static void config_expect_u32_array(const q36_model *m, const char *key, const u
     q36_array_ref arr;
     q36_cursor c;
     if (!model_get_array(m, key, &arr) || (arr.type != GGUF_VALUE_UINT32 && arr.type != GGUF_VALUE_INT32)) {
-        fprintf(stderr, "q36: required metadata array is missing: %s\n", key);
+        fprintf(stderr, "veyra: required metadata array is missing: %s\n", key);
         exit(1);
     }
     if (arr.len != n) {
-        fprintf(stderr, "q36: expected %s length=%" PRIu64 ", got %" PRIu64 "\n", key, n, arr.len);
+        fprintf(stderr, "veyra: expected %s length=%" PRIu64 ", got %" PRIu64 "\n", key, n, arr.len);
         exit(1);
     }
     c = cursor_at(m, arr.data_pos);
@@ -5123,7 +5123,7 @@ static void config_expect_u32_array(const q36_model *m, const char *key, const u
             got = (uint32_t)v;
         }
         if (got != expected[i]) {
-            fprintf(stderr, "q36: unexpected %s[%" PRIu64 "]=%u, expected %u\n", key, i, got, expected[i]);
+            fprintf(stderr, "veyra: unexpected %s[%" PRIu64 "]=%u, expected %u\n", key, i, got, expected[i]);
             exit(1);
         }
     }
@@ -5150,12 +5150,12 @@ static void tensor_expect_layout(const q36_tensor *t, uint32_t type, uint32_t nd
     uint64_t want[3];
     if (!t) q36_die("internal error: missing tensor while validating layout");
     if (t->type != type) {
-        fprintf(stderr, "q36: tensor %.*s has type %s, expected %s\n",
+        fprintf(stderr, "veyra: tensor %.*s has type %s, expected %s\n",
                 (int)t->name.len, t->name.ptr, tensor_type_name(t->type), tensor_type_name(type));
         exit(1);
     }
     if (t->ndim != ndim) {
-        fprintf(stderr, "q36: tensor %.*s has %u dimensions, expected %u\n",
+        fprintf(stderr, "veyra: tensor %.*s has %u dimensions, expected %u\n",
                 (int)t->name.len, t->name.ptr, t->ndim, ndim);
         exit(1);
     }
@@ -5164,7 +5164,7 @@ static void tensor_expect_layout(const q36_tensor *t, uint32_t type, uint32_t nd
     want[2] = d2;
     for (uint32_t i = 0; i < ndim; i++) {
         if (t->dim[i] == want[i]) continue;
-        fprintf(stderr, "q36: tensor %.*s has dim[%u]=%" PRIu64 ", expected %" PRIu64 "\n",
+        fprintf(stderr, "veyra: tensor %.*s has dim[%u]=%" PRIu64 ", expected %" PRIu64 "\n",
                 (int)t->name.len, t->name.ptr, i, t->dim[i], want[i]);
         exit(1);
     }
@@ -5173,7 +5173,7 @@ static void tensor_expect_layout(const q36_tensor *t, uint32_t type, uint32_t nd
 static void tensor_expect_plain_layout(const q36_tensor *t, uint32_t ndim, uint64_t d0, uint64_t d1, uint64_t d2) {
     if (!t) q36_die("internal error: missing tensor while validating layout");
     if (t->type != Q36_TENSOR_F32 && t->type != Q36_TENSOR_F16) {
-        fprintf(stderr, "q36: tensor %.*s has type %s, expected f32 or f16\n",
+        fprintf(stderr, "veyra: tensor %.*s has type %s, expected f32 or f16\n",
                 (int)t->name.len, t->name.ptr, tensor_type_name(t->type));
         exit(1);
     }
@@ -5184,7 +5184,7 @@ static void tensor_expect_layout_or_q8_0(const q36_tensor *t, uint32_t type,
                                          uint32_t ndim, uint64_t d0, uint64_t d1, uint64_t d2) {
     if (!t) q36_die("internal error: missing tensor while validating layout");
     if (t->type != type && t->type != Q36_TENSOR_Q8_0) {
-        fprintf(stderr, "q36: tensor %.*s has type %s, expected %s or q8_0\n",
+        fprintf(stderr, "veyra: tensor %.*s has type %s, expected %s or q8_0\n",
                 (int)t->name.len, t->name.ptr, tensor_type_name(t->type), tensor_type_name(type));
         exit(1);
     }
@@ -5195,7 +5195,7 @@ static void tensor_expect_layout_or_q6_k_or_q8_0(const q36_tensor *t, uint32_t t
                                                 uint32_t ndim, uint64_t d0, uint64_t d1, uint64_t d2) {
     if (!t) q36_die("internal error: missing tensor while validating layout");
     if (t->type != type && t->type != Q36_TENSOR_Q6_K && t->type != Q36_TENSOR_Q8_0) {
-        fprintf(stderr, "q36: tensor %.*s has type %s, expected %s, q6_k, or q8_0\n",
+        fprintf(stderr, "veyra: tensor %.*s has type %s, expected %s, q6_k, or q8_0\n",
                 (int)t->name.len, t->name.ptr, tensor_type_name(t->type), tensor_type_name(type));
         exit(1);
     }
@@ -5236,7 +5236,7 @@ static void tensor_expect_cpu_matrix(const q36_tensor *t,
                                      uint64_t in_dim, uint64_t out_dim) {
     if (!t) q36_die("internal error: missing matrix tensor while validating layout");
     if (!tensor_type_is_cpu_matrix(t->type)) {
-        fprintf(stderr, "q36: tensor %.*s has unsupported CPU matrix type %s\n",
+        fprintf(stderr, "veyra: tensor %.*s has unsupported CPU matrix type %s\n",
                 (int)t->name.len, t->name.ptr, tensor_type_name(t->type));
         exit(1);
     }
@@ -5247,12 +5247,12 @@ static void tensor_expect_routed_gate_up(const q36_tensor *t, uint32_t ndim, uin
     uint64_t want[3];
     if (!t) q36_die("internal error: missing routed expert tensor while validating layout");
     if (!tensor_type_is_routed_gate_up(t->type)) {
-        fprintf(stderr, "q36: tensor %.*s has type %s, expected a routed gate/up expert quant type\n",
+        fprintf(stderr, "veyra: tensor %.*s has type %s, expected a routed gate/up expert quant type\n",
                 (int)t->name.len, t->name.ptr, tensor_type_name(t->type));
         exit(1);
     }
     if (t->ndim != ndim) {
-        fprintf(stderr, "q36: tensor %.*s has %u dimensions, expected %u\n",
+        fprintf(stderr, "veyra: tensor %.*s has %u dimensions, expected %u\n",
                 (int)t->name.len, t->name.ptr, t->ndim, ndim);
         exit(1);
     }
@@ -5261,7 +5261,7 @@ static void tensor_expect_routed_gate_up(const q36_tensor *t, uint32_t ndim, uin
     want[2] = d2;
     for (uint32_t i = 0; i < ndim; i++) {
         if (t->dim[i] != want[i]) {
-            fprintf(stderr, "q36: tensor %.*s has dim[%u]=%" PRIu64 ", expected %" PRIu64 "\n",
+            fprintf(stderr, "veyra: tensor %.*s has dim[%u]=%" PRIu64 ", expected %" PRIu64 "\n",
                     (int)t->name.len, t->name.ptr, i, t->dim[i], want[i]);
             exit(1);
         }
@@ -5272,12 +5272,12 @@ static void tensor_expect_routed_down(const q36_tensor *t, uint32_t ndim, uint64
     uint64_t want[3];
     if (!t) q36_die("internal error: missing routed expert tensor while validating layout");
     if (!tensor_type_is_routed_down(t->type)) {
-        fprintf(stderr, "q36: tensor %.*s has type %s, expected a routed down expert quant type\n",
+        fprintf(stderr, "veyra: tensor %.*s has type %s, expected a routed down expert quant type\n",
                 (int)t->name.len, t->name.ptr, tensor_type_name(t->type));
         exit(1);
     }
     if (t->ndim != ndim) {
-        fprintf(stderr, "q36: tensor %.*s has %u dimensions, expected %u\n",
+        fprintf(stderr, "veyra: tensor %.*s has %u dimensions, expected %u\n",
                 (int)t->name.len, t->name.ptr, t->ndim, ndim);
         exit(1);
     }
@@ -5286,7 +5286,7 @@ static void tensor_expect_routed_down(const q36_tensor *t, uint32_t ndim, uint64
     want[2] = d2;
     for (uint32_t i = 0; i < ndim; i++) {
         if (t->dim[i] != want[i]) {
-            fprintf(stderr, "q36: tensor %.*s has dim[%u]=%" PRIu64 ", expected %" PRIu64 "\n",
+            fprintf(stderr, "veyra: tensor %.*s has dim[%u]=%" PRIu64 ", expected %" PRIu64 "\n",
                     (int)t->name.len, t->name.ptr, i, t->dim[i], want[i]);
             exit(1);
         }
@@ -5944,7 +5944,7 @@ static bool q36_engine_configure_streaming_auto_cache(q36_engine *e) {
     e->streaming_model_limit = q36_streaming_model_limit(e, contexts);
     if (fixed >= e->streaming_model_limit ||
         per_expert > (e->streaming_model_limit - fixed) / Q36_N_EXPERT_USED) {
-        fprintf(stderr, "q36: SSD streaming context and static weights leave no expert-cache room\n");
+        fprintf(stderr, "veyra: SSD streaming context and static weights leave no expert-cache room\n");
         return false;
     }
     uint64_t requested = e->ssd_streaming_cache_bytes ?
@@ -5965,18 +5965,18 @@ static bool q36_engine_configure_streaming_auto_cache(q36_engine *e) {
     uint32_t fitted = plan.cache_experts;
     if (requested && requested < fitted) fitted = (uint32_t)requested;
     if (!fitted || (e->ssd_streaming_cache_bytes && !requested)) {
-        fprintf(stderr, "q36: SSD streaming cache target is smaller than one expert\n");
+        fprintf(stderr, "veyra: SSD streaming cache target is smaller than one expert\n");
         return false;
     }
     e->ssd_streaming_cache_experts = fitted;
     if (e->ssd_streaming_cache_bytes) e->ssd_streaming_cache_bytes = (uint64_t)fitted * per_expert;
-    fprintf(stderr, "q36: SSD streaming budget: working set %.2f GiB, contexts %.2f GiB "
+    fprintf(stderr, "veyra: SSD streaming budget: working set %.2f GiB, contexts %.2f GiB "
                     "(%u x %d), model limit %.2f GiB, static %.2f GiB, cache %u experts (%.2f GiB)\n",
             recommended / 1073741824.0, contexts / 1073741824.0,
             e->planned_sessions, e->context_size, e->streaming_model_limit / 1073741824.0,
             fixed / 1073741824.0, fitted, fitted * per_expert / 1073741824.0);
     if (requested > fitted)
-        fprintf(stderr, "q36: SSD cache target reduced from %" PRIu64 " to %u experts for runtime headroom\n", requested, fitted);
+        fprintf(stderr, "veyra: SSD cache target reduced from %" PRIu64 " to %u experts for runtime headroom\n", requested, fitted);
     return true;
 }
 #endif
@@ -6003,7 +6003,7 @@ static bool q36_streaming_reserve_session(q36_engine *e, int ctx, uint64_t *byte
     uint64_t fit = (limit - fixed - resident) / per_expert;
     if (fit < Q36_N_EXPERT_USED) return false;
     if (fit < e->ssd_streaming_cache_experts) {
-        fprintf(stderr, "q36: SSD cache reduced %u -> %" PRIu64 " experts for %u live sessions\n",
+        fprintf(stderr, "veyra: SSD cache reduced %u -> %" PRIu64 " experts for %u live sessions\n",
                 e->ssd_streaming_cache_experts, fit, e->live_sessions + 1);
         e->ssd_streaming_cache_experts = (uint32_t)fit;
         q36_gpu_set_streaming_expert_cache_budget((uint32_t)fit);
@@ -6047,7 +6047,7 @@ static bool q36_streaming_hotlist_load_file(const char *path,
     if (!path || !path[0] || max_entries == 0 || !loaded_out) return false;
     fp = fopen(path, "rb");
     if (!fp) {
-        fprintf(stderr, "q36: failed to open streaming expert hotlist %s: %s\n",
+        fprintf(stderr, "veyra: failed to open streaming expert hotlist %s: %s\n",
                 path, strerror(errno));
         return false;
     }
@@ -6088,7 +6088,7 @@ static bool q36_streaming_hotlist_load_file(const char *path,
         }
     }
     if (ferror(fp)) {
-        fprintf(stderr, "q36: failed to read streaming expert hotlist %s: %s\n",
+        fprintf(stderr, "veyra: failed to read streaming expert hotlist %s: %s\n",
                 path, strerror(errno));
         fclose(fp);
         return false;
@@ -6098,7 +6098,7 @@ static bool q36_streaming_hotlist_load_file(const char *path,
     return true;
 
 bad:
-    fprintf(stderr, "q36: invalid streaming expert hotlist line %" PRIu64 " in %s\n",
+    fprintf(stderr, "veyra: invalid streaming expert hotlist line %" PRIu64 " in %s\n",
             lineno, path);
     fclose(fp);
     return false;
@@ -6154,7 +6154,7 @@ static bool q36_engine_seed_streaming_expert_cache_blind(q36_engine *e,
             prio[i] = n - i;
         }
         if (!q36_gpu_stream_expert_cache_seed_experts(&table, ids, prio, n)) {
-            fprintf(stderr, "q36: SSD streaming failed to preload experts for layer %u\n", il);
+            fprintf(stderr, "veyra: SSD streaming failed to preload experts for layer %u\n", il);
             return false;
         }
         seeded += n;
@@ -6220,7 +6220,7 @@ static bool q36_engine_seed_streaming_expert_cache(q36_engine *e) {
                 if (!q36_weights_streaming_layer_experts_uniform(
                         &e->weights, il)) {
                     fprintf(stderr,
-                            "q36: SSD streaming hotlist bias disabled for mixed expert sizes\n");
+                            "veyra: SSD streaming hotlist bias disabled for mixed expert sizes\n");
                     return true;
                 }
             }
@@ -6239,7 +6239,7 @@ static bool q36_engine_seed_streaming_expert_cache(q36_engine *e) {
                 q36_gpu_stream_expert_cache_seed_experts(
                     &table, experts[il], priorities[il], n);
             if (!ok) {
-                fprintf(stderr, "q36: SSD streaming failed to apply hotlist experts for layer %u\n", il);
+                fprintf(stderr, "veyra: SSD streaming failed to apply hotlist experts for layer %u\n", il);
                 return false;
             }
             if (bias_only) biased += n;
@@ -6248,12 +6248,12 @@ static bool q36_engine_seed_streaming_expert_cache(q36_engine *e) {
     }
     if (biased != 0) {
         fprintf(stderr,
-                "q36: SSD streaming biased eviction with %u hotlist experts without preload\n",
+                "veyra: SSD streaming biased eviction with %u hotlist experts without preload\n",
                 biased);
     }
     if (seeded != 0) {
         fprintf(stderr,
-                "q36: SSD streaming preloaded %u expert slots%s in %.2fs\n",
+                "veyra: SSD streaming preloaded %u expert slots%s in %.2fs\n",
                 seeded,
                 loaded ? " from hotlist" : "",
                 q36_now_sec() - t0);
@@ -6358,7 +6358,7 @@ static void q36_streaming_lock_static_weights(q36_engine *e) {
             off += len;
         }
     }
-    fprintf(stderr, "q36: Metal SSD static weights locked %.2f GiB within runtime budget\n", locked / 1073741824.0);
+    fprintf(stderr, "veyra: Metal SSD static weights locked %.2f GiB within runtime budget\n", locked / 1073741824.0);
 }
 #endif
 
@@ -6564,7 +6564,7 @@ static bool q36_vulkan_prewarm_weights(const q36_engine *e) {
             e->model.map, e->model.size, e->weights.output->abs_offset,
             Q36_N_EMBD, Q36_N_VOCAB)) {
         fprintf(stderr,
-                "q36: Metal Q5_K output cache unavailable; using GGUF weights\n");
+                "veyra: Metal Q5_K output cache unavailable; using GGUF weights\n");
     }
 #endif
     /* The MTP support model is fetched through the same whole-tensor cache
@@ -6578,7 +6578,7 @@ static bool q36_vulkan_prewarm_weights(const q36_engine *e) {
         }
     }
     if ((q36_dist_enabled(&e->distributed) || e->variant == Q36_VARIANT_QWEN4_35B) && !e->ssd_streaming) {
-        fprintf(stderr, "q36: resident %sweights: %.3f GiB, %u tensors, %.2f s, %s\n",
+        fprintf(stderr, "veyra: resident %sweights: %.3f GiB, %u tensors, %.2f s, %s\n",
                 q36_dist_enabled(&e->distributed) ? "pipeline " : "", resident_bytes / 1073741824.0, resident_tensors,
                 q36_now_sec() - started, complete ? "ready" : "incomplete");
     }
@@ -6616,7 +6616,7 @@ static void config_validate_model(const q36_model *m) {
     } else if (q36_streq(arch, Q36_SHAPE_27B.arch)) {
         g_q36_shape = Q36_SHAPE_27B;
     } else {
-        fprintf(stderr, "q36: unsupported architecture: %.*s\n",
+        fprintf(stderr, "veyra: unsupported architecture: %.*s\n",
                 (int)arch.len, arch.ptr);
         exit(1);
     }
@@ -6644,11 +6644,11 @@ static void config_validate_model(const q36_model *m) {
     }
     Q36_META_KEY("context_length");
     if (!model_get_u64_compat(m, key, &ctx_train)) {
-        fprintf(stderr, "q36: required metadata key is missing: %s\n", key);
+        fprintf(stderr, "veyra: required metadata key is missing: %s\n", key);
         exit(1);
     }
     if (ctx_train != Q36_CONTEXT_TRAIN) {
-        fprintf(stderr, "q36: expected %s=%u, got %" PRIu64 "\n",
+        fprintf(stderr, "veyra: expected %s=%u, got %" PRIu64 "\n",
                 key, Q36_CONTEXT_TRAIN, ctx_train);
         exit(1);
     }
@@ -6683,7 +6683,7 @@ static void config_validate_model(const q36_model *m) {
         !(nextn_layers == 1 && block_count == Q36_N_LAYER + 1 &&
           m->n_tensors == Q36_TENSOR_COUNT +
                           (Q36_MODEL_DENSE ? Q36_DENSE_MTP_TENSORS : Q36_MOE_MTP_TENSORS))) {
-        fprintf(stderr, "q36: expected %u tensors, got %" PRIu64 "\n", Q36_TENSOR_COUNT, m->n_tensors);
+        fprintf(stderr, "veyra: expected %u tensors, got %" PRIu64 "\n", Q36_TENSOR_COUNT, m->n_tensors);
         exit(1);
     }
 }
@@ -7896,19 +7896,19 @@ static bool q36_forward_full_attn(const q36_engine *e, const q36_layer_weights *
     q36_full_attn_cache *cache = &rt->full[il];
     bool have_sinks = false;
     if (!q36_tensor_matvec(e, l->attn_q, inp, qg, rt->work4, Q36_N_EMBD, Q36_N_HEAD * Q36_N_HEAD_DIM * 2u)) {
-        fprintf(stderr, "q36: full_attn attn_q failed at layer=%u pos=%u\n", il, pos);
+        fprintf(stderr, "veyra: full_attn attn_q failed at layer=%u pos=%u\n", il, pos);
         return false;
     }
     q36_scale_inplace(qg, Q36_N_HEAD * Q36_N_HEAD_DIM * 2u,
                       q36_tensor_scalar_or(&e->model, l->attn_q_scale, 1.0f));
     if (!q36_tensor_matvec(e, l->attn_k, inp, k, rt->work4, Q36_N_EMBD, Q36_N_HEAD_KV * Q36_N_HEAD_DIM)) {
-        fprintf(stderr, "q36: full_attn attn_k failed at layer=%u pos=%u\n", il, pos);
+        fprintf(stderr, "veyra: full_attn attn_k failed at layer=%u pos=%u\n", il, pos);
         return false;
     }
     q36_scale_inplace(k, Q36_N_HEAD_KV * Q36_N_HEAD_DIM,
                       q36_tensor_scalar_or(&e->model, l->attn_k_scale, 1.0f));
     if (!q36_tensor_matvec(e, l->attn_v, inp, v, rt->work4, Q36_N_EMBD, Q36_N_HEAD_KV * Q36_N_VALUE_DIM)) {
-        fprintf(stderr, "q36: full_attn attn_v failed at layer=%u pos=%u\n", il, pos);
+        fprintf(stderr, "veyra: full_attn attn_v failed at layer=%u pos=%u\n", il, pos);
         return false;
     }
     q36_scale_inplace(v, Q36_N_HEAD_KV * Q36_N_VALUE_DIM,
@@ -7937,7 +7937,7 @@ static bool q36_forward_full_attn(const q36_engine *e, const q36_layer_weights *
                            qg + (uint64_t)h * Q36_N_HEAD_DIM * 2u + Q36_N_HEAD_DIM,
                            h,pos,have_sinks ? sinks : NULL,NULL);
     if (!q36_tensor_matvec(e, l->attn_output, acc, out, rt->work4, Q36_N_SSM_INNER, Q36_N_EMBD)) {
-        fprintf(stderr, "q36: full_attn attn_output failed at layer=%u pos=%u\n", il, pos);
+        fprintf(stderr, "veyra: full_attn attn_output failed at layer=%u pos=%u\n", il, pos);
         return false;
     }
     q36_scale_inplace(out, Q36_N_EMBD,
@@ -7960,7 +7960,7 @@ static bool q36_forward_recurrent(const q36_engine *e, const q36_layer_weights *
     float *gate = rt->work1 + Q36_N_SSM_DT_RANK;
     const float *kernel = (const float *)(e->model.map + l->ssm_conv1d->abs_offset);
     if (!q36_tensor_matvec(e, l->attn_qkv, inp, qkv, z, Q36_N_EMBD, Q36_N_SSM_CONV_DIM)) {
-        fprintf(stderr, "q36: recurrent attn_qkv failed at layer=%u\n", il);
+        fprintf(stderr, "veyra: recurrent attn_qkv failed at layer=%u\n", il);
         return false;
     }
     q36_scale_inplace(qkv, Q36_N_SSM_CONV_DIM,
@@ -7969,23 +7969,23 @@ static bool q36_forward_recurrent(const q36_engine *e, const q36_layer_weights *
     q36_ssm_conv_apply(window, kernel, conv);
     for (uint32_t i = 0; i < Q36_N_SSM_CONV_DIM; i++) conv[i] = q36_siluf(conv[i]);
     if (!q36_all_finite(conv, Q36_N_SSM_CONV_DIM)) {
-        fprintf(stderr, "q36: recurrent conv non-finite at layer=%u\n", il);
+        fprintf(stderr, "veyra: recurrent conv non-finite at layer=%u\n", il);
         return false;
     }
     if (!q36_tensor_matvec(e, l->ssm_beta, inp, beta, z, Q36_N_EMBD, Q36_N_SSM_DT_RANK)) {
-        fprintf(stderr, "q36: recurrent ssm_beta failed at layer=%u\n", il);
+        fprintf(stderr, "veyra: recurrent ssm_beta failed at layer=%u\n", il);
         return false;
     }
     q36_scale_inplace(beta, Q36_N_SSM_DT_RANK,
                       q36_tensor_scalar_or(&e->model, l->ssm_beta_scale, 1.0f));
     if (!q36_tensor_matvec(e, l->ssm_alpha, inp, gate, z, Q36_N_EMBD, Q36_N_SSM_DT_RANK)) {
-        fprintf(stderr, "q36: recurrent ssm_alpha failed at layer=%u\n", il);
+        fprintf(stderr, "veyra: recurrent ssm_alpha failed at layer=%u\n", il);
         return false;
     }
     q36_scale_inplace(gate, Q36_N_SSM_DT_RANK,
                       q36_tensor_scalar_or(&e->model, l->ssm_alpha_scale, 1.0f));
     if (!q36_tensor_matvec(e, l->attn_gate, inp, z, window, Q36_N_EMBD, Q36_N_SSM_INNER)) {
-        fprintf(stderr, "q36: recurrent attn_gate failed at layer=%u\n", il);
+        fprintf(stderr, "veyra: recurrent attn_gate failed at layer=%u\n", il);
         return false;
     }
     q36_scale_inplace(z, Q36_N_SSM_INNER,
@@ -8008,16 +8008,16 @@ static bool q36_forward_recurrent(const q36_engine *e, const q36_layer_weights *
         gate[h] = q36_softplusf(gate[h] + ((const float *)(e->model.map + l->ssm_dt->abs_offset))[h]) * ((const float *)(e->model.map + l->ssm_a->abs_offset))[h];
     }
     if (!q36_all_finite(beta, Q36_N_SSM_DT_RANK)) {
-        fprintf(stderr, "q36: recurrent beta non-finite at layer=%u\n", il);
+        fprintf(stderr, "veyra: recurrent beta non-finite at layer=%u\n", il);
         return false;
     }
     if (!q36_all_finite(gate, Q36_N_SSM_DT_RANK)) {
-        fprintf(stderr, "q36: recurrent gate non-finite at layer=%u\n", il);
+        fprintf(stderr, "veyra: recurrent gate non-finite at layer=%u\n", il);
         return false;
     }
     q36_delta_net_decode(cache->state, q, k, v, gate, beta, proj);
     if (!q36_all_finite(proj, Q36_N_SSM_INNER)) {
-        fprintf(stderr, "q36: recurrent delta decode non-finite at layer=%u\n", il);
+        fprintf(stderr, "veyra: recurrent delta decode non-finite at layer=%u\n", il);
         return false;
     }
     for (uint32_t h = 0; h < Q36_N_SSM_DT_RANK; h++) {
@@ -8029,11 +8029,11 @@ static bool q36_forward_recurrent(const q36_engine *e, const q36_layer_weights *
     }
     for (uint32_t i = 0; i < Q36_N_SSM_INNER; i++) proj[i] *= q36_siluf(z[i]);
     if (!q36_all_finite(proj, Q36_N_SSM_INNER)) {
-        fprintf(stderr, "q36: recurrent gated proj non-finite at layer=%u\n", il);
+        fprintf(stderr, "veyra: recurrent gated proj non-finite at layer=%u\n", il);
         return false;
     }
     if (!q36_tensor_matvec(e, l->ssm_out, proj, out, q, Q36_N_SSM_INNER, Q36_N_EMBD)) {
-        fprintf(stderr, "q36: recurrent ssm_out failed at layer=%u\n", il);
+        fprintf(stderr, "veyra: recurrent ssm_out failed at layer=%u\n", il);
         return false;
     }
     q36_scale_inplace(out, Q36_N_EMBD,
@@ -8518,7 +8518,7 @@ static bool q36_forward_tokens_cpu(q36_session *s,
         memcpy(rt->batch_hidden, input_hidden, (size_t)n_tok * Q36_N_EMBD * sizeof(float));
     } else for (uint32_t t = 0; t < n_tok; t++) {
         if (!q36_embed_token(e, tokens[t], rt->batch_hidden + (uint64_t)t * Q36_N_EMBD)) {
-            fprintf(stderr, "q36: embed failed for token=%d pos=%u\n", tokens[t], pos0 + t);
+            fprintf(stderr, "veyra: embed failed for token=%d pos=%u\n", tokens[t], pos0 + t);
             return false;
         }
     }
@@ -8535,12 +8535,12 @@ static bool q36_forward_tokens_cpu(q36_session *s,
         if (!q36_dump_activation_cpu(s, Q36_DUMP_ATTN_NORM, il, rt->batch_norm)) return false;
         if (l->kind == Q36_LAYER_FULL_ATTN) {
             if (!q36_forward_full_attn_batch(e, l, il, pos0, rt->batch_norm, rt->batch_next_hidden, n_tok, rt)) {
-                fprintf(stderr, "q36: full attention block failed at pos=%u layer=%u\n", pos0, il);
+                fprintf(stderr, "veyra: full attention block failed at pos=%u layer=%u\n", pos0, il);
                 return false;
             }
         } else {
             if (!q36_forward_recurrent_batch(e, l, il, rt->batch_norm, rt->batch_next_hidden, n_tok, rt)) {
-                fprintf(stderr, "q36: recurrent block failed at pos=%u layer=%u\n", pos0, il);
+                fprintf(stderr, "veyra: recurrent block failed at pos=%u layer=%u\n", pos0, il);
                 return false;
             }
         }
@@ -8551,7 +8551,7 @@ static bool q36_forward_tokens_cpu(q36_session *s,
                                                s->directional_steering_attn_scale);
         if (!q36_dump_activation_cpu(s, Q36_DUMP_ATTN_OUT, il, rt->batch_next_hidden)) return false;
         if (!q36_all_finite(rt->batch_next_hidden, n_tok * Q36_N_EMBD)) {
-            fprintf(stderr, "q36: non-finite attn output at pos=%u layer=%u kind=%s\n",
+            fprintf(stderr, "veyra: non-finite attn output at pos=%u layer=%u kind=%s\n",
                     pos0, il, l->kind == Q36_LAYER_FULL_ATTN ? "full" : "recurrent");
             return false;
         }
@@ -8571,7 +8571,7 @@ static bool q36_forward_tokens_cpu(q36_session *s,
                           e->n_threads);
         if (!q36_dump_activation_cpu(s, Q36_DUMP_FFN_NORM, il, rt->batch_norm)) return false;
         if (!q36_forward_ffn_batch(e, l, rt->batch_norm, rt->batch_hidden, n_tok, rt)) {
-            fprintf(stderr, "q36: ffn block failed at pos=%u layer=%u\n", pos0, il);
+            fprintf(stderr, "veyra: ffn block failed at pos=%u layer=%u\n", pos0, il);
             return false;
         }
         q36_directional_steering_project_rows(rt->batch_hidden,
@@ -8581,7 +8581,7 @@ static bool q36_forward_tokens_cpu(q36_session *s,
                                                s->directional_steering_ffn_scale);
         if (!q36_dump_activation_cpu(s, Q36_DUMP_FFN_OUT, il, rt->batch_hidden)) return false;
         if (!q36_all_finite(rt->batch_hidden, n_tok * Q36_N_EMBD)) {
-            fprintf(stderr, "q36: non-finite ffn output at pos=%u layer=%u\n", pos0, il);
+            fprintf(stderr, "veyra: non-finite ffn output at pos=%u layer=%u\n", pos0, il);
             return false;
         }
         q36_add_rows(rt->batch_hidden,
@@ -8592,7 +8592,7 @@ static bool q36_forward_tokens_cpu(q36_session *s,
                      e->n_threads);
         if (!q36_dump_activation_cpu(s, Q36_DUMP_RESIDUAL_POST, il, rt->batch_hidden)) return false;
         if (!q36_all_finite(rt->batch_hidden, n_tok * Q36_N_EMBD)) {
-            fprintf(stderr, "q36: non-finite hidden state at pos=%u layer=%u\n", pos0, il);
+            fprintf(stderr, "veyra: non-finite hidden state at pos=%u layer=%u\n", pos0, il);
             return false;
         }
     }
@@ -8608,19 +8608,19 @@ static bool q36_forward_tokens_cpu(q36_session *s,
                       e->n_threads);
     if (!q36_dump_activation_cpu(s, Q36_DUMP_OUTPUT_NORM, Q36_N_LAYER - 1u, rt->batch_norm)) return false;
     if (!q36_all_finite(rt->batch_norm, n_tok * Q36_N_EMBD)) {
-        fprintf(stderr, "q36: non-finite output norm at pos=%u\n", pos0);
+        fprintf(stderr, "veyra: non-finite output norm at pos=%u\n", pos0);
         return false;
     }
     if (compute_logits) {
         const float *last = rt->batch_norm + (uint64_t)(n_tok - 1u) * Q36_N_EMBD;
         if (!q36_tensor_matvec(e, e->weights.output, last, s->logits, rt->work1, Q36_N_EMBD, Q36_N_VOCAB)) {
-            fprintf(stderr, "q36: output projection failed at pos=%u\n", pos0);
+            fprintf(stderr, "veyra: output projection failed at pos=%u\n", pos0);
             return false;
         }
         q36_scale_inplace(s->logits, Q36_N_VOCAB,
                           q36_tensor_scalar_or(&e->model, e->weights.output_scale, 1.0f));
         if (!q36_all_finite(s->logits, Q36_N_VOCAB)) {
-            fprintf(stderr, "q36: non-finite logits at pos=%u\n", pos0);
+            fprintf(stderr, "veyra: non-finite logits at pos=%u\n", pos0);
             return false;
         }
         s->logits_host_valid = true;
@@ -9000,19 +9000,19 @@ static bool q36_forward_full_attn_vulkan_model(q36_vulkan_runtime *rt,
     if (!cache_only && !q36_gpu_tensor_matmul_q8_or_float_scaled(m, l->attn_q, inp, rt->inp_q8, rt->attn_qg,
                                                   Q36_N_EMBD, Q36_N_HEAD * Q36_N_HEAD_DIM * 2u, n_tok,
                                                   q36_tensor_scalar_or(m, l->attn_q_scale, 1.0f))) {
-        fprintf(stderr, "q36: full_attn attn_q failed at layer=%u pos=%u\n", il, pos0);
+        fprintf(stderr, "veyra: full_attn attn_q failed at layer=%u pos=%u\n", il, pos0);
         return false;
     }
     if (!q36_gpu_tensor_matmul_q8_or_float_scaled(m, l->attn_k, inp, rt->inp_q8, rt->attn_k,
                                                   Q36_N_EMBD, Q36_N_HEAD_KV * Q36_N_HEAD_DIM, n_tok,
                                                   q36_tensor_scalar_or(m, l->attn_k_scale, 1.0f))) {
-        fprintf(stderr, "q36: full_attn attn_k failed at layer=%u pos=%u\n", il, pos0);
+        fprintf(stderr, "veyra: full_attn attn_k failed at layer=%u pos=%u\n", il, pos0);
         return false;
     }
     if (!q36_gpu_tensor_matmul_q8_or_float_scaled(m, l->attn_v, inp, rt->inp_q8, rt->attn_v,
                                                   Q36_N_EMBD, Q36_N_HEAD_KV * Q36_N_VALUE_DIM, n_tok,
                                                   q36_tensor_scalar_or(m, l->attn_v_scale, 1.0f))) {
-        fprintf(stderr, "q36: full_attn attn_v failed at layer=%u pos=%u\n", il, pos0);
+        fprintf(stderr, "veyra: full_attn attn_v failed at layer=%u pos=%u\n", il, pos0);
         return false;
     }
     if (!cache_only && !q36_vulkan_prepare_attn_heads(rt->attn_q, rt->attn_qg, m, l->attn_q_norm,
@@ -9087,7 +9087,7 @@ static bool q36_forward_full_attn_vulkan_model(q36_vulkan_runtime *rt,
     if (!q36_gpu_tensor_matmul_scaled(m, l->attn_output, rt->attn_out, out,
                                       Q36_N_SSM_INNER, Q36_N_EMBD, n_tok,
                                       q36_tensor_scalar_or(m, l->attn_output_scale, 1.0f))) {
-        fprintf(stderr, "q36: full_attn attn_output failed at layer=%u pos=%u\n", il, pos0);
+        fprintf(stderr, "veyra: full_attn attn_output failed at layer=%u pos=%u\n", il, pos0);
         return false;
     }
     return true;
@@ -9156,7 +9156,7 @@ static bool q36_forward_recurrent_vulkan_into(q36_session *s,
         if (!q36_gpu_tensor_matmul_q8_or_float_scaled(&e->model, l->attn_qkv, inp, rt->inp_q8, rt->recur_qkv,
                                                       Q36_N_EMBD, Q36_N_SSM_CONV_DIM, n_tok,
                                                       q36_tensor_scalar_or(&e->model, l->attn_qkv_scale, 1.0f))) {
-            fprintf(stderr, "q36: recurrent attn_qkv failed at layer=%u\n", il);
+            fprintf(stderr, "veyra: recurrent attn_qkv failed at layer=%u\n", il);
             return false;
         }
         /* The z gate dispatch records before the host conv step so the flush
@@ -9164,7 +9164,7 @@ static bool q36_forward_recurrent_vulkan_into(q36_session *s,
         if (!q36_gpu_tensor_matmul_q8_or_float_scaled(&e->model, l->attn_gate, inp, rt->inp_q8, rt->recur_z,
                                                       Q36_N_EMBD, Q36_N_SSM_INNER, n_tok,
                                                       q36_tensor_scalar_or(&e->model, l->attn_gate_scale, 1.0f))) {
-            fprintf(stderr, "q36: recurrent attn_gate failed at layer=%u\n", il);
+            fprintf(stderr, "veyra: recurrent attn_gate failed at layer=%u\n", il);
             return false;
         }
     }
@@ -9265,14 +9265,14 @@ static bool q36_forward_recurrent_vulkan_into(q36_session *s,
                 &e->model, l->ssm_beta, inp, rt->inp_q8, rt->recur_beta,
                 Q36_N_EMBD, Q36_N_SSM_DT_RANK, n_tok,
                 q36_tensor_scalar_or(&e->model, l->ssm_beta_scale, 1.0f))) {
-            fprintf(stderr, "q36: recurrent ssm_beta failed at layer=%u\n", il);
+            fprintf(stderr, "veyra: recurrent ssm_beta failed at layer=%u\n", il);
             return false;
         }
         if (!q36_gpu_tensor_matmul_dense_q8_scaled(
                 &e->model, l->ssm_alpha, inp, rt->inp_q8, rt->recur_alpha,
                 Q36_N_EMBD, Q36_N_SSM_DT_RANK, n_tok,
                 q36_tensor_scalar_or(&e->model, l->ssm_alpha_scale, 1.0f))) {
-            fprintf(stderr, "q36: recurrent ssm_alpha failed at layer=%u\n", il);
+            fprintf(stderr, "veyra: recurrent ssm_alpha failed at layer=%u\n", il);
             return false;
         }
     }
@@ -9370,7 +9370,7 @@ recurrent_update:
             &e->model, l->ssm_out, rt->recur_proj, out,
             Q36_N_SSM_INNER, Q36_N_EMBD, n_tok, out_scale);
     if (!out_ok) {
-        fprintf(stderr, "q36: recurrent ssm_out failed at layer=%u\n", il);
+        fprintf(stderr, "veyra: recurrent ssm_out failed at layer=%u\n", il);
         return false;
     }
     return true;
@@ -9445,7 +9445,7 @@ static bool q36_forward_tokens_vulkan_into(q36_session *s,
             if (!q36_gpu_tensor_write(stage, 0, embeddings,
                     (uint64_t)n_tok * Q36_N_EMBD * sizeof(*embeddings))) return false;
         } else if (!q36_gpu_embed_tokens(&e->model, e->weights.token_embd, tokens, n_tok, stage)) {
-            fprintf(stderr, "q36: embed failed for %u tokens at pos=%u\n", n_tok, pos0);
+            fprintf(stderr, "veyra: embed failed for %u tokens at pos=%u\n", n_tok, pos0);
             return false;
         }
         if (!q36_gpu_copy_f32_tensor(rt->hidden, stage, n_tok * Q36_N_EMBD)) return false;
@@ -9467,12 +9467,12 @@ static bool q36_forward_tokens_vulkan_into(q36_session *s,
         if (l->kind == Q36_LAYER_FULL_ATTN) {
             if (!q36_forward_full_attn_vulkan(s, l, il, pos0, positions,
                                                n_tok, rt->norm, rt->next_hidden, attn_q8)) {
-                fprintf(stderr, "q36: full attention block failed at pos=%u layer=%u\n", pos0, il);
+                fprintf(stderr, "veyra: full attention block failed at pos=%u layer=%u\n", pos0, il);
                 return false;
             }
         } else {
             if (!q36_forward_recurrent_vulkan(s, l, il, n_tok, rt->norm, rt->next_hidden, attn_q8)) {
-                fprintf(stderr, "q36: recurrent block failed at pos=%u layer=%u\n", pos0, il);
+                fprintf(stderr, "veyra: recurrent block failed at pos=%u layer=%u\n", pos0, il);
                 return false;
             }
         }
@@ -9504,7 +9504,7 @@ static bool q36_forward_tokens_vulkan_into(q36_session *s,
         if (!q36_dump_activation_gpu(s, Q36_DUMP_RESIDUAL_ATTN, il, rt->next_hidden)) return false;
         if (!q36_dump_activation_gpu(s, Q36_DUMP_FFN_NORM, il, rt->norm)) return false;
         if (!q36_forward_ffn_vulkan(s, l, il, n_tok, rt->norm, rt->hidden, norm_q8)) {
-            fprintf(stderr, "q36: ffn block failed at pos=%u layer=%u\n", pos0, il);
+            fprintf(stderr, "veyra: ffn block failed at pos=%u layer=%u\n", pos0, il);
             return false;
         }
         if (s->directional_steering_ffn_scale != 0.0f &&
@@ -9571,7 +9571,7 @@ static bool q36_forward_tokens_vulkan_into(q36_session *s,
             q36_gpu_tensor_free(last);
         }
         if (!ok) {
-            fprintf(stderr, "q36: output projection failed at pos=%u\n", pos0);
+            fprintf(stderr, "veyra: output projection failed at pos=%u\n", pos0);
             return false;
         }
     }
@@ -10384,7 +10384,7 @@ static bool q36_forward_token_cpu(q36_session *s, int token, uint32_t pos, bool 
     e = s->engine;
     rt = (q36_cpu_runtime *)s->runtime;
     if (!q36_embed_token(e, token, rt->hidden)) {
-        fprintf(stderr, "q36: embed failed for token=%d pos=%u\n", token, pos);
+        fprintf(stderr, "veyra: embed failed for token=%d pos=%u\n", token, pos);
         return false;
     }
     for (uint32_t il = 0; il < Q36_N_LAYER; il++) {
@@ -10394,12 +10394,12 @@ static bool q36_forward_token_cpu(q36_session *s, int token, uint32_t pos, bool 
         if (!q36_dump_activation_cpu(s, Q36_DUMP_ATTN_NORM, il, rt->work0)) return false;
         if (l->kind == Q36_LAYER_FULL_ATTN) {
             if (!q36_forward_full_attn(e, l, il, pos, rt->work0, rt->next_hidden, rt)) {
-                fprintf(stderr, "q36: full attention block failed for token=%d pos=%u layer=%u\n", token, pos, il);
+                fprintf(stderr, "veyra: full attention block failed for token=%d pos=%u layer=%u\n", token, pos, il);
                 return false;
             }
         } else {
             if (!q36_forward_recurrent(e, l, il, rt->work0, rt->next_hidden, rt)) {
-                fprintf(stderr, "q36: recurrent block failed for token=%d pos=%u layer=%u\n", token, pos, il);
+                fprintf(stderr, "veyra: recurrent block failed for token=%d pos=%u layer=%u\n", token, pos, il);
                 return false;
             }
         }
@@ -10410,7 +10410,7 @@ static bool q36_forward_token_cpu(q36_session *s, int token, uint32_t pos, bool 
                                                s->directional_steering_attn_scale);
         if (!q36_dump_activation_cpu(s, Q36_DUMP_ATTN_OUT, il, rt->next_hidden)) return false;
         if (!q36_all_finite(rt->next_hidden, Q36_N_EMBD)) {
-            fprintf(stderr, "q36: non-finite attn output at token=%d pos=%u layer=%u kind=%s\n",
+            fprintf(stderr, "veyra: non-finite attn output at token=%d pos=%u layer=%u kind=%s\n",
                     token, pos, il, l->kind == Q36_LAYER_FULL_ATTN ? "full" : "recurrent");
             return false;
         }
@@ -10419,7 +10419,7 @@ static bool q36_forward_token_cpu(q36_session *s, int token, uint32_t pos, bool 
         q36_ref_rms_norm(rt->work0, rt->next_hidden, (const float *)(e->model.map + l->post_attention_norm->abs_offset), Q36_N_EMBD, Q36_RMS_EPS);
         if (!q36_dump_activation_cpu(s, Q36_DUMP_FFN_NORM, il, rt->work0)) return false;
         if (!q36_forward_ffn(e, l, rt->work0, rt->work1, rt)) {
-            fprintf(stderr, "q36: ffn block failed for token=%d pos=%u layer=%u\n", token, pos, il);
+            fprintf(stderr, "veyra: ffn block failed for token=%d pos=%u layer=%u\n", token, pos, il);
             return false;
         }
         q36_directional_steering_project_rows(rt->work1,
@@ -10429,31 +10429,31 @@ static bool q36_forward_token_cpu(q36_session *s, int token, uint32_t pos, bool 
                                                s->directional_steering_ffn_scale);
         if (!q36_dump_activation_cpu(s, Q36_DUMP_FFN_OUT, il, rt->work1)) return false;
         if (!q36_all_finite(rt->work1, Q36_N_EMBD)) {
-            fprintf(stderr, "q36: non-finite ffn output at token=%d pos=%u layer=%u\n", token, pos, il);
+            fprintf(stderr, "veyra: non-finite ffn output at token=%d pos=%u layer=%u\n", token, pos, il);
             return false;
         }
         for (uint32_t i = 0; i < Q36_N_EMBD; i++) rt->hidden[i] = rt->next_hidden[i] + rt->work1[i];
         if (!q36_dump_activation_cpu(s, Q36_DUMP_RESIDUAL_POST, il, rt->hidden)) return false;
         if (!q36_all_finite(rt->hidden, Q36_N_EMBD)) {
-            fprintf(stderr, "q36: non-finite hidden state at token=%d pos=%u layer=%u\n", token, pos, il);
+            fprintf(stderr, "veyra: non-finite hidden state at token=%d pos=%u layer=%u\n", token, pos, il);
             return false;
         }
     }
     q36_ref_rms_norm(rt->work0, rt->hidden, (const float *)(e->model.map + e->weights.output_norm->abs_offset), Q36_N_EMBD, Q36_RMS_EPS);
     if (!q36_dump_activation_cpu(s, Q36_DUMP_OUTPUT_NORM, Q36_N_LAYER - 1u, rt->work0)) return false;
     if (!q36_all_finite(rt->work0, Q36_N_EMBD)) {
-        fprintf(stderr, "q36: non-finite output norm at token=%d pos=%u\n", token, pos);
+        fprintf(stderr, "veyra: non-finite output norm at token=%d pos=%u\n", token, pos);
         return false;
     }
     if (compute_logits) {
         if (!q36_tensor_matvec(e, e->weights.output, rt->work0, s->logits, rt->work1, Q36_N_EMBD, Q36_N_VOCAB)) {
-            fprintf(stderr, "q36: output projection failed for token=%d pos=%u\n", token, pos);
+            fprintf(stderr, "veyra: output projection failed for token=%d pos=%u\n", token, pos);
             return false;
         }
         q36_scale_inplace(s->logits, Q36_N_VOCAB,
                           q36_tensor_scalar_or(&e->model, e->weights.output_scale, 1.0f));
         if (!q36_all_finite(s->logits, Q36_N_VOCAB)) {
-            fprintf(stderr, "q36: non-finite logits at token=%d pos=%u\n", token, pos);
+            fprintf(stderr, "veyra: non-finite logits at token=%d pos=%u\n", token, pos);
             return false;
         }
         s->logits_host_valid = true;
@@ -10679,7 +10679,7 @@ static bool qwen_match_suffix(const char *s, uint64_t len, uint64_t pos, uint64_
 static int vocab_lookup(const q36_vocab *vocab, const char *text) {
     int token = -1;
     if (!table_get(&vocab->token_to_id, text, strlen(text), &token)) {
-        fprintf(stderr, "q36: required tokenizer token is missing: %s\n", text);
+        fprintf(stderr, "veyra: required tokenizer token is missing: %s\n", text);
         exit(1);
     }
     return token;
@@ -11674,7 +11674,7 @@ bool q36_engine_set_steering_bank(q36_engine *e, float *dirs) {
         if (!e->directional_steering_gpu ||
             !q36_gpu_tensor_write(e->directional_steering_gpu, 0,
                                   e->directional_steering_dirs, bytes)) {
-            fprintf(stderr, "q36: failed to upload directional steering vectors\n");
+            fprintf(stderr, "veyra: failed to upload directional steering vectors\n");
             return false;
         }
         if (e->distributed.role != Q36_DISTRIBUTED_COORDINATOR) {
@@ -11696,13 +11696,13 @@ static bool q36_load_directional_steering(q36_engine *e) {
         !isfinite(e->directional_steering_ffn_scale) ||
         fabsf(e->directional_steering_attn_scale) > 100.0f ||
         fabsf(e->directional_steering_ffn_scale) > 100.0f) {
-        fprintf(stderr, "q36: steering scales must be between -100 and 100\n");
+        fprintf(stderr, "veyra: steering scales must be between -100 and 100\n");
         return false;
     }
     if (!e->directional_steering_file || !e->directional_steering_file[0]) {
         if (e->directional_steering_attn_scale == 0.0f &&
             e->directional_steering_ffn_scale == 0.0f) return true;
-        fprintf(stderr, "q36: directional steering needs --dir-steering-file\n");
+        fprintf(stderr, "veyra: directional steering needs --dir-steering-file\n");
         return false;
     }
     uint32_t layers = q36_activation_layers(e);
@@ -11710,13 +11710,13 @@ static bool q36_load_directional_steering(q36_engine *e) {
     bytes = count * sizeof(float);
     fp = fopen(e->directional_steering_file, "rb");
     if (!fp) {
-        fprintf(stderr, "q36: failed to open directional steering file %s: %s\n",
+        fprintf(stderr, "veyra: failed to open directional steering file %s: %s\n",
                 e->directional_steering_file, strerror(errno));
         return false;
     }
     if (fstat(fileno(fp), &st) != 0 || st.st_size < 0 || (uint64_t)st.st_size != bytes) {
         fprintf(stderr,
-                "q36: directional steering file must contain exactly %u x %u f32 values (%" PRIu64 " bytes)\n",
+                "veyra: directional steering file must contain exactly %u x %u f32 values (%" PRIu64 " bytes)\n",
                 layers, Q36_N_EMBD, bytes);
         fclose(fp);
         return false;
@@ -11726,11 +11726,11 @@ static bool q36_load_directional_steering(q36_engine *e) {
     if (fclose(fp) != 0) ok = false;
     if (!ok) free(dirs);
     if (!ok || !q36_engine_set_steering_bank(e, dirs)) {
-        fprintf(stderr, "q36: failed to load directional steering vectors from %s\n",
+        fprintf(stderr, "veyra: failed to load directional steering vectors from %s\n",
                 e->directional_steering_file);
         return false;
     }
-    fprintf(stderr, "q36: directional steering enabled: %s attn=%g ffn=%g\n",
+    fprintf(stderr, "veyra: directional steering enabled: %s attn=%g ffn=%g\n",
             e->directional_steering_file,
             (double)e->directional_steering_attn_scale,
             (double)e->directional_steering_ffn_scale);
@@ -11757,7 +11757,7 @@ static bool q36_load_activation_dump(q36_engine *e) {
     }
     free(names);
     if (!ok || !e->activation_dump_mask) {
-        fprintf(stderr, "q36: unknown Q36_GRAPH_DUMP_NAME; use all or comma-separated residual_pre,attn_norm,attn_out,residual_attn,ffn_norm,ffn_out,residual_post,output_norm\n");
+        fprintf(stderr, "veyra: unknown Q36_GRAPH_DUMP_NAME; use all or comma-separated residual_pre,attn_norm,attn_out,residual_attn,ffn_norm,ffn_out,residual_post,output_norm\n");
         return false;
     }
     const char *vars[] = {"Q36_GRAPH_DUMP_LAYER", "Q36_GRAPH_DUMP_POS"};
@@ -11772,7 +11772,7 @@ static bool q36_load_activation_dump(q36_engine *e) {
         long n = strtol(text, &end, 10);
         long limit = i ? INT32_MAX : (long)q36_activation_layers(e) - 1;
         if (errno || *end || n < 0 || n > limit) {
-            fprintf(stderr, "q36: invalid %s: %s\n", vars[i], text);
+            fprintf(stderr, "veyra: invalid %s: %s\n", vars[i], text);
             return false;
         }
         *values[i] = (int)n;
@@ -11796,18 +11796,18 @@ static bool q36_load_vision(q36_engine *e, const char *path) {
     if (!path || !path[0]) return true;
     bool qwen4 = e->variant == Q36_VARIANT_QWEN4_35B;
     if (q36_variant_is_qwen4(e->variant) && (!qwen4 || e->backend != Q36_BACKEND_VULKAN)) {
-        fprintf(stderr, "q36: vision on this model requires Qwen4-35B-A3B with Vulkan\n");
+        fprintf(stderr, "veyra: vision on this model requires Qwen4-35B-A3B with Vulkan\n");
         return false;
     }
     q36_model *m = &e->vision_model;
     model_open(m, path, false);
     if (e->variant == Q36_VARIANT_MUSE) {
         if (!muse_vision_open(e)) {
-            fprintf(stderr, "q36: expected Muse Glimmer 1.5 Q4_K_M vision projector\n");
+            fprintf(stderr, "veyra: expected Muse Glimmer 1.5 Q4_K_M vision projector\n");
             return false;
         }
         e->vision_ready = true;
-        fprintf(stderr, "q36: streaming Muse vision weights from %s\n", path);
+        fprintf(stderr, "veyra: streaming Muse vision weights from %s\n", path);
         return true;
     }
     q36_str arch, projector;
@@ -11817,7 +11817,7 @@ static bool q36_load_vision(q36_engine *e, const char *path) {
         !q36_streq(projector, e->ink ? "inkling2v" : "qwen3vl_merger") ||
         !projection || projection->type != Q36_TENSOR_F16 || projection->ndim != 2 ||
         projection->dim[0] != (e->ink ? INK_V_FF : 4608u) || projection->dim[1] != Q36_N_EMBD) {
-        fprintf(stderr, "q36: vision sidecar does not match the language model\n");
+        fprintf(stderr, "veyra: vision sidecar does not match the language model\n");
         return false;
     }
 #ifdef MADV_RANDOM
@@ -11829,19 +11829,19 @@ static bool q36_load_vision(q36_engine *e, const char *path) {
         if (!e->vision_ple_token)
             e->vision_ple_token = required_u32(&e->model, "qwen4exp.ple.eos_token_id");
         if (e->vision_ple_token >= Q36_N_VOCAB) {
-            fprintf(stderr, "q36: invalid Qwen4 vision n-gram token\n");
+            fprintf(stderr, "veyra: invalid Qwen4 vision n-gram token\n");
             return false;
         }
     }
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
     if (!qwen4 && !q36_dist_enabled(&e->distributed) && e->backend == Q36_BACKEND_VULKAN &&
         !q36_gpu_vision_stream_init(m->max_tensor_bytes)) {
-        fprintf(stderr, "q36: unable to allocate streamed vision weight buffer\n");
+        fprintf(stderr, "veyra: unable to allocate streamed vision weight buffer\n");
         return false;
     }
 #endif
     e->vision_ready = true;
-    fprintf(stderr, "q36: vision sidecar mapped from disk: %s\n", path);
+    fprintf(stderr, "veyra: vision sidecar mapped from disk: %s\n", path);
     return true;
 }
 
@@ -11852,7 +11852,7 @@ static bool q36_gpu_prepare_model_weights(q36_engine *e) {
         return false;
     }
     if (e->ssd_streaming_full_layers > Q36_N_LAYER) {
-        fprintf(stderr, "q36: --ssd-streaming-full-layers must be between 0 and %u\n",
+        fprintf(stderr, "veyra: --ssd-streaming-full-layers must be between 0 and %u\n",
                 Q36_N_LAYER);
         return false;
     }
@@ -11863,7 +11863,7 @@ static bool q36_gpu_prepare_model_weights(q36_engine *e) {
                                               e->ssd_streaming_full_layers,
                                               &reserve,
                                               &resident_bytes)) {
-            fprintf(stderr, "q36: SSD streaming full-layer byte accounting failed\n");
+            fprintf(stderr, "veyra: SSD streaming full-layer byte accounting failed\n");
             return false;
         }
         if ((uint64_t)reserve + Q36_N_EXPERT > e->ssd_streaming_cache_experts) {
@@ -11874,18 +11874,18 @@ static bool q36_gpu_prepare_model_weights(q36_engine *e) {
                                                   &reserve, &resident_bytes)) {
                 return false;
             }
-            fprintf(stderr, "q36: SSD full layers reduced %u -> %u for runtime headroom\n",
+            fprintf(stderr, "veyra: SSD full layers reduced %u -> %u for runtime headroom\n",
                     old, e->ssd_streaming_full_layers);
         }
         e->ssd_streaming_cache_experts -= (uint32_t)reserve;
         fprintf(stderr,
-                "q36: SSD streaming keeps %u full routed layers resident "
+                "veyra: SSD streaming keeps %u full routed layers resident "
                 "(%.2f GiB); dynamic cache %u experts\n",
                 e->ssd_streaming_full_layers,
                 (double)resident_bytes / 1073741824.0,
                 e->ssd_streaming_cache_experts);
     } else if (e->ssd_streaming && e->ssd_streaming_full_layers_set) {
-        fprintf(stderr, "q36: SSD streaming full resident layers disabled\n");
+        fprintf(stderr, "veyra: SSD streaming full resident layers disabled\n");
     }
     q36_gpu_set_streaming_full_layers(e->ssd_streaming ?
                                       e->ssd_streaming_full_layers : 0);
@@ -11914,7 +11914,7 @@ static bool q36_gpu_prepare_model_weights(q36_engine *e) {
             uint32_t cache_floor = 2u * routed * Q36_N_EXPERT_USED;
             if (e->ssd_streaming_cache_experts < cache_floor) {
                 fprintf(stderr,
-                        "q36: WARNING: SSD streaming cache has %u experts; %u are recommended to retain two decode routes per cacheable layer\n",
+                        "veyra: WARNING: SSD streaming cache has %u experts; %u are recommended to retain two decode routes per cacheable layer\n",
                         e->ssd_streaming_cache_experts, cache_floor);
             }
         }
@@ -11932,7 +11932,7 @@ static bool q36_gpu_prepare_model_weights(q36_engine *e) {
                     &e->model, &e->weights.layer[il], il);
             if (!q36_gpu_stream_expert_cache_load_layer(&table)) {
                 fprintf(stderr,
-                        "q36: Metal failed to load full resident routed layer %u\n",
+                        "veyra: Metal failed to load full resident routed layer %u\n",
                         il);
                 return false;
             }
@@ -11943,7 +11943,7 @@ static bool q36_gpu_prepare_model_weights(q36_engine *e) {
     if ((!cached && (e->variant == Q36_VARIANT_QWEN4_35B || e->variant == Q36_VARIANT_MUSE ||
                     (q36_dist_enabled(&e->distributed) && !e->ssd_streaming))) ||
         !q36_gpu_finish_model_cache()) {
-        fprintf(stderr, "q36: unable to make assigned model weights resident\n");
+        fprintf(stderr, "veyra: unable to make assigned model weights resident\n");
         return false;
     }
     if (!q36_engine_seed_streaming_expert_cache(e)) {
@@ -11979,7 +11979,7 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
     *out = NULL;
     char dist_err[256] = {0};
     if (q36_dist_prepare_engine_options(&opt->distributed, NULL, dist_err, sizeof(dist_err))) {
-        fprintf(stderr, "q36: %s\n", dist_err);
+        fprintf(stderr, "veyra: %s\n", dist_err);
         return 1;
     }
 #ifdef Q36_NO_GPU
@@ -11987,12 +11987,12 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
 #else
 #if defined(Q36_METAL) && !defined(Q36_METAL_TEST_COMPAT)
     if (opt->backend == Q36_BACKEND_VULKAN) {
-        fprintf(stderr, "q36: Vulkan was requested from a Metal binary; use --metal or rebuild with 'make gpu'\n");
+        fprintf(stderr, "veyra: Vulkan was requested from a Metal binary; use --metal or rebuild with 'make gpu'\n");
         return 1;
     }
 #elif !defined(Q36_METAL)
     if (opt->backend == Q36_BACKEND_METAL) {
-        fprintf(stderr, "q36: Metal was requested from a Vulkan binary; use --vulkan or build with 'make metal'\n");
+        fprintf(stderr, "veyra: Metal was requested from a Vulkan binary; use --vulkan or build with 'make metal'\n");
         return 1;
     }
 #endif
@@ -12054,7 +12054,7 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
         if (opt->directional_steering_file &&
             (g_q36_shape.variant != Q36_VARIANT_QWEN4_35B ||
              e->distributed.role != Q36_DISTRIBUTED_COORDINATOR)) {
-            fprintf(stderr, "q36: pipeline steering requires --dir-steering-file on the Qwen4 coordinator only\n");
+            fprintf(stderr, "veyra: pipeline steering requires --dir-steering-file on the Qwen4 coordinator only\n");
             q36_engine_close(e);
             return 1;
         }
@@ -12070,7 +12070,7 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
             (opt->vision_path && (opt->distributed.role != Q36_DISTRIBUTED_COORDINATOR ||
                 opt->backend != Q36_BACKEND_VULKAN)) ||
             opt->ssd_streaming_full_layers) {
-            fprintf(stderr, "q36: pipeline requires a prefix coordinator and suffix/output worker; MTP requires a resident Vulkan coordinator, vision requires a Vulkan coordinator, and full-layer streaming is unavailable\n");
+            fprintf(stderr, "veyra: pipeline requires a prefix coordinator and suffix/output worker; MTP requires a resident Vulkan coordinator, vision requires a Vulkan coordinator, and full-layer streaming is unavailable\n");
             q36_engine_close(e);
             return 1;
         }
@@ -12078,7 +12078,7 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
     e->variant = g_q36_shape.variant;
     if (q36_variant_is_qwen4(e->variant) && e->backend == Q36_BACKEND_CPU &&
         (e->cache_type_k != Q36_KV_CACHE_F16 || e->cache_type_v != Q36_KV_CACHE_F16)) {
-        fprintf(stderr,"q36: qwen4exp CPU requires f16 K and V caches\n");
+        fprintf(stderr,"veyra: qwen4exp CPU requires f16 K and V caches\n");
         q36_engine_close(e);
         return 1;
     }
@@ -12091,7 +12091,7 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
             e->ssd_streaming || q36_dist_enabled(&e->distributed) ||
             !q36_kv_cache_row_bytes(e->cache_type_k,MUSE_K) ||
             !q36_kv_cache_row_bytes(e->cache_type_v,MUSE_K)) {
-            fprintf(stderr,"q36: unsupported Muse engine options\n");
+            fprintf(stderr,"veyra: unsupported Muse engine options\n");
             q36_engine_close(e);
             return 1;
         }
@@ -12112,7 +12112,7 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
             }
             if (opt->mtp_path) {
                 if (!muse_dflash_bind(e,opt->mtp_path)) {
-                    fprintf(stderr,"q36: cannot load Muse DFlash2 head %s\n",opt->mtp_path);
+                    fprintf(stderr,"veyra: cannot load Muse DFlash2 head %s\n",opt->mtp_path);
                     q36_engine_close(e);
                     return 1;
                 }
@@ -12120,7 +12120,7 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
                 if (e->mtp_draft_tokens>limit) e->mtp_draft_tokens=limit;
                 g_q36_shape.dflash_width=e->mtp_draft_tokens;
                 e->mtp_ready=true;
-                fprintf(stderr,"q36: Muse DFlash2 head loaded: %s (draft=%d)\n",opt->mtp_path,e->mtp_draft_tokens);
+                fprintf(stderr,"veyra: Muse DFlash2 head loaded: %s (draft=%d)\n",opt->mtp_path,e->mtp_draft_tokens);
             }
         }
 #endif
@@ -12135,7 +12135,7 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
             e->ssd_streaming ||
             q36_dist_enabled(&e->distributed) || !q36_kv_cache_row_bytes(e->cache_type_k,32) ||
             !q36_kv_cache_row_bytes(e->cache_type_v,32)) {
-            fprintf(stderr, "q36: unsupported Inkling engine options\n");
+            fprintf(stderr, "veyra: unsupported Inkling engine options\n");
             q36_engine_close(e);
             return 1;
         }
@@ -12150,25 +12150,25 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
         if (e->backend == Q36_BACKEND_VULKAN) {
             if (opt->mtp_path && !ink_dspark_bind(e,opt->mtp_path)) {
-                fprintf(stderr,"q36: Inkling requires a separate 333 MB DSpark head and a compatible single-board Vulkan device\n");
+                fprintf(stderr,"veyra: Inkling requires a separate 333 MB DSpark head and a compatible single-board Vulkan device\n");
                 q36_engine_close(e);
                 return 1;
             }
             e->weights.token_embd = (q36_tensor *)e->ink->embd;
             e->weights.output = (q36_tensor *)e->ink->output;
             if (!q36_vulkan_set_model_spans(e) || !q36_vulkan_prewarm_weights(e) || !q36_gpu_finish_model_cache()) {
-                fprintf(stderr,"q36: unable to make Inkling weights resident on one device\n");
+                fprintf(stderr,"veyra: unable to make Inkling weights resident on one device\n");
                 q36_engine_close(e);
                 return 1;
             }
             if (e->dspark && !ink_dspark_upload(e)) {
-                fprintf(stderr,"q36: unable to upload Inkling DSpark weights\n");
+                fprintf(stderr,"veyra: unable to upload Inkling DSpark weights\n");
                 q36_engine_close(e);
                 return 1;
             }
             e->mtp_ready=e->dspark!=NULL;
             if (e->mtp_ready && e->mtp_draft_tokens>8) e->mtp_draft_tokens=8;
-            if (e->mtp_ready) fprintf(stderr,"q36: Inkling DSpark head loaded: %s (draft=%d)\n",
+            if (e->mtp_ready) fprintf(stderr,"veyra: Inkling DSpark head loaded: %s (draft=%d)\n",
                                       opt->mtp_path,e->mtp_draft_tokens);
         }
 #endif
@@ -12187,12 +12187,12 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
         if (!weight_fd[0] || *end || fd < 0 || fd > INT32_MAX ||
             e->backend != Q36_BACKEND_VULKAN || e->ssd_streaming ||
             e->distributed.role != Q36_DISTRIBUTED_WORKER) {
-            fprintf(stderr,"q36: resident weight input requires a resident Vulkan worker and a valid fd\n");
+            fprintf(stderr,"veyra: resident weight input requires a resident Vulkan worker and a valid fd\n");
             q36_engine_close(e);
             return 1;
         }
-    } else if (strstr(opt->model_path,".q36-resident")) {
-        fprintf(stderr,"q36: worker metadata requires its resident weight stream\n");
+    } else if (strstr(opt->model_path,".veyra-resident")) {
+        fprintf(stderr,"veyra: worker metadata requires its resident weight stream\n");
         q36_engine_close(e);
         return 1;
     }
@@ -12205,13 +12205,13 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
          e->ssd_streaming || getenv("Q36_RESIDENT_WEIGHT_FD") ||
          (e->distributed.role==Q36_DISTRIBUTED_COORDINATOR &&
           (!opt->mtp_path || e->mtp_draft_tokens<2)))) {
-        fprintf(stderr,"q36: --mtp-worker requires resident Qwen4 Vulkan, both model slices, and --mtp on the coordinator\n");
+        fprintf(stderr,"veyra: --mtp-worker requires resident Qwen4 Vulkan, both model slices, and --mtp on the coordinator\n");
         q36_engine_close(e);
         return 1;
     }
     if (q36_variant_is_qwen4(e->variant)) {
         if (e->backend == Q36_BACKEND_METAL) {
-            fprintf(stderr, "q36: %s requires CPU or Vulkan\n",g_q36_shape.name);
+            fprintf(stderr, "veyra: %s requires CPU or Vulkan\n",g_q36_shape.name);
             q36_engine_close(e);
             return 1;
         }
@@ -12221,7 +12221,7 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
             if (e->variant != Q36_VARIANT_QWEN4_35B || layers != 1 ||
                 (opt->mtp_path && strcmp(opt->mtp_path,opt->model_path)) || e->backend != Q36_BACKEND_VULKAN ||
                 e->ssd_streaming) {
-                fprintf(stderr,"q36: Qwen4 MTP requires its embedded head and resident Vulkan\n");
+                fprintf(stderr,"veyra: Qwen4 MTP requires its embedded head and resident Vulkan\n");
                 q36_engine_close(e);
                 return 1;
             }
@@ -12240,7 +12240,7 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
         if (q36_dist_enabled(&e->distributed) &&
             ((e->layer_start == 0 && e->layer_end < 1) ||
              (e->layer_start > 0 && e->layer_start <= 1))) {
-            fprintf(stderr,"q36: qwen4exp PLE layer 1 must belong to the coordinator\n");
+            fprintf(stderr,"veyra: qwen4exp PLE layer 1 must belong to the coordinator\n");
             q36_engine_close(e);
             return 1;
         }
@@ -12268,7 +12268,7 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
         q36_cpu_threads_reserve(e->n_threads);
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
         if (q36_q4_resident(e) && !q36_gpu_prepare_model_weights(e)) {
-            fprintf(stderr,"q36: unable to make %s weights resident\n",g_q36_shape.name);
+            fprintf(stderr,"veyra: unable to make %s weights resident\n",g_q36_shape.name);
             q36_engine_close(e);
             return 1;
         }
@@ -12305,7 +12305,7 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
         return 0;
     }
     if (Q36_MODEL_DENSE && e->ssd_streaming) {
-        fprintf(stderr, "q36: Qwen3.8 27B dense does not use expert SSD streaming\n");
+        fprintf(stderr, "veyra: Qwen3.8 27B dense does not use expert SSD streaming\n");
         q36_engine_close(e);
         return 1;
     }
@@ -12319,7 +12319,7 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
             const q36_layer_weights *l = &e->weights.layer[il];
             if (l->kind == Q36_LAYER_FULL_ATTN) {
                 fprintf(stderr,
-                        "q36: dense layer %u kind=attention q=%s k=%s v=%s o=%s ffn_gate=%s ffn_up=%s ffn_down=%s\n",
+                        "veyra: dense layer %u kind=attention q=%s k=%s v=%s o=%s ffn_gate=%s ffn_up=%s ffn_down=%s\n",
                         il, tensor_type_name(l->attn_q->type),
                         tensor_type_name(l->attn_k->type),
                         tensor_type_name(l->attn_v->type),
@@ -12329,7 +12329,7 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
                         tensor_type_name(l->ffn_down_shexp->type));
             } else {
                 fprintf(stderr,
-                        "q36: dense layer %u kind=recurrent qkv=%s z=%s beta=%s alpha=%s o=%s ffn_gate=%s ffn_up=%s ffn_down=%s\n",
+                        "veyra: dense layer %u kind=recurrent qkv=%s z=%s beta=%s alpha=%s o=%s ffn_gate=%s ffn_up=%s ffn_down=%s\n",
                         il, tensor_type_name(l->attn_qkv->type),
                         tensor_type_name(l->attn_gate->type),
                         tensor_type_name(l->ssm_beta->type),
@@ -12348,7 +12348,7 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
             iq4_xs_blocks += t->elements / Q36_QK_K;
         }
         fprintf(stderr,
-                "q36: dense IQ4_XS tensors=%" PRIu64 " bytes=%" PRIu64
+                "veyra: dense IQ4_XS tensors=%" PRIu64 " bytes=%" PRIu64
                 " blocks=%" PRIu64 " exact-scale-expanded-bytes=%" PRIu64
                 " delta=%" PRIu64 "\n",
                 iq4_xs_tensors, iq4_xs_bytes, iq4_xs_blocks,
@@ -12357,7 +12357,7 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
     }
     if (e->ssd_streaming && !q36_backend_supports_ssd_streaming(e->backend)) {
         fprintf(stderr,
-                "q36: --ssd-streaming requires a Metal or Vulkan GPU graph backend\n");
+                "veyra: --ssd-streaming requires a Metal or Vulkan GPU graph backend\n");
         q36_engine_close(e);
         return 1;
     }
@@ -12369,19 +12369,19 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
     e->mtp_expert_weights_scale = e->expert_weights_scale;
     if (opt->mtp_path && opt->mtp_path[0]) {
         if (!q36_backend_uses_graph(opt->backend)) {
-            fprintf(stderr, "q36: --mtp requires a GPU graph backend\n");
+            fprintf(stderr, "veyra: --mtp requires a GPU graph backend\n");
             q36_engine_close(e);
             return 1;
         }
 #ifdef Q36_NO_GPU
-        fprintf(stderr, "q36: --mtp is not available in CPU-only builds\n");
+        fprintf(stderr, "veyra: --mtp is not available in CPU-only builds\n");
         q36_engine_close(e);
         return 1;
 #else
         if (!strcmp(opt->mtp_path, opt->model_path)) {
             if (e->model.n_tensors != Q36_TENSOR_COUNT +
                 (Q36_MODEL_DENSE ? Q36_DENSE_MTP_TENSORS : Q36_MOE_MTP_TENSORS)) {
-                fprintf(stderr, "q36: --mtp model has no embedded MTP block\n");
+                fprintf(stderr, "veyra: --mtp model has no embedded MTP block\n");
                 q36_engine_close(e);
                 return 1;
             }
@@ -12400,7 +12400,7 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
         mtp_weights_bind(&e->mtp_weights, &e->mtp_model);
         model_get_f32_compat(&e->mtp_model, "qwen35moe.expert_weights_scale", &e->mtp_expert_weights_scale);
         e->mtp_ready = true;
-        fprintf(stderr, "q36: MTP support model loaded: %s (draft=%d)\n",
+        fprintf(stderr, "veyra: MTP support model loaded: %s (draft=%d)\n",
                 opt->mtp_path,
                 e->mtp_draft_tokens);
 #endif
@@ -12694,7 +12694,7 @@ int q36_engine_generate_argmax(q36_engine *e, const q36_tokens *prompt,
     if (done) done(emit_ud);
     q36_log(stderr,
             Q36_LOG_TIMING,
-            "q36: prefill: %.2f t/s, generation: %.2f t/s\n",
+            "veyra: prefill: %.2f t/s, generation: %.2f t/s\n",
             t_prefill1 > t_prefill0 ? (double)prompt->len / (t_prefill1 - t_prefill0) : 0.0,
             t_decode1 > t_decode0 ? (double)generated / (t_decode1 - t_decode0) : 0.0);
     rc = 0;
@@ -12785,7 +12785,7 @@ int q36_session_create(q36_session **out, q36_engine *e, int ctx_size) {
 #ifndef Q36_NO_GPU
     if (!e->ink && e->variant != Q36_VARIANT_MUSE && e->variant != Q36_VARIANT_FLASH_NEXT && e->backend != Q36_BACKEND_CPU &&
         !q36_streaming_reserve_session(e, ctx_size, &reserved)) {
-        fprintf(stderr, "q36: requested context leaves insufficient SSD streaming memory\n");
+        fprintf(stderr, "veyra: requested context leaves insufficient SSD streaming memory\n");
         return 1;
     }
 #endif
@@ -12867,7 +12867,7 @@ int q36_session_create(q36_session **out, q36_engine *e, int ctx_size) {
 void q36_session_free(q36_session *s) {
     if (!s) return;
     if (s->route_total && getenv("Q36_SSD_ROUTE_PROFILE"))
-        fprintf(stderr,"q36: SSD route prediction total=%" PRIu64 " top4_hits=%" PRIu64
+        fprintf(stderr,"veyra: SSD route prediction total=%" PRIu64 " top4_hits=%" PRIu64
                 " active_hits=%" PRIu64 " hint_bytes=%" PRIu64 "\n",
                 s->route_total,s->route_top4_hits,s->route_active_hits,s->route_hint_bytes);
     q36_dist_session_free(s->dist);
@@ -12992,7 +12992,7 @@ int q36_session_set_directional_steering(q36_session *s, float attn, float ffn) 
     loaded = loaded || s->engine->directional_steering_gpu != NULL;
 #endif
     if ((attn != 0.0f || ffn != 0.0f) && !loaded) {
-        fprintf(stderr, "q36: live steering needs a vector loaded at startup\n");
+        fprintf(stderr, "veyra: live steering needs a vector loaded at startup\n");
         return 1;
     }
     s->directional_steering_attn_scale = attn;
@@ -13921,7 +13921,7 @@ int q36_sessions_eval_batch(q36_decode_item *items, int count,
 
         }
         if (getenv("Q36_VK_SESSION_BATCH_LOG")) {
-            fprintf(stderr, "q36: %s session batch rows=%d native=1\n",
+            fprintf(stderr, "veyra: %s session batch rows=%d native=1\n",
                     q36_backend_name(e->backend), count);
         }
         return 0;
@@ -13936,7 +13936,7 @@ int q36_sessions_eval_batch(q36_decode_item *items, int count,
         }
     }
     if (getenv("Q36_VK_SESSION_BATCH_LOG")) {
-        fprintf(stderr, "q36: session batch rows=%d native=0 ordered=1\n", count);
+        fprintf(stderr, "veyra: session batch rows=%d native=0 ordered=1\n", count);
     }
     return 0;
 }
@@ -15550,9 +15550,9 @@ int q36_session_stage_payload(q36_session *s, q36_session_payload_file *out,
 
     const char *tmpdir = getenv("TMPDIR");
     if (!tmpdir || !tmpdir[0]) tmpdir = "/tmp";
-    size_t tmpl_len = strlen(tmpdir) + sizeof("/q36-session-payload.XXXXXX");
+    size_t tmpl_len = strlen(tmpdir) + sizeof("/veyra-session-payload.XXXXXX");
     char *tmpl = xmalloc(tmpl_len);
-    snprintf(tmpl, tmpl_len, "%s/q36-session-payload.XXXXXX", tmpdir);
+    snprintf(tmpl, tmpl_len, "%s/veyra-session-payload.XXXXXX", tmpdir);
     int fd = mkstemp(tmpl);
     if (fd < 0) {
         free(tmpl);
@@ -15888,7 +15888,7 @@ int q36_session_load_payload(q36_session *s, FILE *fp, uint64_t payload_bytes, c
         h[11] != Q36_N_SSM_CONV_DIM || h[12] != Q36_N_SSM_STATE ||
         h[13] != Q36_N_SSM_DT_RANK)
     {
-        q36_payload_set_err(err, errlen, "KV checkpoint was written for a different q36 layout");
+        q36_payload_set_err(err, errlen, "KV checkpoint was written for a different layout");
         return 1;
     }
     q36_kv_cache_type payload_type_k = version != Q36_PAYLOAD_VERSION ?
@@ -16604,7 +16604,7 @@ int q36_session_pipeline_verify_block(q36_session *s, const int *tokens, uint32_
         if (q36_q4_gpu_mtp_project(s,g,count,top,normalized)) {
             int keep=q36_mtp_accepted_prefix(tokens,top,count,eos,excluded);
             if (s->engine->distributed.debug && keep==1)
-                fprintf(stderr,"q36: pipeline target at %u token=%d\n",s->slice_spec_pos,top[0]==excluded ? top[1] : top[0]);
+                fprintf(stderr,"veyra: pipeline target at %u token=%d\n",s->slice_spec_pos,top[0]==excluded ? top[1] : top[0]);
             if (q36_q4_gpu_mtp_select(s,g,top,keep)) return keep;
         }
     }

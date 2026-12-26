@@ -331,7 +331,7 @@ static bool q36_q4_ngram_candidate(q36_model *m, const char *path) {
         q36_q4_ngram_fd(m,other.fd,path);
         m->ngram_table = vy_table_open(path);
         m->ngram_path = q36_strdup(path);
-        fprintf(stderr, "q36: disk-only n-grams: %s (%s)\n", path, tensor_type_name(t->type));
+        fprintf(stderr, "veyra: disk-only n-grams: %s (%s)\n", path, tensor_type_name(t->type));
     }
     model_close(&other);
     return ok;
@@ -342,7 +342,7 @@ static void q36_q4_open_ngrams(q36_model *m, const char *path) {
     const char *engram = qwen4 ? getenv("Q36_QWEN4_ENGRAM") : NULL;
     if (engram && *engram) {
         if (q36_q4_ngram_candidate(m,engram)) return;
-        fprintf(stderr,"q36: incompatible Qwen4 engram: %s\n",engram);
+        fprintf(stderr,"veyra: incompatible Qwen4 engram: %s\n",engram);
         exit(1);
     }
     q36_tensor *t = model_find_tensor(m, "per_layer_token_embd.weight");
@@ -362,7 +362,7 @@ static void q36_q4_open_ngrams(q36_model *m, const char *path) {
                            slash ? (int)(slash - path + 1) : 0,path);
         if (len >= 0 && (size_t)len < sizeof(sidecar) && access(sidecar,F_OK) == 0) {
             if (q36_q4_ngram_candidate(m,sidecar)) return;
-            fprintf(stderr,"q36: incompatible Qwen4 engram: %s\n",sidecar);
+            fprintf(stderr,"veyra: incompatible Qwen4 engram: %s\n",sidecar);
             exit(1);
         }
     }
@@ -378,7 +378,7 @@ static void q36_q4_open_ngrams(q36_model *m, const char *path) {
         return;
     }
     if (qwen4) {
-        fprintf(stderr,"q36: Qwen4 needs a compatible engram. Download the Q8_0 engram or set Q36_QWEN4_ENGRAM (legacy shard: %s)\n",next);
+        fprintf(stderr,"veyra: Qwen4 needs a compatible engram. Download the Q8_0 engram or set Q36_QWEN4_ENGRAM (legacy shard: %s)\n",next);
         exit(1);
     }
     free(next);

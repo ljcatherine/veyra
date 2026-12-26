@@ -67,7 +67,7 @@ static void stop_signal_handler(int sig) {
 }
 
 static void die(const char *msg) {
-    fprintf(stderr, "q36-server: %s\n", msg);
+    fprintf(stderr, "veyrad: %s\n", msg);
     exit(1);
 }
 
@@ -134,6 +134,7 @@ static char *xstrndup(const char *s, size_t n) {
     return p;
 }
 
+#include "veyra_version.h"
 #include "q36_tool_json.h"
 
 static bool json_int(const char **p, int *out) {
@@ -2935,7 +2936,7 @@ static bool request_render_chat(q36_engine *e, server *s, request *r,
         return false;
     }
     if (!e || !s || !q36_engine_has_vision(e)) {
-        snprintf(err, errlen, "image input requires starting q36-server with --vision FILE");
+        snprintf(err, errlen, "image input requires starting veyrad with --vision FILE");
         return false;
     }
 
@@ -4336,10 +4337,14 @@ static void append_tool_call_deltas_json(buf *b, const tool_calls *calls, const 
     buf_putc(b, ']');
 }
 
+static const char *g_api_key; /* NULL: anyone who reaches the port may ask */
+
 static bool http_response(int fd, int code, const char *type, const char *body) {
     const char *reason = code == 200 ? "OK" :
                          code == 400 ? "Bad Request" :
+                         code == 401 ? "Unauthorized" :
                          code == 404 ? "Not Found" :
+                         code == 503 ? "Service Unavailable" :
                          code == 500 ? "Internal Server Error" : "Error";
     buf h = {0};
     buf_printf(&h,
@@ -6292,7 +6297,7 @@ static bool server_encode_image(server *s, const server_image_input *input,
                                 q36_vision_embedding *out,
                                 char *err, size_t errlen) {
     if (server_image_cache_get(&s->image_cache, input, out)) {
-        server_log(Q36_LOG_KVCACHE, "q36-server: vision embedding cache hit");
+        server_log(Q36_LOG_KVCACHE, "veyrad: vision embedding cache hit");
         return true;
     }
     if (!q36_engine_vision_encode_memory(s->engine, input->encoded,
@@ -6301,7 +6306,7 @@ static bool server_encode_image(server *s, const server_image_input *input,
     server_image_cache_put(&s->image_cache, input, out,
                             (uint32_t)q36_engine_embd_dim(s->engine),
                             SERVER_IMAGE_CACHE_BYTES);
-    server_log(Q36_LOG_KVCACHE, "q36-server: vision embedding encoded; cache=%zu bytes",
+    server_log(Q36_LOG_KVCACHE, "veyrad: vision embedding encoded; cache=%zu bytes",
                s->image_cache.bytes);
     return true;
 }
@@ -7428,7 +7433,7 @@ static void kv_cache_evict(kv_disk_cache *kc, const char *saved_sha) {
         kv_entry e = kc->entry[victim];
         if (unlink(e.path) == 0) {
             server_log(Q36_LOG_KVCACHE,
-                       "q36-server: kv cache evicted tokens=%u hits=%u size=%.2f MiB",
+                       "veyrad: kv cache evicted tokens=%u hits=%u size=%.2f MiB",
                        e.tokens, e.hits, (double)e.file_size / (1024.0 * 1024.0));
             if (total >= e.file_size) total -= e.file_size;
             else total = 0;
@@ -7447,7 +7452,7 @@ static bool kv_cache_open(kv_disk_cache *kc, const char *dir, uint64_t budget_mb
     memset(kc, 0, sizeof(*kc));
     if (!dir) return false;
     if (!mkdir_p(dir)) {
-        server_log(Q36_LOG_DEFAULT, "q36-server: failed to create KV cache directory %s: %s", dir, strerror(errno));
+        server_log(Q36_LOG_DEFAULT, "veyrad: failed to create KV cache directory %s: %s", dir, strerror(errno));
         return false;
     }
     kc->enabled = true;
@@ -7458,7 +7463,7 @@ static bool kv_cache_open(kv_disk_cache *kc, const char *dir, uint64_t budget_mb
     kc->opt = opt;
     kv_cache_evict(kc, NULL);
     server_log(Q36_LOG_KVCACHE,
-               "q36-server: KV disk cache %s (budget=%llu MiB, cross-quant=%s, min=%d, cold_max=%d, continued=%d, trim=%d, align=%d)",
+               "veyrad: KV disk cache %s (budget=%llu MiB, cross-quant=%s, min=%d, cold_max=%d, continued=%d, trim=%d, align=%d)",
                kc->dir,
                (unsigned long long)(kc->budget_bytes / (1024ull * 1024ull)),
                reject_different_quant ? "reject" : "accept",
@@ -7614,7 +7619,7 @@ static bool kv_cache_existing_compatible(kv_disk_cache *kc, const char *path,
     kv_entry_free(&e);
     if (!compatible) {
         if (unlink(path) == 0) {
-            server_log(Q36_LOG_KVCACHE, "q36-server: kv cache replaced incompatible file %s", path);
+            server_log(Q36_LOG_KVCACHE, "veyrad: kv cache replaced incompatible file %s", path);
         }
         return false;
     }
@@ -7677,7 +7682,7 @@ static bool kv_cache_store_live_prefix(server *s, server_slot *slot,
         !q36_tokens_starts_with(live_tokens, &store_tokens))
     {
         server_log(Q36_LOG_KVCACHE,
-                   "q36-server: kv cache skipped tokens=%d reason=%s because live checkpoint is at %d",
+                   "veyrad: kv cache skipped tokens=%d reason=%s because live checkpoint is at %d",
                    store_tokens.len,
                    reason,
                    live_tokens ? live_tokens->len : -1);
@@ -7694,7 +7699,7 @@ static bool kv_cache_store_live_prefix(server *s, server_slot *slot,
     size_t text_len = 0;
     char *text = render_tokens_text(s->engine, &store_tokens, &text_len);
     if (text_len > UINT32_MAX) {
-        server_log(Q36_LOG_KVCACHE, "q36-server: kv cache skipped tokens=%d because rendered text is too large", store_tokens.len);
+        server_log(Q36_LOG_KVCACHE, "veyrad: kv cache skipped tokens=%d because rendered text is too large", store_tokens.len);
         free(text);
         q36_tokens_free(&store_tokens);
         return false;
@@ -7719,7 +7724,7 @@ static bool kv_cache_store_live_prefix(server *s, server_slot *slot,
     const double save_t0 = now_sec();
     FILE *fp = fopen(tmp, "wb");
     if (!fp) {
-        server_log(Q36_LOG_KVCACHE, "q36-server: kv cache failed to create %s: %s save=%.1f ms",
+        server_log(Q36_LOG_KVCACHE, "veyrad: kv cache failed to create %s: %s save=%.1f ms",
                    tmp, strerror(errno), (now_sec() - save_t0) * 1000.0);
         free(tmp);
         free(text);
@@ -7755,14 +7760,14 @@ static bool kv_cache_store_live_prefix(server *s, server_slot *slot,
     }
     const double save_ms = (now_sec() - save_t0) * 1000.0;
     if (!ok) {
-        server_log(Q36_LOG_KVCACHE, "q36-server: kv cache store failed (%s): %s save=%.1f ms",
+        server_log(Q36_LOG_KVCACHE, "veyrad: kv cache store failed (%s): %s save=%.1f ms",
                    reason,
                    saved_errno ? strerror(saved_errno) : (err[0] ? err : "unknown error"),
                    save_ms);
         unlink(tmp);
     } else {
         server_log(Q36_LOG_KVCACHE,
-                   "q36-server: kv cache stored tokens=%d trimmed=%d reason=%s size=%.2f MiB save=%.1f ms",
+                   "veyrad: kv cache stored tokens=%d trimmed=%d reason=%s size=%.2f MiB save=%.1f ms",
                    store_tokens.len,
                    original_len - store_tokens.len,
                    reason,
@@ -7901,12 +7906,12 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
         } else {
             q36_session_invalidate(slot->session);
             unlink(path);
-            server_log(Q36_LOG_KVCACHE, "q36-server: kv cache discarded corrupt text-prefix payload %s", path);
+            server_log(Q36_LOG_KVCACHE, "veyrad: kv cache discarded corrupt text-prefix payload %s", path);
         }
     } else {
         if (header_ok) q36_session_invalidate(slot->session);
         server_log(Q36_LOG_KVCACHE,
-                   "q36-server: kv cache load failed %s: %s load=%.1f ms",
+                   "veyrad: kv cache load failed %s: %s load=%.1f ms",
                    path,
                    header_ok ? err : fail_reason,
                    (now_sec() - load_t0) * 1000.0);
@@ -7919,7 +7924,7 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
         slot->continued_last_store_tokens = loaded;
         kv_cache_touch_file(path, hdr.hits + 1);
         server_log(Q36_LOG_KVCACHE,
-                   "q36-server: kv cache hit text tokens=%d text=%u quant=%u load=%.1f ms file=%s",
+                   "veyrad: kv cache hit text tokens=%d text=%u quant=%u load=%.1f ms file=%s",
                    loaded, text_bytes, hdr.quant_bits, load_ms, path);
     }
     free(cached_text);
@@ -8344,7 +8349,7 @@ static void log_decode_progress(req_kind kind, const char *ctx, int completion,
     char flags[80];
     log_flags(flags, sizeof(flags), tools, thinking, qwen_tool_start, qwen_tool_end);
     server_log(Q36_LOG_GENERATION,
-               "q36-server: %s ctx=%s gen=%d%s%s decoding chunk=%.2f t/s avg=%.2f t/s %.3fs",
+               "veyrad: %s ctx=%s gen=%d%s%s decoding chunk=%.2f t/s avg=%.2f t/s %.3fs",
                kind == REQ_CHAT ? "chat" : "completion",
                ctx,
                completion,
@@ -8430,7 +8435,7 @@ static void log_tool_calls_summary(const char *ctx, const tool_calls *calls) {
         buf_puts(&names, calls->v[i].name ? calls->v[i].name : "?");
     }
     server_log(Q36_LOG_TOOL,
-               "q36-server: tool calls ctx=%s n=%d names=[%s]",
+               "veyrad: tool calls ctx=%s n=%d names=[%s]",
                ctx,
                calls->len,
                names.ptr ? names.ptr : "");
@@ -8709,7 +8714,7 @@ static void *decode_worker_main(void *arg) {
         pthread_mutex_unlock(&s->inference_mu);
         if (getenv("Q36_SERVER_BATCH_LOG")) {
             server_log(Q36_LOG_DEFAULT,
-                       "q36-server: decode batch count=%d elapsed=%.3f ms status=%s",
+                       "veyrad: decode batch count=%d elapsed=%.3f ms status=%s",
                        count, (now_sec() - t0) * 1000.0,
                        rc == 0 ? "ok" : "error");
         }
@@ -8764,7 +8769,7 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
     char flags[64];
     log_flags(flags, sizeof(flags), p->has_tools, false, false, false);
     server_log(Q36_LOG_PREFILL,
-               "q36-server: %s ctx=%s%s%s prefill chunk %d/%d (%.1f%%) chunk=%.2f t/s avg=%.2f t/s %.3fs",
+               "veyrad: %s ctx=%s%s%s prefill chunk %d/%d (%.1f%%) chunk=%.2f t/s avg=%.2f t/s %.3fs",
                p->kind == REQ_CHAT ? "chat" : "completion",
                p->ctx,
                flags[0] ? " " : "",
@@ -8849,7 +8854,7 @@ static void canonicalize_thinking_checkpoint(server *s, server_slot *slot,
                                         err, sizeof(err));
     if (rr == Q36_SESSION_REWRITE_OK) {
         server_log(Q36_LOG_KVCACHE,
-                   "q36-server: thinking checkpoint canonicalized ctx=%s common=%d live=%d canonical=%d",
+                   "veyrad: thinking checkpoint canonicalized ctx=%s common=%d live=%d canonical=%d",
                    ctx, common, live_len, canonical.len);
         trace_event(s, trace_id,
                     "thinking checkpoint canonicalized: common=%d live=%d canonical=%d",
@@ -8860,7 +8865,7 @@ static void canonicalize_thinking_checkpoint(server *s, server_slot *slot,
                     common, live_len, canonical.len);
     } else {
         server_log(Q36_LOG_KVCACHE,
-                   "q36-server: thinking checkpoint canonicalization failed ctx=%s common=%d live=%d canonical=%d error=\"%s\"",
+                   "veyrad: thinking checkpoint canonicalization failed ctx=%s common=%d live=%d canonical=%d error=\"%s\"",
                    ctx, common, live_len, canonical.len, err);
         trace_event(s, trace_id, "thinking checkpoint canonicalization failed: %s", err);
     }
@@ -8952,7 +8957,7 @@ static void canonicalize_tool_checkpoint(server *s, server_slot *slot,
                                         err, sizeof(err));
     if (rr == Q36_SESSION_REWRITE_OK) {
         server_log(Q36_LOG_KVCACHE,
-                   "q36-server: tool checkpoint canonicalized ctx=%s common=%d live=%d canonical=%d",
+                   "veyrad: tool checkpoint canonicalized ctx=%s common=%d live=%d canonical=%d",
                    ctx, common, live_len, canonical.len);
         trace_event(s, trace_id,
                     "tool checkpoint canonicalized: common=%d live=%d canonical=%d",
@@ -8963,7 +8968,7 @@ static void canonicalize_tool_checkpoint(server *s, server_slot *slot,
                     common, live_len, canonical.len);
     } else {
         server_log(Q36_LOG_KVCACHE,
-                   "q36-server: tool checkpoint canonicalization failed ctx=%s common=%d live=%d canonical=%d error=\"%s\"",
+                   "veyrad: tool checkpoint canonicalization failed ctx=%s common=%d live=%d canonical=%d error=\"%s\"",
                    ctx, common, live_len, canonical.len, err);
         trace_event(s, trace_id, "tool checkpoint canonicalization failed: %s", err);
     }
@@ -9161,7 +9166,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     char req_flags[64];
     log_flags(req_flags, sizeof(req_flags), j->req.has_tools, false, false, false);
     server_log(Q36_LOG_PREFILL,
-               "q36-server: %s ctx=%s%s%s prompt start cache=%s live=%d common=%d",
+               "veyrad: %s ctx=%s%s%s prompt start cache=%s live=%d common=%d",
                j->req.kind == REQ_CHAT ? "chat" : "completion",
                ctx_span,
                req_flags[0] ? " " : "",
@@ -9203,7 +9208,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
         if (j->disconnected || g_stop_requested) {
             slot->partial_prefill = rc != 0;
             trace_event(s, trace_id, "prefill interrupted");
-            server_log(Q36_LOG_PREFILL, "q36-server: %s ctx=%s prefill interrupted at %d",
+            server_log(Q36_LOG_PREFILL, "veyrad: %s ctx=%s prefill interrupted at %d",
                        j->req.kind == REQ_CHAT ? "chat" : "completion",
                        ctx_span, q36_session_pos(slot->session));
             return;
@@ -9214,7 +9219,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
         return;
     }
     server_log(Q36_LOG_PREFILL,
-               "q36-server: %s ctx=%s%s%s prompt done %.3fs",
+               "veyrad: %s ctx=%s%s%s prompt done %.3fs",
                j->req.kind == REQ_CHAT ? "chat" : "completion",
                ctx_span,
                req_flags[0] ? " " : "",
@@ -9241,13 +9246,13 @@ static void generate_job(server *s, server_slot *slot, job *j) {
         if (j->req.api == API_ANTHROPIC &&
             !anthropic_sse_start_live(j->fd, &j->req, id,
                                       prompt_tokens, &anthropic_live)) {
-            server_log(Q36_LOG_GENERATION, "q36-server: chat ctx=%s anthropic stream start failed", ctx_span);
+            server_log(Q36_LOG_GENERATION, "veyrad: chat ctx=%s anthropic stream start failed", ctx_span);
             q36_tokens_free(&effective_prompt);
             return;
         }
         if (j->req.api == API_OPENAI && j->req.kind == REQ_CHAT &&
             !sse_chunk(j->fd, &j->req, id, NULL, NULL)) {
-            server_log(Q36_LOG_GENERATION, "q36-server: chat ctx=%s openai role chunk failed", ctx_span);
+            server_log(Q36_LOG_GENERATION, "veyrad: chat ctx=%s openai role chunk failed", ctx_span);
             q36_tokens_free(&effective_prompt);
             return;
         }
@@ -9528,7 +9533,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                         finish = "tool_calls";
                         stop_decode = true;
                         server_log(Q36_LOG_WARNING,
-                                   "q36-server: chat ctx=%s recovered a complete tool call "
+                                   "veyrad: chat ctx=%s recovered a complete tool call "
                                    "from unclosed reasoning after %d generated tokens",
                                    ctx_span, completion);
                         trace_event(s, trace_id,
@@ -9556,7 +9561,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                     if (orphan_end && !saw_orphan_tool_end) {
                         saw_orphan_tool_end = true;
                         server_log(Q36_LOG_WARNING,
-                                   "q36-server: chat ctx=%s ignored orphan tool-call end marker after %d generated tokens",
+                                   "veyrad: chat ctx=%s ignored orphan tool-call end marker after %d generated tokens",
                                    ctx_span,
                                    completion);
                         trace_event(s, trace_id,
@@ -9661,7 +9666,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
             &recovered_tool_parse_failure);
         if (!parsed_ok && recovered_tool_parse_failure) {
             server_log(Q36_LOG_WARNING,
-                       "q36-server: chat ctx=%s invalid tool call returned as assistant text finish=%s",
+                       "veyrad: chat ctx=%s invalid tool call returned as assistant text finish=%s",
                        ctx_span,
                        final_finish);
             trace_event(s, trace_id,
@@ -9735,7 +9740,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
         }
         if (!response_ok) {
             server_log(Q36_LOG_DEFAULT,
-                       "q36-server: %s ctx=%s final stream failed",
+                       "veyrad: %s ctx=%s final stream failed",
                        j->req.kind == REQ_CHAT ? "chat" : "completion",
                        ctx_span);
         }
@@ -9767,7 +9772,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                   saw_tool_end);
         if (!strcmp(final_finish, "error") && err[0]) {
             server_log(Q36_LOG_GENERATION,
-                       "q36-server: chat ctx=%s gen=%d%s%s finish=%s error=\"%s\" %.3fs",
+                       "veyrad: chat ctx=%s gen=%d%s%s finish=%s error=\"%s\" %.3fs",
                        ctx_span,
                        completion,
                        flags[0] ? " " : "",
@@ -9777,7 +9782,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                        now_sec() - t0);
         } else {
             server_log(Q36_LOG_GENERATION,
-                       "q36-server: chat ctx=%s gen=%d%s%s finish=%s %.3fs",
+                       "veyrad: chat ctx=%s gen=%d%s%s finish=%s %.3fs",
                        ctx_span,
                        completion,
                        flags[0] ? " " : "",
@@ -9794,7 +9799,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                   false);
         if (!strcmp(final_finish, "error") && err[0]) {
             server_log(Q36_LOG_GENERATION,
-                       "q36-server: %s ctx=%s gen=%d%s%s finish=%s error=\"%s\" %.3fs",
+                       "veyrad: %s ctx=%s gen=%d%s%s finish=%s error=\"%s\" %.3fs",
                        j->req.kind == REQ_CHAT ? "chat" : "completion",
                        ctx_span,
                        completion,
@@ -9805,7 +9810,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                        now_sec() - t0);
         } else {
             server_log(Q36_LOG_GENERATION,
-                       "q36-server: %s ctx=%s gen=%d%s%s finish=%s %.3fs",
+                       "veyrad: %s ctx=%s gen=%d%s%s finish=%s %.3fs",
                        j->req.kind == REQ_CHAT ? "chat" : "completion",
                        ctx_span,
                        completion,
@@ -9961,6 +9966,7 @@ typedef struct {
     char path[256];
     char *body;
     size_t body_len;
+    char key[256]; /* from "Authorization: Bearer" or "x-api-key" */
 } http_request;
 
 static void http_request_free(http_request *r) {
@@ -9993,6 +9999,27 @@ static long content_length(const char *h, size_t n) {
         if (p < end) p++;
     }
     return 0;
+}
+
+/* Copies the value of one header, name with its colon. False if it is missing or too long. */
+static bool header_value(const char *h, size_t n, const char *name, char *out, size_t cap) {
+    const size_t skip = strlen(name);
+    for (const char *p = h, *end = h + n; p < end;) {
+        const char *line = p;
+        while (p < end && *p != '\n') p++;
+        size_t len = (size_t)(p - line);
+        if (p < end) p++;
+        if (len && line[len - 1] == '\r') len--;
+        if (len < skip || strncasecmp(line, name, skip)) continue;
+        while (skip < len && len && isspace((unsigned char)line[len - 1])) len--;
+        const char *v = line + skip;
+        while (v < line + len && isspace((unsigned char)*v)) v++;
+        if ((size_t)(line + len - v) >= cap) return false;
+        memcpy(out, v, (size_t)(line + len - v));
+        out[line + len - v] = '\0';
+        return true;
+    }
+    return false;
 }
 
 static bool read_http_request(int fd, http_request *r) {
@@ -10032,6 +10059,12 @@ static bool read_http_request(int fd, http_request *r) {
         buf_append(&b, tmp, (size_t)n);
     }
 
+    char bearer[sizeof(r->key) + 7];
+    if (header_value(b.ptr, (size_t)hend, "Authorization:", bearer, sizeof(bearer)) && !strncasecmp(bearer, "Bearer ", 7))
+        snprintf(r->key, sizeof(r->key), "%s", bearer + 7);
+    else
+        header_value(b.ptr, (size_t)hend, "x-api-key:", r->key, sizeof(r->key));
+
     r->body_len = (size_t)clen;
     r->body = xmalloc(r->body_len + 1);
     memcpy(r->body, b.ptr + hend, r->body_len);
@@ -10054,7 +10087,7 @@ static void append_model_json_profile(buf *b, int ctx, int default_tokens,
     buf_puts(b, "{\"id\":");
     json_escape(b, id);
     buf_puts(b, ",\"object\":\"model\",\"created\":1767225600,"
-                "\"owned_by\":\"q36.c\",\"name\":");
+                "\"owned_by\":\"veyra\",\"name\":");
     json_escape(b, name);
     buf_printf(b,
         ","
@@ -10119,6 +10152,29 @@ static bool send_models(server *s, int fd) {
     return ok;
 }
 
+/* GET /health: open without a key, so it says no more than that the engine answers and what it runs. */
+static bool send_health(server *s, int fd) {
+    buf b = {0};
+    buf_puts(&b, "{\"status\":\"ok\",\"engine\":\"veyra\",\"version\":\"" VEYRA_VERSION "\",\"model\":");
+    json_escape(&b, q36_engine_model_name(s->engine));
+    pthread_mutex_lock(&s->mu);
+    int busy = 0;
+    for (int i = 0; i < s->slot_count; i++) busy += s->slots[i].busy;
+    pthread_mutex_unlock(&s->mu);
+    buf_printf(&b, ",\"context\":%d,\"slots\":%d,\"busy\":%d}\n", q36_session_ctx(s->session), s->slot_count, busy);
+    bool ok = http_response(fd, 200, "application/json", b.ptr);
+    buf_free(&b);
+    return ok;
+}
+
+/* Compares all of the key, whatever the first difference is. */
+static bool key_matches(const char *key, const char *given) {
+    const size_t n = strlen(key), m = strlen(given);
+    unsigned differ = n != m;
+    for (size_t i = 0; i < n; i++) differ |= (unsigned char)key[i] ^ (unsigned char)(i < m ? given[i] : 0);
+    return !differ;
+}
+
 static void client_done(server *s) {
     pthread_mutex_lock(&s->mu);
     if (s->clients > 0) s->clients--;
@@ -10146,6 +10202,18 @@ static void *client_main(void *arg) {
         goto done;
     }
 
+    if (!strcmp(hr.method, "HEAD") || (!strcmp(hr.method, "GET") && !strcmp(hr.path, "/health"))) {
+        if (hr.method[0] == 'H') http_response(fd, 200, "text/plain", "");
+        else send_health(s, fd);
+        http_request_free(&hr);
+        goto done;
+    }
+    if (g_api_key && !key_matches(g_api_key, hr.key)) {
+        http_error(fd, 401, "this server needs its API key: Authorization: Bearer KEY, or x-api-key: KEY");
+        http_request_free(&hr);
+        goto done;
+    }
+
     if (!strcmp(hr.method, "GET") && !strcmp(hr.path, "/v1/models")) {
         send_models(s, fd);
         http_request_free(&hr);
@@ -10164,7 +10232,8 @@ static void *client_main(void *arg) {
     char err[160];
     bool ok = false;
     const int ctx_size = q36_session_ctx(s->session);
-    if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/v1/messages")) {
+    const bool count = !strcmp(hr.path, "/v1/messages/count_tokens");
+    if (!strcmp(hr.method, "POST") && (count || !strcmp(hr.path, "/v1/messages"))) {
         ok = parse_anthropic_request(s->engine, s, hr.body, s->default_tokens,
                                      ctx_size, &req, err, sizeof(err));
     } else if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/v1/responses")) {
@@ -10185,6 +10254,13 @@ static void *client_main(void *arg) {
     http_request_free(&hr);
     if (!ok) {
         http_error(fd, 400, err);
+        goto done;
+    }
+    if (count) {
+        char answer[64];
+        snprintf(answer, sizeof(answer), "{\"input_tokens\":%d}\n", req.prompt.len);
+        http_response(fd, 200, "application/json", answer);
+        request_free(&req);
         goto done;
     }
     request_apply_model_sampling_defaults(s->engine, &req);
@@ -10290,6 +10366,8 @@ typedef struct {
     bool mtp_opportunistic;
     int tool_memory_max_ids;
     bool enable_cors;
+    const char *api_key_file;
+    bool open; /* no key needed, whoever can reach the port */
     int batched_sessions;
     int mixed_prefill_quantum;
 } server_config;
@@ -10298,7 +10376,7 @@ static int parse_int_arg(const char *s, const char *opt) {
     char *end = NULL;
     long v = strtol(s, &end, 10);
     if (!s[0] || *end || v <= 0 || v > INT_MAX) {
-        server_log(Q36_LOG_DEFAULT, "q36-server: invalid value for %s: %s", opt, s);
+        server_log(Q36_LOG_DEFAULT, "veyrad: invalid value for %s: %s", opt, s);
         exit(2);
     }
     return (int)v;
@@ -10308,7 +10386,7 @@ static int parse_nonneg_int_arg(const char *s, const char *opt) {
     char *end = NULL;
     long v = strtol(s, &end, 10);
     if (!s[0] || *end || v < 0 || v > INT_MAX) {
-        server_log(Q36_LOG_DEFAULT, "q36-server: invalid value for %s: %s", opt, s);
+        server_log(Q36_LOG_DEFAULT, "veyrad: invalid value for %s: %s", opt, s);
         exit(2);
     }
     return (int)v;
@@ -10318,7 +10396,7 @@ static float parse_float_arg(const char *s, const char *opt, float minv, float m
     char *end = NULL;
     float v = strtof(s, &end);
     if (!s[0] || *end || v < minv || v > maxv) {
-        server_log(Q36_LOG_DEFAULT, "q36-server: invalid value for %s: %s", opt, s);
+        server_log(Q36_LOG_DEFAULT, "veyrad: invalid value for %s: %s", opt, s);
         exit(2);
     }
     return v;
@@ -10326,7 +10404,7 @@ static float parse_float_arg(const char *s, const char *opt, float minv, float m
 
 static const char *need_arg(int *i, int argc, char **argv, const char *opt) {
     if (*i + 1 >= argc) {
-        server_log(Q36_LOG_DEFAULT, "q36-server: missing value for %s", opt);
+        server_log(Q36_LOG_DEFAULT, "veyrad: missing value for %s", opt);
         exit(2);
     }
     return argv[++(*i)];
@@ -10339,7 +10417,7 @@ static void log_context_memory(q36_backend backend, int ctx_size,
     q36_context_memory m = q36_context_memory_estimate_configured(
             backend, ctx_size, prefill_chunk, cache_type_k, cache_type_v);
     server_log(Q36_LOG_DEFAULT,
-               "q36-server: context buffers %.2f MiB (ctx=%d, backend=%s, prefill_chunk=%u, raw_kv_rows=%u, compressed_kv_rows=%u)",
+               "veyrad: context buffers %.2f MiB (ctx=%d, backend=%s, prefill_chunk=%u, raw_kv_rows=%u, compressed_kv_rows=%u)",
                (double)m.total_bytes / (1024.0 * 1024.0),
                ctx_size,
                q36_backend_name(backend),
@@ -10348,7 +10426,7 @@ static void log_context_memory(q36_backend backend, int ctx_size,
                m.comp_cap);
     if (session_count > 1) {
         server_log(Q36_LOG_DEFAULT,
-                   "q36-server: %d resident sessions request about %.2f GiB of context buffers",
+                   "veyrad: %d resident sessions request about %.2f GiB of context buffers",
                    session_count,
                    (double)m.total_bytes * (double)session_count /
                        (1024.0 * 1024.0 * 1024.0));
@@ -10384,7 +10462,7 @@ static void server_close_resources(server *s) {
 
 static void usage(FILE *fp) {
     fprintf(fp,
-        "Usage: q36-server [options]\n"
+        "Usage: veyrad [options]\n"
         "\n"
         "Model and runtime:\n"
         "  -m, --model FILE\n"
@@ -10441,7 +10519,12 @@ static void usage(FILE *fp) {
         "  --host HOST\n"
         "      Bind address. Default: 127.0.0.1\n"
         "  --port N\n"
-        "      Bind port. Default: 8000\n"
+        "      Bind port. Default: 8081\n"
+        "  --api-key-file FILE\n"
+        "      Only answer requests with the key in the first line of FILE. VEYRA_API_KEY sets it as well.\n"
+        "      A bind address other than 127.0.0.1 needs a key, or --no-api-key.\n"
+        "  --no-api-key\n"
+        "      Answer everyone who can reach the port.\n"
         "  --trace FILE\n"
         "      Write a human-readable session trace: prompts, cache decisions, output, tool calls.\n"
         "  --batched-session N\n"
@@ -10493,10 +10576,10 @@ static void usage(FILE *fp) {
         "      shutdown   save the live conversation when the server exits cleanly\n"
         "\n"
         "Normal server command:\n"
-        "  ./q36-server --ctx 100000 --kv-disk-dir /tmp/q36-kv --kv-disk-space-mb 8192\n"
+        "  veyrad --ctx 100000 --kv-disk-dir /tmp/veyra-kv --kv-disk-space-mb 8192\n"
         "\n"
         "Notes:\n"
-        "  Use /v1/chat/completions, /v1/responses, /v1/completions, or /v1/messages.\n"
+        "  Use /v1/chat/completions, /v1/responses, /v1/completions, or /v1/messages. GET /health needs no key.\n"
         "  Larger --ctx values allocate more KV memory at startup; the startup log prints the estimate.\n"
         "  Disk KV caching is best for agents that resend long prompts with stable prefixes.\n"
         "\n"
@@ -10508,8 +10591,8 @@ static q36_backend parse_backend_arg(const char *s, const char *arg) {
     if (!strcmp(s, "metal")) return Q36_BACKEND_METAL;
     if (!strcmp(s, "vulkan")) return Q36_BACKEND_VULKAN;
     if (!strcmp(s, "cpu")) return Q36_BACKEND_CPU;
-    server_log(Q36_LOG_DEFAULT, "q36-server: invalid %s value: %s", arg, s);
-    server_log(Q36_LOG_DEFAULT, "q36-server: valid server backends are: metal, vulkan, cpu");
+    server_log(Q36_LOG_DEFAULT, "veyrad: invalid %s value: %s", arg, s);
+    server_log(Q36_LOG_DEFAULT, "veyrad: valid server backends are: metal, vulkan, cpu");
     exit(2);
 }
 
@@ -10531,7 +10614,7 @@ static server_config parse_options(int argc, char **argv) {
             .mtp_draft_tokens = Q36_DEFAULT_MTP_DRAFT,
         },
         .host = "127.0.0.1",
-        .port = 8000,
+        .port = 8081,
         .ctx_size = 32768,
         .default_tokens = Q36_CONTEXT_MAX,
         .tool_memory_max_ids = Q36_TOOL_MEMORY_DEFAULT_MAX_IDS,
@@ -10549,7 +10632,7 @@ static server_config parse_options(int argc, char **argv) {
         char dist_err[256] = {0};
         int dist_parse = q36_dist_parse_cli_arg(arg, &i, argc, argv,
                 &c.engine.distributed, dist_err, sizeof(dist_err));
-        if (dist_parse < 0) { fprintf(stderr, "q36: %s\n", dist_err); exit(2); }
+        if (dist_parse < 0) { fprintf(stderr, "veyra: %s\n", dist_err); exit(2); }
         if (dist_parse > 0) continue;
         if (!strcmp(arg, "-h") || !strcmp(arg, "--help")) {
             usage(stdout);
@@ -10574,13 +10657,13 @@ static server_config parse_options(int argc, char **argv) {
             c.ctx_size = parse_int_arg(need_arg(&i, argc, argv, arg), arg);
         } else if (!strcmp(arg, "-ctk") || !strcmp(arg, "--cache-type-k")) {
             if (!q36_parse_kv_cache_type(need_arg(&i, argc, argv, arg), &c.engine.cache_type_k)) {
-                server_log(Q36_LOG_DEFAULT, "q36-server: invalid cache type for %s", arg);
+                server_log(Q36_LOG_DEFAULT, "veyrad: invalid cache type for %s", arg);
                 exit(2);
             }
             cache_type_k_set = true;
         } else if (!strcmp(arg, "-ctv") || !strcmp(arg, "--cache-type-v")) {
             if (!q36_parse_kv_cache_type(need_arg(&i, argc, argv, arg), &c.engine.cache_type_v)) {
-                server_log(Q36_LOG_DEFAULT, "q36-server: invalid cache type for %s", arg);
+                server_log(Q36_LOG_DEFAULT, "veyrad: invalid cache type for %s", arg);
                 exit(2);
             }
             cache_type_v_set = true;
@@ -10601,6 +10684,10 @@ static server_config parse_options(int argc, char **argv) {
             c.batched_sessions = parse_int_arg(need_arg(&i, argc, argv, arg), arg);
         } else if (!strcmp(arg, "--mixed-prefill-quantum")) {
             c.mixed_prefill_quantum = parse_int_arg(need_arg(&i, argc, argv, arg), arg);
+        } else if (!strcmp(arg, "--api-key-file")) {
+            c.api_key_file = need_arg(&i, argc, argv, arg);
+        } else if (!strcmp(arg, "--no-api-key")) {
+            c.open = true;
         } else if (!strcmp(arg, "--cors")) {
             c.enable_cors = true;
         } else if (!strcmp(arg, "--kv-disk-dir")) {
@@ -10633,7 +10720,7 @@ static server_config parse_options(int argc, char **argv) {
             if (!q36_parse_streaming_cache_experts_arg(
                     need_arg(&i, argc, argv, arg), &experts, &bytes)) {
                 server_log(Q36_LOG_DEFAULT,
-                           "q36-server: --ssd-streaming-cache-experts must be a positive count or <number>GB");
+                           "veyrad: --ssd-streaming-cache-experts must be a positive count or <number>GB");
                 exit(2);
             }
             c.engine.ssd_streaming_cache_experts = experts;
@@ -10650,7 +10737,7 @@ static server_config parse_options(int argc, char **argv) {
             if (!q36_parse_gib_arg(need_arg(&i, argc, argv, arg),
                                    &c.engine.simulate_used_memory_bytes)) {
                 server_log(Q36_LOG_DEFAULT,
-                           "q36-server: --simulate-used-memory must be a positive GiB value, e.g. 8GB");
+                           "veyrad: --simulate-used-memory must be a positive GiB value, e.g. 8GB");
                 exit(2);
             }
         } else if (!strcmp(arg, "--dir-steering-file")) {
@@ -10672,10 +10759,10 @@ static server_config parse_options(int argc, char **argv) {
         } else if (!strcmp(arg, "--cpu")) {
             c.engine.backend = Q36_BACKEND_CPU;
         } else if (!strcmp(arg, "--cuda")) {
-            server_log(Q36_LOG_DEFAULT, "q36-server: %s is not supported; use --metal, --vulkan, or --cpu", arg);
+            server_log(Q36_LOG_DEFAULT, "veyrad: %s is not supported; use --metal, --vulkan, or --cpu", arg);
             exit(2);
         } else {
-            server_log(Q36_LOG_DEFAULT, "q36-server: unknown option: %s", arg);
+            server_log(Q36_LOG_DEFAULT, "veyrad: unknown option: %s", arg);
             usage(stderr);
             exit(2);
         }
@@ -10685,14 +10772,14 @@ static server_config parse_options(int argc, char **argv) {
         c.engine.mtp_path && c.engine.mtp_draft_tokens > 1 && !c.batched_sessions : mtp_opportunistic;
     if (c.mtp_opportunistic && (!c.engine.mtp_path || c.engine.mtp_draft_tokens <= 1 || c.batched_sessions > 0)) {
         server_log(Q36_LOG_DEFAULT,
-                   "q36-server: --mtp-opportunistic requires non-batched --mtp [FILE] and --mtp-draft > 1");
+                   "veyrad: --mtp-opportunistic requires non-batched --mtp [FILE] and --mtp-draft > 1");
         exit(2);
     }
     if (c.kv_cache.cold_max_tokens > 0 &&
         c.kv_cache.cold_max_tokens < c.kv_cache.min_tokens)
     {
         server_log(Q36_LOG_DEFAULT,
-                   "q36-server: --kv-cache-cold-max-tokens must be 0 or >= --kv-cache-min-tokens");
+                   "veyrad: --kv-cache-cold-max-tokens must be 0 or >= --kv-cache-min-tokens");
         exit(2);
     }
     if (c.engine.directional_steering_file && !directional_steering_scale_set) {
@@ -10700,7 +10787,7 @@ static server_config parse_options(int argc, char **argv) {
     }
     if (c.ctx_size > Q36_CONTEXT_MAX) {
         server_log(Q36_LOG_DEFAULT,
-                   "q36-server: --ctx must not exceed %d", Q36_CONTEXT_MAX);
+                   "veyrad: --ctx must not exceed %d", Q36_CONTEXT_MAX);
         exit(2);
     }
     if (!cache_type_k_set)
@@ -10710,13 +10797,39 @@ static server_config parse_options(int argc, char **argv) {
     char dist_err[256] = {0};
     if (q36_dist_prepare_engine_options(&c.engine.distributed, NULL, dist_err, sizeof(dist_err)) ||
         c.engine.distributed.role == Q36_DISTRIBUTED_WORKER) {
-        fprintf(stderr, "q36: %s\n", dist_err[0] ? dist_err : "run workers with q36");
+        fprintf(stderr, "veyra: %s\n", dist_err[0] ? dist_err : "run workers with veyra run");
         exit(2);
     }
     return c;
 }
 
 #ifndef Q36_SERVER_TEST
+/* The key, if there is one. A server that others can reach has to have one, or be told that it needs none. */
+static void read_api_key(const server_config *c) {
+    static char key[256];
+    const char *env = getenv("VEYRA_API_KEY");
+    if (c->open) return;
+    if (c->api_key_file) {
+        FILE *f = fopen(c->api_key_file, "r");
+        if (!f || !fgets(key, sizeof(key), f)) {
+            server_log(Q36_LOG_DEFAULT, "veyrad: cannot read a key from %s", c->api_key_file);
+            exit(2);
+        }
+        fclose(f);
+        key[strcspn(key, "\r\n")] = '\0';
+    } else if (env) snprintf(key, sizeof(key), "%s", env);
+    if (key[0] && strlen(key) < 16) {
+        server_log(Q36_LOG_DEFAULT, "veyrad: the API key has to have 16 characters or more");
+        exit(2);
+    }
+    if (key[0]) g_api_key = key;
+    else if (strncmp(c->host, "127.", 4) && strcmp(c->host, "localhost")) {
+        server_log(Q36_LOG_DEFAULT, "veyrad: on %s others can reach the server. Give it a key with --api-key-file FILE "
+                   "or VEYRA_API_KEY, or allow everyone with --no-api-key", c->host);
+        exit(2);
+    }
+}
+
 int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     struct sigaction sa;
@@ -10728,6 +10841,7 @@ int main(int argc, char **argv) {
 
     server_config cfg = parse_options(argc, argv);
     g_enable_cors = cfg.enable_cors;
+    read_api_key(&cfg);
     bool mtp_requested = cfg.engine.mtp_path != NULL;
     if (cfg.batched_sessions > 0) {
         cfg.engine.mtp_path = NULL;
@@ -10763,7 +10877,7 @@ int main(int argc, char **argv) {
     s.tool_mem.max_entries = cfg.tool_memory_max_ids;
     if (s.disable_exact_tool_replay) {
         server_log(Q36_LOG_DEFAULT,
-                   "q36-server: exact tool replay disabled; tool history uses canonical JSON rendering");
+                   "veyrad: exact tool replay disabled; tool history uses canonical JSON rendering");
     }
     pthread_mutex_init(&s.mu, NULL);
     pthread_cond_init(&s.cv, NULL);
@@ -10784,7 +10898,7 @@ int main(int argc, char **argv) {
         slot->id = i;
         if (q36_session_create(&slot->session, engine, cfg.ctx_size) != 0) {
             server_log(Q36_LOG_DEFAULT,
-                       "q36-server: failed to create %s session %d/%d",
+                       "veyrad: failed to create %s session %d/%d",
                        q36_backend_name(cfg.engine.backend), i + 1, slot_count);
             server_close_resources(&s);
             return 1;
@@ -10822,24 +10936,24 @@ int main(int argc, char **argv) {
     }
     if (s.batched_mode) {
         server_log(Q36_LOG_DEFAULT,
-                   "q36-server: batched mode resident_sessions=%d prefill_quantum=%d mixed_prefill_quantum=%d decode_coalesce_us=%ld",
+                   "veyrad: batched mode resident_sessions=%d prefill_quantum=%d mixed_prefill_quantum=%d decode_coalesce_us=%ld",
                    slot_count, server_prefill_quantum_for(&s, false),
                    server_prefill_quantum_for(&s, true), server_decode_coalesce_us());
         if (mtp_requested) {
             server_log(Q36_LOG_DEFAULT,
-                       "q36-server: MTP is disabled while multi-session batching is active");
+                       "veyrad: MTP is disabled while multi-session batching is active");
         }
     }
     if (cfg.trace_path) {
         s.trace = fopen(cfg.trace_path, "w");
         if (!s.trace) {
-            server_log(Q36_LOG_DEFAULT, "q36-server: failed to open trace file %s: %s",
+            server_log(Q36_LOG_DEFAULT, "veyrad: failed to open trace file %s: %s",
                        cfg.trace_path, strerror(errno));
             server_close_resources(&s);
             return 1;
         }
         setvbuf(s.trace, NULL, _IONBF, 0);
-        server_log(Q36_LOG_DEFAULT, "q36-server: tracing session to %s", cfg.trace_path);
+        server_log(Q36_LOG_DEFAULT, "veyrad: tracing session to %s", cfg.trace_path);
     }
 
     pthread_t worker = (pthread_t){0};
@@ -10861,7 +10975,7 @@ int main(int argc, char **argv) {
 
     int lfd = listen_on(cfg.host, cfg.port);
     if (lfd < 0) {
-        server_log(Q36_LOG_DEFAULT, "q36-server: failed to listen on %s:%d: %s", cfg.host, cfg.port, strerror(errno));
+        server_log(Q36_LOG_DEFAULT, "veyrad: failed to listen on %s:%d: %s", cfg.host, cfg.port, strerror(errno));
         pthread_mutex_lock(&s.mu);
         s.stopping = true;
         pthread_cond_broadcast(&s.cv);
@@ -10880,14 +10994,14 @@ int main(int argc, char **argv) {
         return 1;
     }
     g_listen_fd = lfd;
-    server_log(Q36_LOG_DEFAULT, "q36-server: listening on http://%s:%d", cfg.host, cfg.port);
+    server_log(Q36_LOG_DEFAULT, "veyrad: listening on http://%s:%d", cfg.host, cfg.port);
 
     while (!g_stop_requested) {
         int fd = accept(lfd, NULL, NULL);
         if (fd < 0) {
             if (g_stop_requested) break;
             if (errno == EINTR) continue;
-            server_log(Q36_LOG_DEFAULT, "q36-server: accept failed: %s", strerror(errno));
+            server_log(Q36_LOG_DEFAULT, "veyrad: accept failed: %s", strerror(errno));
             continue;
         }
         if (g_stop_requested) {
@@ -10919,7 +11033,7 @@ int main(int argc, char **argv) {
         g_listen_fd = -1;
     }
 
-    server_log(Q36_LOG_DEFAULT, "q36-server: shutdown requested, draining requests");
+    server_log(Q36_LOG_DEFAULT, "veyrad: shutdown requested, draining requests");
     pthread_mutex_lock(&s.mu);
     s.stopping = true;
     pthread_cond_broadcast(&s.cv);
@@ -10947,7 +11061,7 @@ int main(int argc, char **argv) {
         const q36_tokens *tokens = q36_session_tokens(slot->session);
         if (!tokens || tokens->len < s.kv.opt.min_tokens) continue;
         server_log(Q36_LOG_KVCACHE,
-                   "q36-server: persisting resident KV cache slot=%d tokens=%d",
+                   "veyrad: persisting resident KV cache slot=%d tokens=%d",
                    i, tokens->len);
         server_kv_store_current(&s, slot, "shutdown");
     }
@@ -13102,7 +13216,7 @@ static void test_model_metadata_clamps_completion_to_context(void) {
 }
 
 static void test_gguf_counts_are_rejected_before_allocation(void) {
-    char path[] = "/tmp/q36-bad-counts.XXXXXX";
+    char path[] = "/tmp/veyra-bad-counts.XXXXXX";
     int fd = mkstemp(path);
     TEST_ASSERT(fd >= 0);
     if (fd < 0) return;
@@ -13321,7 +13435,7 @@ static void test_kv_stub_file(const char *dir, const char *sha,
 }
 
 static void test_kv_cache_entry_can_be_touched_twice(void) {
-    char tmpl[] = "/tmp/q36-kv-retain-test.XXXXXX";
+    char tmpl[] = "/tmp/veyra-kv-retain-test.XXXXXX";
     char *dir = mkdtemp(tmpl);
     TEST_ASSERT(dir != NULL);
     if (!dir) return;
@@ -13381,7 +13495,7 @@ static void test_kv_text_stub_file(const char *dir, const char *text,
 }
 
 static void test_kv_cache_lookup_uses_longest_text_prefix(void) {
-    char tmpl[] = "/tmp/q36-kv-text-prefix-test.XXXXXX";
+    char tmpl[] = "/tmp/veyra-kv-text-prefix-test.XXXXXX";
     char *dir = mkdtemp(tmpl);
     TEST_ASSERT(dir != NULL);
     if (!dir) return;
@@ -13508,7 +13622,7 @@ static void test_tool_id_set_handles_large_history(void) {
 }
 
 static void test_kv_tool_map_restores_before_prompt_render(void) {
-    char tmpl[] = "/tmp/q36-kv-tool-map-test.XXXXXX";
+    char tmpl[] = "/tmp/veyra-kv-tool-map-test.XXXXXX";
     char *dir = mkdtemp(tmpl);
     TEST_ASSERT(dir != NULL);
     if (!dir) return;
@@ -13584,7 +13698,7 @@ static void test_kv_tool_map_restores_before_prompt_render(void) {
 }
 
 static void test_kv_cache_eviction_values_fresh_snapshots(void) {
-    char tmpl[] = "/tmp/q36-kv-evict-test.XXXXXX";
+    char tmpl[] = "/tmp/veyra-kv-evict-test.XXXXXX";
     char *dir = mkdtemp(tmpl);
     TEST_ASSERT(dir != NULL);
     if (!dir) return;
@@ -13647,7 +13761,7 @@ static void test_kv_cache_eviction_values_fresh_snapshots(void) {
 }
 
 static void test_kv_cache_eviction_keeps_aligned_continued_frontiers(void) {
-    char tmpl[] = "/tmp/q36-kv-live-prefix-test.XXXXXX";
+    char tmpl[] = "/tmp/veyra-kv-live-prefix-test.XXXXXX";
     char *dir = mkdtemp(tmpl);
     TEST_ASSERT(dir != NULL);
     if (!dir) return;
@@ -14335,7 +14449,7 @@ static void test_cors_headers_are_opt_in(void) {
 
 static void test_server_streaming_options(void) {
     char *argv[] = {
-        "q36-server",
+        "veyrad",
         "--ssd-streaming-full-layers", "0",
         "--ssd-streaming-cache-experts", "512",
         "--ssd-streaming-cold",
@@ -14349,25 +14463,25 @@ static void test_server_streaming_options(void) {
     TEST_ASSERT(c.engine.cache_type_k == Q36_KV_CACHE_F16);
     TEST_ASSERT(c.engine.cache_type_v == Q36_KV_CACHE_F16);
 
-    char *resident_argv[] = {"q36-server", "--vulkan"};
+    char *resident_argv[] = {"veyrad", "--vulkan"};
     c = parse_options(2, resident_argv);
     TEST_ASSERT(c.engine.cache_type_k == Q36_KV_CACHE_Q8_0);
     TEST_ASSERT(c.engine.cache_type_v == Q36_KV_CACHE_Q4_0);
 
-    char *cpu_argv[] = {"q36-server", "--cpu"};
+    char *cpu_argv[] = {"veyrad", "--cpu"};
     c = parse_options(2, cpu_argv);
     TEST_ASSERT(c.engine.cache_type_k == Q36_KV_CACHE_F16);
     TEST_ASSERT(c.engine.cache_type_v == Q36_KV_CACHE_F16);
 
     char *explicit_argv[] = {
-        "q36-server", "--ssd-streaming", "-ctk", "q8_0", "-ctv", "q4_0",
+        "veyrad", "--ssd-streaming", "-ctk", "q8_0", "-ctv", "q4_0",
     };
     c = parse_options(6, explicit_argv);
     TEST_ASSERT(c.engine.cache_type_k == Q36_KV_CACHE_Q8_0);
     TEST_ASSERT(c.engine.cache_type_v == Q36_KV_CACHE_Q4_0);
 
     char *batched_argv[] = {
-        "q36-server", "--batched-session", "4",
+        "veyrad", "--batched-session", "4",
         "--mixed-prefill-quantum", "64",
     };
     c = parse_options(5, batched_argv);
@@ -14386,13 +14500,13 @@ static void test_server_mtp_options(void) {
         float margin;
         bool opportunistic;
     } cases[] = {
-        {1, {"q36-server"}, NULL, 8, 0, false},
-        {4, {"q36-server", "--mtp", "-m", "embedded.gguf"}, "embedded.gguf", 8, 0, true},
-        {5, {"q36-server", "-m", "main.gguf", "--mtp", "head.gguf"}, "head.gguf", 8, 0, true},
-        {9, {"q36-server", "--mtp-draft", "3", "--mtp-margin", "2", "--no-mtp-opportunistic",
+        {1, {"veyrad"}, NULL, 8, 0, false},
+        {4, {"veyrad", "--mtp", "-m", "embedded.gguf"}, "embedded.gguf", 8, 0, true},
+        {5, {"veyrad", "-m", "main.gguf", "--mtp", "head.gguf"}, "head.gguf", 8, 0, true},
+        {9, {"veyrad", "--mtp-draft", "3", "--mtp-margin", "2", "--no-mtp-opportunistic",
              "--mtp", "-m", "main.gguf"}, "main.gguf", 3, 2, false},
-        {6, {"q36-server", "--mtp", "--mtp-draft", "1", "-m", "main.gguf"}, "main.gguf", 1, 0, false},
-        {6, {"q36-server", "--mtp", "--batched-session", "4", "-m", "main.gguf"}, "main.gguf", 8, 0, false},
+        {6, {"veyrad", "--mtp", "--mtp-draft", "1", "-m", "main.gguf"}, "main.gguf", 1, 0, false},
+        {6, {"veyrad", "--mtp", "--batched-session", "4", "-m", "main.gguf"}, "main.gguf", 8, 0, false},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         server_config c = parse_options(cases[i].argc, cases[i].argv);
@@ -14777,10 +14891,10 @@ static void q36_server_unit_tests_run(void) {
 int main(void) {
     q36_server_unit_tests_run();
     if (test_failures) {
-        fprintf(stderr, "q36-server tests: %d failure(s)\n", test_failures);
+        fprintf(stderr, "veyrad tests: %d failure(s)\n", test_failures);
         return 1;
     }
-    puts("q36-server tests: ok");
+    puts("veyrad tests: ok");
     return 0;
 }
 #endif

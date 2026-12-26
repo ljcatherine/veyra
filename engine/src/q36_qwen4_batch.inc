@@ -323,7 +323,7 @@ static bool q36_q4_gpu_forward_batch(q36_session *s, const int *tokens, uint32_t
     if (logits) return q36_q4_gpu_logits(g,s);
     return q36_gpu_synchronize()!=0;
 failed_layer:
-    fprintf(stderr,"q36: Qwen4 batched Vulkan failed at layer %u\n",il);
+    fprintf(stderr,"veyra: Qwen4 batched Vulkan failed at layer %u\n",il);
     return false;
 }
 

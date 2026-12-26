@@ -86,7 +86,7 @@ static const q36_tensor *ink_tensor(const q36_model *m, int il, const char *suff
     if (!fmt || !supported || t->ndim != (z ? 3u : y ? 2u : 1u) || t->dim[0] != x ||
         (y && t->dim[1] != y) || (z && t->dim[2] != z) || x % fmt->block_elems ||
         (plain && t->type != Q36_TENSOR_F32)) {
-        fprintf(stderr,"q36: invalid Inkling tensor %s\n",name);
+        fprintf(stderr,"veyra: invalid Inkling tensor %s\n",name);
         exit(1);
     }
     return t;

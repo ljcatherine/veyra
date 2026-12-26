@@ -54,7 +54,7 @@ static q36_tensor *muse_tensor(q36_model *m,int il,const char *name,unsigned x,u
            t->type==Q36_TENSOR_Q8_0 || (il<0 && t->type==Q36_TENSOR_BF16 && !strcmp(name,"token_embd"));
     if (t->dim[0]!=x || (y ? t->ndim!=2 || t->dim[1]!=y || !matrix :
                               t->ndim!=1 || t->type!=Q36_TENSOR_F32)) {
-        fprintf(stderr,"q36: invalid Muse tensor %s\n",key);
+        fprintf(stderr,"veyra: invalid Muse tensor %s\n",key);
         exit(1);
     }
     return t;

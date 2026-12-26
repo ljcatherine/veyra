@@ -1,6 +1,7 @@
-/* Vulkan without a loader. A PS5 title links RADV statically, and RADV exports
- * only vk_icdGetInstanceProcAddr, so each command is a function pointer of the
- * same name. vkCreateInstance and vkCreateDevice are functions that fill them.
+/* Vulkan without linking to a loader. A PS5 title contains RADV, which exports only
+ * vk_icdGetInstanceProcAddr. A desktop program opens the system's loader while it
+ * runs. Either way each command is a function pointer of the same name, and
+ * vkCreateInstance and vkCreateDevice are functions that fill them.
  *
  * Use this in place of <vulkan/vulkan.h>.
  * SPDX-License-Identifier: GPL-3.0-or-later */
@@ -38,8 +39,8 @@ VY_VK_INSTANCE(X)
 VY_VK_DEVICE(X)
 #undef X
 
-VkResult vkCreateInstance(const VkInstanceCreateInfo *, const VkAllocationCallbacks *, VkInstance *);
-VkResult vkCreateDevice(VkPhysicalDevice, const VkDeviceCreateInfo *, const VkAllocationCallbacks *, VkDevice *);
-PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char *);
+VkResult VKAPI_CALL vkCreateInstance(const VkInstanceCreateInfo *, const VkAllocationCallbacks *, VkInstance *);
+VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice, const VkDeviceCreateInfo *, const VkAllocationCallbacks *, VkDevice *);
+PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance, const char *);
 
 #endif

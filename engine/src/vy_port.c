@@ -165,7 +165,7 @@ bool vy_model_reserved_mode(void) {
 #ifdef __PROSPERO__
     return true;
 #else
-    return env_u64("VY_RESERVE", 0) != 0;
+    return env_u64("VEYRA_RESERVE", 0) != 0;
 #endif
 }
 
@@ -300,8 +300,8 @@ bool vy_model_copy(void *dst, const void *src, uint64_t bytes) {
     if (!m) { memcpy(dst, src, bytes); return true; }
     double t = now();
     struct copy c = {.dst = dst, .fd = m->fd, .offset = (uint64_t)((const uint8_t *)src - m->base), .bytes = bytes,
-                     .chunk = env_u64("VY_LOAD_CHUNK_KB", 4096) << 10};
-    uint64_t threads = env_u64("VY_LOAD_THREADS", 4), parts = (bytes + c.chunk - 1) / c.chunk;
+                     .chunk = env_u64("VEYRA_LOAD_CHUNK_KB", 4096) << 10};
+    uint64_t threads = env_u64("VEYRA_LOAD_THREADS", 4), parts = (bytes + c.chunk - 1) / c.chunk;
     if (threads > THREADS_MAX) threads = THREADS_MAX;
     if (threads > parts) threads = parts;
     if (bytes < c.chunk) c.chunk = bytes ? bytes : 1;
@@ -320,7 +320,7 @@ static FILE *trace_file;
 static pthread_once_t trace_once = PTHREAD_ONCE_INIT;
 static void trace_open(void) {
     const char *path = getenv("VEYRA_ROUTE_TRACE");
-    if (path && *path && !(trace_file = fopen(path, "ab"))) fprintf(stderr, "nx: cannot write %s\n", path);
+    if (path && *path && !(trace_file = fopen(path, "ab"))) fprintf(stderr, "veyra: cannot write %s\n", path);
 }
 #ifdef __PROSPERO__
 int sceKernelAvailableDirectMemorySize(int64_t start, int64_t end, size_t alignment, int64_t *address, size_t *size);

@@ -634,7 +634,7 @@ static bool q36_q4_forward_slice_token(q36_session *s,
     for (uint32_t il = first; il <= last; il++) {
         if (!q36_q4_layer(s,il,token,pos,R)) goto done;
         if (!q36_all_finite(R, hc_dim)) {
-            fprintf(stderr, "q36: non-finite qwen4exp residual at layer %u\n", il);
+            fprintf(stderr, "veyra: non-finite qwen4exp residual at layer %u\n", il);
             goto done;
         }
     }

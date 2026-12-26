@@ -31,7 +31,7 @@ static bool ink_dspark_weights_bind(q36_model *m,int layer,const ink_dspark_spec
         const q36_tensor *t=model_find_tensor(m,name);
         if (!t || t->type!=spec[i].type || t->ndim!=(spec[i].rows ? 2u : 1u) ||
             t->dim[0]!=spec[i].width || (spec[i].rows && t->dim[1]!=spec[i].rows)) {
-            fprintf(stderr,"q36: incompatible DSpark tensor %s\n",name);
+            fprintf(stderr,"veyra: incompatible DSpark tensor %s\n",name);
             return false;
         }
         out[i]=t;
@@ -136,7 +136,7 @@ static q36_gpu_tensor *ink_dspark_alloc(uint64_t words) {
 static void ink_dspark_free(ink_dspark *d) {
     if (!d) return;
     if ((d->low_confidence_tokens || d->paused_tokens) && getenv("Q36_MTP_STATS"))
-        fprintf(stderr,"q36: DSpark single-token steps low_confidence=%" PRIu64 " paused=%" PRIu64 "\n",
+        fprintf(stderr,"veyra: DSpark single-token steps low_confidence=%" PRIu64 " paused=%" PRIu64 "\n",
                 d->low_confidence_tokens,d->paused_tokens);
     q36_gpu_tensor_free(d->mark);
     for (unsigned i=0;i<DS_BUFFERS;i++) q36_gpu_tensor_free(d->buf[i]);

@@ -1046,3 +1046,7 @@ vulkan/flash_quantize_compact.spv: vulkan/quantize_q8_k.comp
 
 vulkan/flash_silu_q8.spv: vulkan/flash_silu_q8.comp vulkan/reference_math.glsl
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+
+.DELETE_ON_ERROR:
+.PHONY: kernels
+kernels: $(VULKAN_SHADERS)

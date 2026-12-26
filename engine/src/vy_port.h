@@ -14,7 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Whether models are reserved instead of mapped: on the PS5, or with VY_RESERVE=1. */
+/* Whether models are reserved instead of mapped: on the PS5, or with VEYRA_RESERVE=1. */
 bool vy_model_reserved_mode(void);
 
 /* The size of a GGUF's metadata and tensor list, 0 if the file is not one. */

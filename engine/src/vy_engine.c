@@ -346,7 +346,7 @@ int vy_engine_job(int argc, char **argv) {
     setenv("VEYRA_SHADER_ROOT", "/app0", 0); /* the engine would ask getcwd(), which crashes a title */
 #endif
     if (!strcmp(argv[0], "bench")) return bench(argc, argv);
-    if (!strcmp(argv[0], "q36-bench")) return vy_q36_bench_main(argc, argv);
+    if (!strcmp(argv[0], "veyra bench")) return vy_q36_bench_main(argc, argv);
 #ifndef Q36_NO_GPU
     if (!strcmp(argv[0], "kernels")) return q36_gpu_vy_kernels(argc, argv);
 #endif

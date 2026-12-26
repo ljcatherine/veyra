@@ -365,7 +365,7 @@ done:
 static int dist_route(q36_dist_engine *d, q36_session *owner,
                       char *err, size_t errlen) {
     if (d->fd >= 0) return 0;
-    fprintf(stderr, "q36: waiting for pipeline worker on %s:%d\n",
+    fprintf(stderr, "veyra: waiting for pipeline worker on %s:%d\n",
             d->opt.listen_host, d->opt.listen_port);
     for (;;) {
         if (q36_session_distributed_cancelled(owner))
@@ -381,7 +381,7 @@ static int dist_route(q36_dist_engine *d, q36_session *owner,
         if (dist_hello(d, fd, owner, err, errlen)) { close(fd); return 1; }
         d->fd = fd;
         d->generation++;
-        fprintf(stderr, "q36: pipeline ready: layers %u:%u -> %u:output, FP32 activations, coordinator output head\n",
+        fprintf(stderr, "veyra: pipeline ready: layers %u:%u -> %u:output, FP32 activations, coordinator output head\n",
                 d->info.layer_start, d->info.layer_end, d->peer.layer_start);
         return 0;
     }
@@ -464,7 +464,7 @@ int q36_dist_engine_open(q36_dist_engine **out, q36_engine *engine,
     if (opt->role == Q36_DISTRIBUTED_COORDINATOR) {
         d->listener = dist_endpoint(opt->listen_host, opt->listen_port, true);
         if (d->listener < 0) {
-            fprintf(stderr, "q36: cannot listen for pipeline worker at %s:%d\n", opt->listen_host, opt->listen_port);
+            fprintf(stderr, "veyra: cannot listen for pipeline worker at %s:%d\n", opt->listen_host, opt->listen_port);
             q36_dist_engine_close(d);
             return 1;
         }
@@ -735,7 +735,7 @@ static int dist_eval_span_body(q36_dist_session *s, q36_session *owner,
         }
         if (rc) break;
     }
-    if (d->opt.debug && !prepared) fprintf(stderr, "q36: pipeline %u tokens at %u, window %u, local_batch=%u wire_batch=%u, %.3f s local=%.3f s remote_wait=%.3f s\n",
+    if (d->opt.debug && !prepared) fprintf(stderr, "veyra: pipeline %u tokens at %u, window %u, local_batch=%u wire_batch=%u, %.3f s local=%.3f s remote_wait=%.3f s\n",
                               count, pos0, window, local_cap, cap, dist_now() - started, local_seconds, wire_seconds);
     if (verify) verify->count = i;
     if (!prepared) free(hidden);
@@ -842,7 +842,7 @@ static int dist_prefill_span(q36_dist_session *s, q36_session *owner,
         if (progress_total) q36_session_distributed_progress(owner, (int)(pos0 + i), (int)progress_total);
         float *swap = current; current = next; next = swap;
     }
-    if (d->opt.debug) fprintf(stderr, "q36: pipeline %u tokens at %u, local_batch=%u wire_batch=%u, overlapped, %.3f s local=%.3f s remote_wait=%.3f s\n",
+    if (d->opt.debug) fprintf(stderr, "veyra: pipeline %u tokens at %u, local_batch=%u wire_batch=%u, overlapped, %.3f s local=%.3f s remote_wait=%.3f s\n",
         count, pos0, cap, wire, dist_now() - started, local, wait);
 destroy:
     pthread_cond_destroy(&job.ready);
@@ -995,7 +995,7 @@ int q36_dist_session_speculate(q36_dist_session *s, q36_session *owner,
             q36_session_pipeline_read_logits(owner, logits, err, errlen) ||
             dist_result(s, owner, pos + commit, NULL, err, errlen)) rc = 1;
     }
-    if (d->opt.debug && !rc) fprintf(stderr, "q36: pipeline MTP drafted=%u verified=%u committed=%u verify=%.2f ms commit=%.2f ms\n",
+    if (d->opt.debug && !rc) fprintf(stderr, "veyra: pipeline MTP drafted=%u verified=%u committed=%u verify=%.2f ms commit=%.2f ms\n",
                                     count, verify.count, commit, (verified-started)*1000, (dist_now()-verified)*1000);
     if (rc) dist_disconnect(d);
     pthread_mutex_unlock(&d->mutex);
@@ -1020,7 +1020,7 @@ int q36_dist_session_draft(q36_dist_session *s, q36_session *owner,
         rc = dist_error(err, errlen, "pipeline draft send failed");
     if (!rc)
         rc = dist_result_rows(s, owner, checkpoint->len, NULL, hidden, 1, err, errlen);
-    if (d->opt.debug && !rc) fprintf(stderr, "q36: pipeline draft at %d %.2f ms\n", checkpoint->len, (dist_now()-started)*1000);
+    if (d->opt.debug && !rc) fprintf(stderr, "veyra: pipeline draft at %d %.2f ms\n", checkpoint->len, (dist_now()-started)*1000);
     if (rc) dist_disconnect(d);
     return rc;
 }
@@ -1089,7 +1089,7 @@ static int dist_worker_loop(q36_dist_engine *d, int fd, char *err, size_t errlen
             double started = d->opt.debug ? dist_now() : 0;
             if (!hidden) rc = dist_error(err, errlen, "worker draft allocation failed");
             else rc = q36_session_pipeline_draft(s->session, pos, (int)dist_get(data + 8), hidden, err, errlen);
-            if (d->opt.debug && !rc) fprintf(stderr, "q36: worker draft at %u %.2f ms\n", pos, (dist_now()-started)*1000);
+            if (d->opt.debug && !rc) fprintf(stderr, "veyra: worker draft at %u %.2f ms\n", pos, (dist_now()-started)*1000);
             if (!rc) rc = dist_worker_result(fd, id, pos, hidden, d->info.n_embd);
             free(hidden);
         } else if (type == DIST_WORK && bytes >= 16 && s) {
@@ -1180,7 +1180,7 @@ static int dist_worker_loop(q36_dist_engine *d, int fd, char *err, size_t errlen
 int q36_dist_run(q36_engine *engine) {
     q36_dist_engine *d = q36_engine_distributed(engine);
     if (!d || d->opt.role != Q36_DISTRIBUTED_WORKER) return 1;
-    fprintf(stderr, "q36: pipeline worker layers %u:output, coordinator %s:%d\n",
+    fprintf(stderr, "veyra: pipeline worker layers %u:output, coordinator %s:%d\n",
             d->info.layer_start, d->opt.coordinator_host, d->opt.coordinator_port);
     for (;;) {
         int fd = dist_endpoint(d->opt.coordinator_host, d->opt.coordinator_port, false);
@@ -1188,7 +1188,7 @@ int q36_dist_run(q36_engine *engine) {
         char err[256] = {0};
         int hello = dist_hello(d, fd, NULL, err, sizeof(err));
         if (hello) {
-            fprintf(stderr, "q36: %s\n", err);
+            fprintf(stderr, "veyra: %s\n", err);
             close(fd);
             if (hello == DIST_TRANSPORT_ERROR) {
                 /* A proxy can accept TCP while its upstream is still down. */
@@ -1198,11 +1198,11 @@ int q36_dist_run(q36_engine *engine) {
             }
             return 1;
         }
-        fprintf(stderr, "q36: pipeline worker connected%s\n", d->peer.steering ? " with steering" : "");
+        fprintf(stderr, "veyra: pipeline worker connected%s\n", d->peer.steering ? " with steering" : "");
         dist_worker_loop(d, fd, err, sizeof(err));
         if (d->peer.steering) q36_engine_set_steering_bank(d->engine, NULL);
         close(fd);
-        fprintf(stderr, "q36: pipeline disconnected: %s; waiting to reconnect\n", err);
+        fprintf(stderr, "veyra: pipeline disconnected: %s; waiting to reconnect\n", err);
     }
 }
 

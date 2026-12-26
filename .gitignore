@@ -1,5 +1,8 @@
 build/
 __pycache__/
 *.pyc
+*.spv
+*.gguf
 .DS_Store
-rollback/
+.vscode/
+.idea/

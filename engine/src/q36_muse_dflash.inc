@@ -25,7 +25,7 @@ static const q36_tensor *df_tensor(const q36_model *m,int layer,const char *name
     bool packed=type==Q36_TENSOR_Q1_0 && t && t->type==Q36_TENSOR_Q2_0;
     if (!t || (!packed && t->type!=type) || t->ndim!=(z ? 3u : y ? 2u : 1u) ||
         t->dim[0]!=x || (y && t->dim[1]!=y) || (z && t->dim[2]!=z)) {
-        fprintf(stderr,"q36: invalid Muse DFlash2 tensor %s\n",key);
+        fprintf(stderr,"veyra: invalid Muse DFlash2 tensor %s\n",key);
         return NULL;
     }
     return t;
