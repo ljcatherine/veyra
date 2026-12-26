@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Veyra's PS5 title into build/app-ps5/title/<title ID>: the app and its screen, Veyra's engine, and llama.cpp's
+# Builds Veyra's PS5 titles into build/app-ps5/title/<title ID>: Veyra, and Veyra Engine, the same without a screen. In them: the app and its screen, Veyra's engine, and llama.cpp's
 # server for the models Veyra's engine does not run, all on RADV. ps5/toolchain/local.sh makes everything this needs;
 # afterwards this script alone rebuilds the title. What takes long and seldom changes (llama.cpp, the OpenGL driver, the
 # interface kit) stays in VEYRA_WORK/app/build. VEYRA_CONTROL_PIN names a header with the digest of the one control token
@@ -116,7 +116,7 @@ fi
 warn=(-Wall -Wextra -isystem "$llama/vendor")
 cxx "${warn[@]}" "${kitflags[@]}" -frtti -I "$app" -I "$headers/include" -I "$llama/ggml/include" -c "$app/main.cpp" -o "$obj/main.o" & pids+=($!)
 cxx "${warn[@]}" "${pin[@]}" -c "$app/control.cpp" -o "$obj/control.o" & pids+=($!)
-for f in model_plan settings fetch market chat; do cxx "${warn[@]}" -c "$app/$f.cpp" -o "$obj/$f.o" & pids+=($!); done
+for f in model_plan settings fetch market manage chat; do cxx "${warn[@]}" -c "$app/$f.cpp" -o "$obj/$f.o" & pids+=($!); done
 for f in display stats screen/app_ui screen/screens screen/startup screen/theme; do
     cxx "${warn[@]}" "${kitflags[@]}" -I "$app" -c "$app/$f.cpp" -o "$obj/${f#screen/}.o" & pids+=($!)
 done
@@ -158,7 +158,7 @@ for f in "${radv_link_flags[@]}"; do case $f in --defsym=getaddrinfo=*|--defsym=
 mapfile -t libs < <(find "$cache/llama/" -name '*.a' | sort)
 "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${flags[@]}" --wrap=sceAgcInit \
     --version-script "$vk/tooling/native/app-symbols.map" --exclude-libs=ALL -e _start -o "$out/pie.elf" \
-    "$obj"/{app_crt,app_cpp_runtime,main,control,model_plan,settings,fetch,market,chat,display,stats,app_ui,screens,startup,theme,sha256}.o \
+    "$obj"/{app_crt,app_cpp_runtime,main,control,model_plan,settings,fetch,market,manage,chat,display,stats,app_ui,screens,startup,theme,sha256}.o \
     --start-group "${libs[@]}" "$obj"/lib{engine,kit,compat,gl}.a --end-group "$out"/stubs/*.so \
     "${radv_link_inputs[@]}" --as-needed "$sdk"/target/lib/*.so
 "$tool" link --in "$out/pie.elf" --out "$out/eboot.elf" --stub-dir "$sdk/target/lib" --stub "$out/stubs/libSceAgc.so" \
@@ -206,11 +206,31 @@ fi
 cp "$exporter" "$title/payloads/ps5-exporter.elf"
 printf '%s\n' "ps5-exporter v0.2.0 by Marice, GPL-3.0-or-later: https://github.com/Marice/ps5-exporter" \
     "Source: https://github.com/Marice/ps5-exporter/tree/v0.2.0" > "$title/payloads/ps5-exporter-NOTICE.txt"
-# The launcher is a payload, and needs a ps5-payload-sdk that knows the console's firmware; the driver's own is older and
+chmod 755 "$title/eboot.bin" "$title/sce_module/libc.prx"
+
+# Veyra Engine: the same program, which opens no screen when it finds the file engine-only. No picture either, so that the
+# television stays black from the start.
+engine_id=PPSA99749 engine=$out/title/PPSA99749
+cp -r "$title" "$engine"
+rm -rf -- "$engine/assets" "$engine/sce_sys/pic0.dds" "$engine/sce_sys/pic1.dds"
+echo "Veyra without a screen: see ps5/app/main.cpp" > "$engine/engine-only"
+python3 - "$engine/sce_sys/param.json" "$engine_id" <<'PY'
+import json, sys
+path, title = sys.argv[1:]
+param = json.load(open(path, encoding="utf-8"))
+param.update(titleId=title, conceptId=title[4:], contentId=f"UP9000-{title}_00-VEYRAENGINEONLY1")
+assert len(param["contentId"]) == 36
+param["localizedParameters"]["en-US"]["titleName"] = "Veyra Engine"
+with open(path, "w", encoding="utf-8", newline="\n") as f:
+    json.dump(param, f, indent=4)
+PY
+
+# The launchers are payloads, and need a ps5-payload-sdk that knows the console's firmware; the driver's own is older and
 # stops at once on 14.40. Without one, start Veyra from the home screen.
 if [[ -n ${VEYRA_PAYLOAD_SDK:-} ]]; then
-    PS5_PAYLOAD_SDK=$VEYRA_PAYLOAD_SDK "$VEYRA_PAYLOAD_SDK/bin/prospero-clang" -O1 "-DTITLE=\"$title_id\"" "$root/ps5/tools/launch.c" \
-        -o "$out/launch.elf" -lSceSystemService -lSceUserService
+    for id in "$title_id" "$engine_id"; do
+        PS5_PAYLOAD_SDK=$VEYRA_PAYLOAD_SDK "$VEYRA_PAYLOAD_SDK/bin/prospero-clang" -O1 "-DTITLE=\"$id\"" "$root/ps5/tools/launch.c" \
+            -o "$out/launch-$id.elf" -lSceSystemService -lSceUserService
+    done
 fi
-chmod 755 "$title/eboot.bin" "$title/sce_module/libc.prx"
-echo "title: $title ($(stat -c %s "$title/eboot.bin") bytes)"
+echo "titles: $title and $engine ($(stat -c %s "$title/eboot.bin") bytes each)"

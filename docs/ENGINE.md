@@ -36,6 +36,7 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
    left out first, never what the user said while there is room. On the console: a chat of 8,159 of 8,192 tokens went on with
    429, and a fact from its first message was still there.
 10. **A title of its own** (PPSA99748), so that NexusAI and PS5LM stay installed and untouched.
+11. **Without a screen, the same program** (PPSA99749, Veyra Engine), not a second one: what works in one works in the other.
 
 ## Findings that shaped it
 

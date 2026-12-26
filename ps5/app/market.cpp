@@ -81,6 +81,57 @@ void Market::run(std::atomic<bool> & flag, std::function<void()> job) {
     }).detach();
 }
 
+std::vector<MarketRepo> Market::find(const std::string & query, std::string * error) {
+    const std::string body = get_text(std::string(kHub) + "/api/models?filter=gguf&sort=downloads&direction=-1&limit=30" +
+                                          (query.empty() ? "" : "&search=" + url_encode(query)),
+                                      "", error);
+    const nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
+    std::vector<MarketRepo> repos;
+    if (j.is_array()) {
+        for (const auto & m : j) {
+            MarketRepo r;
+            r.id = m.value("id", std::string());
+            r.downloads = m.value("downloads", (uint64_t) 0);
+            if (!r.id.empty()) {
+                repos.push_back(r);
+            }
+        }
+    }
+    return repos;
+}
+
+std::vector<MarketFile> Market::files_of(const std::string & repo, std::string * error) {
+    const std::string body = get_text(std::string(kHub) + "/api/models/" + repo + "/tree/main", "", error);
+    const nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
+    std::vector<MarketFile> files;
+    if (j.is_array()) {
+        for (const auto & e : j) {
+            const std::string path = e.value("path", std::string());
+            const bool gguf = path.size() > 5 && path.compare(path.size() - 5, 5, ".gguf") == 0;
+            // Projectors and later parts of split models are not models of their own.
+            if (!gguf || path.find("mmproj") != std::string::npos ||
+                (path.find("-of-") != std::string::npos && path.find("-00001-of-") == std::string::npos)) {
+                continue;
+            }
+            MarketFile f;
+            f.name = path;
+            f.bytes = e.value("size", (uint64_t) 0);
+            if (e.contains("lfs") && e["lfs"].is_object()) {
+                f.sha256 = e["lfs"].value("oid", std::string());
+                f.bytes = e["lfs"].value("size", f.bytes);
+            }
+            // Before the header is read: fits if the weights and the
+            // planner's smallest reserve do.
+            f.fits = f.bytes / 1073741824.0 + 1.0 <= budget_gib_ ? -1 : 0;
+            if (f.fits == 0) {
+                f.plan = "too big: the weights alone need more than is free";
+            }
+            files.push_back(f);
+        }
+    }
+    return files;
+}
+
 void Market::search(const std::string & query) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -89,21 +140,7 @@ void Market::search(const std::string & query) {
     }
     run(browsing_, [this, query] {
         std::string error;
-        const std::string body = get_text(std::string(kHub) + "/api/models?filter=gguf&sort=downloads&direction=-1&limit=30" +
-                                              (query.empty() ? "" : "&search=" + url_encode(query)),
-                                          "", &error);
-        const nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
-        std::vector<MarketRepo> repos;
-        if (j.is_array()) {
-            for (const auto & m : j) {
-                MarketRepo r;
-                r.id = m.value("id", std::string());
-                r.downloads = m.value("downloads", (uint64_t) 0);
-                if (!r.id.empty()) {
-                    repos.push_back(r);
-                }
-            }
-        }
+        const std::vector<MarketRepo> repos = find(query, &error);
         std::lock_guard<std::mutex> lock(mutex_);
         if (view_.query != query) {
             return;  // a newer search replaced this one
@@ -127,34 +164,7 @@ void Market::open_repo(int index) {
     }
     run(browsing_, [this, index, id] {
         std::string error;
-        const std::string body = get_text(std::string(kHub) + "/api/models/" + id + "/tree/main", "", &error);
-        const nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
-        std::vector<MarketFile> files;
-        if (j.is_array()) {
-            for (const auto & e : j) {
-                const std::string path = e.value("path", std::string());
-                const bool gguf = path.size() > 5 && path.compare(path.size() - 5, 5, ".gguf") == 0;
-                // Projectors and later parts of split models are not models of their own.
-                if (!gguf || path.find("mmproj") != std::string::npos ||
-                    (path.find("-of-") != std::string::npos && path.find("-00001-of-") == std::string::npos)) {
-                    continue;
-                }
-                MarketFile f;
-                f.name = path;
-                f.bytes = e.value("size", (uint64_t) 0);
-                if (e.contains("lfs") && e["lfs"].is_object()) {
-                    f.sha256 = e["lfs"].value("oid", std::string());
-                    f.bytes = e["lfs"].value("size", f.bytes);
-                }
-                // Before the header is read: fits if the weights and the
-                // planner's smallest reserve do.
-                f.fits = f.bytes / 1073741824.0 + 1.0 <= budget_gib_ ? -1 : 0;
-                if (f.fits == 0) {
-                    f.plan = "too big: the weights alone need more than is free";
-                }
-                files.push_back(f);
-            }
-        }
+        const std::vector<MarketFile> files = files_of(id, &error);
         std::lock_guard<std::mutex> lock(mutex_);
         if (view_.open == index && index < (int) view_.repos.size()) {
             view_.repos[(size_t) index].files = files;

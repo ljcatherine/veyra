@@ -8,12 +8,21 @@ Veyra follows [semantic versioning](https://semver.org). Breaking changes are ma
 
 - Long conversations are summed up when they fill 80 % of the context. The chat on the TV asks the model for a summary and
   goes on with it; the screen and the saved file keep every word. `veyra claude` tells Claude Code to do the same at 80 %.
+- **Veyra Engine** for the PS5, a second title without a screen: the television stays black, and servers, Claude Code, model
+  switch and downloads work as in the app. It installs beside it and shares its folder.
+- `veyra ps5`: models, downloads, settings and logs of a PS5 from a computer.
+- The control API also changes settings, searches and downloads models, reads the models again and ends Veyra.
+- `ps5/tools/veyra_ps5.py key FILE` saves the server's key on the computer.
 
 ### Fixed
 
 - Qwen4 stopped at 458,740 tokens: the last step to 524,288 needed the old cache and the new one at once. The cache now takes
   its full size one step earlier.
 - `ps5/tools/veyra_ps5.py`: the app could read a request before it was written.
+
+### Changed
+
+- The build makes `launch-PPSA99748.elf` and `launch-PPSA99749.elf` instead of `launch.elf`.
 
 ## 1.0.0 (2026-12-26)
 

@@ -21,8 +21,8 @@ bash ps5/toolchain/local.sh       # all of it; the first run also compiles Mesa,
 bash ps5/app/build.sh             # afterwards, only the app and the engine
 ```
 
-Both use `VEYRA_WORK` (default `~/veyra-ps5build/work`) for everything they download. `local.sh` leaves the title in
-`build/title/PPSA99748` and the launcher in `build/launch.elf`; `app/build.sh` leaves them in `build/app-ps5/`.
+Both use `VEYRA_WORK` (default `~/veyra-ps5build/work`) for everything they download. `local.sh` leaves the titles in
+`build/title/` and their launchers in `build/`; `app/build.sh` leaves them in `build/app-ps5/`.
 
 ## Install and start
 
@@ -40,6 +40,26 @@ python ps5/tools/veyra_ps5.py 192.168.1.20 cycle build/app-ps5/title/PPSA99748
 
 `cycle` ends a running Veyra, uploads the title to `/data/homebrew`, reads every byte back to compare it, and starts it.
 The tool's own help lists the rest. Never kill a title that is drawing: consoles have stopped answering after it. `quit` asks.
+
+## Two versions
+
+| | Veyra, `PPSA99748` | Veyra Engine, `PPSA99749` |
+| --- | --- | --- |
+| On the television | home, chat, models, settings | black, and a notification when the model is ready |
+| Worked with | the controller, or a computer | a computer only |
+| Servers, models, Claude Code | the same | the same |
+| Speed, Qwen4 35B IQ3_XXS | 52.9 to 69.0 tokens/s | 54.3 to 71.1 tokens/s, about 3 % more |
+
+Both use `/data/veyra`, so they share models, key and settings. Run one at a time. Veyra Engine starts with the default
+model, else the last one used, else the largest that fits. From a computer:
+
+```bash
+python veyra_ps5.py 192.168.1.20 cycle title/PPSA99749   # install and start it
+python veyra_ps5.py 192.168.1.20 key key.txt             # there is no screen to read the key from
+veyra connect 192.168.1.20 --key-file key.txt
+veyra claude
+veyra ps5 models                                         # veyra ps5 --help: load, download, settings, log, close
+```
 
 ## Models
 
@@ -59,7 +79,8 @@ Everything is in `/data/veyra`:
 | `models/`, `conversations/`, `settings.json` | what the names say |
 | `api-key` | the server's key, made at the first start, shown under System > Connect |
 | `app.log`, `engine.log` | what happened since the last start |
-| `control.lan` | if this empty file exists, the control API answers other computers |
+| `control.lan` | if this empty file exists, Veyra's control API answers other computers. Veyra Engine's always does |
+| `last-model.txt` | the last model that was loaded |
 | `control.token` | optional: `sha256:` and the hash of a separate token for the control API |
 | `app-args.txt` | optional: one engine argument per line, instead of the planner's choice |
 

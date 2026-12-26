@@ -9,7 +9,8 @@ Read first: [docs/ENGINE.md](docs/ENGINE.md) for the state, decisions and what i
 - Test with `make test` and `bash ps5/app/tests/run.sh`. Linux or WSL.
 - Models run on the PS5, not on the development computer, unless the user asks otherwise.
 - Correct before fast. Same bits, or a measured loss. Speed counts only when measured on the console.
-- Ask a title to quit; never kill it. Never map a model file there. Touch no title but PPSA99748 (app) and the lab's.
+- Ask a title to quit; never kill it. Never map a model file there. Touch no title but PPSA99748 (app),
+  PPSA99749 (the app without a screen) and the lab's.
 - `/data/veyra/api-key` is a secret: never print, log or commit it. Neither real addresses, models or build output.
 - `q36_*` names stay (upstream), ours are `vy_*` and `VEYRA_*`. Keep licence notices; new files are GPL-3.0-or-later.
 - The repository is public. Releases, websites and another licence are the owner's decision.

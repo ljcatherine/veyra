@@ -5,6 +5,9 @@
 // thread of this process. The main thread draws the screen, reads the controller and plays the sounds; everything slow
 // at the start happens on a thread beside the first pictures.
 //
+// The title Veyra Engine is this same program with the file engine-only beside it. It opens no screen, sound or controller,
+// so that their memory and time go to the engine; everything else is the same, and the control API does what the screen did.
+//
 // Everything lives in /data/veyra: models/, conversations/, settings.json, api-key, app.log (the app and its engine's
 // output), engine.log (messages of the engine). app-args.txt, one argument per line, overrides the planner.
 // NexusAI's and PS5LM Plus's models in /data/PS5LM/models are listed too, and never changed.
@@ -45,6 +48,7 @@
 #include "chat.hpp"
 #include "control.hpp"
 #include "fetch.hpp"
+#include "manage.hpp"
 #include "market.hpp"
 #include "display.hpp"
 #include "ggml-backend.h"
@@ -115,7 +119,7 @@ constexpr int          kPort        = 8081;
 
 // The app's folder: /data/veyra once the HEN opens /data to the title, else
 // its own /download0 (a 256 MiB image: room for the state, not for models).
-std::string kDir, kLog, kArgs, kChoice, kQuit, kSettings, kScratch, kEngineLog, kModels;
+std::string kDir, kLog, kArgs, kChoice, kLast, kQuit, kSettings, kScratch, kEngineLog, kModels;
 std::vector<std::string> kModelDirs;
 const std::string kStorageModels = "/download0/veyra/models";
 // "app" once the user chose to go on without the HEN (the startup prompt).
@@ -127,6 +131,7 @@ void set_dir(const std::string & dir) {
     kLog      = dir + "/app.log";
     kArgs     = dir + "/app-args.txt";
     kChoice   = dir + "/model.txt";
+    kLast     = dir + "/last-model.txt";
     kQuit     = dir + "/quit";
     kSettings = dir + "/settings.json";
     kScratch  = dir + "/scratch";
@@ -879,6 +884,7 @@ struct Models {
         g_server_args = args;
         g_server_rc = -1;
         running = path;
+        std::ofstream(kLast) << path << "\n";
         stats.set_model(model_part);
         stats.set_state(ServerState::loading);
         publish(stats);
@@ -1014,20 +1020,24 @@ int main(int, char **) {
     }
 
     // The screen first: it takes from the same memory as the model.
+    const bool engine_only = access("/app0/engine-only", F_OK) == 0;
     Display display;
-    if (!display.open()) {
+    if (engine_only) {
+        sceSystemServiceHideSplashScreen();
+        std::printf("veyra: engine only, without a screen\n");
+    } else if (!display.open()) {
         std::printf("veyra: no display\n");
     }
     hui::gfx::Renderer renderer;
     hui::gfx::Font regular, semibold, headline, mono;
     hui::ui::Fonts fonts;
-    const bool ui_ok = renderer.init() && load_font(renderer, "inter-regular.huifont", &regular, &fonts.regular) &&
+    const bool ui_ok = !engine_only && renderer.init() && load_font(renderer, "inter-regular.huifont", &regular, &fonts.regular) &&
                        load_font(renderer, "inter-semibold.huifont", &semibold, &fonts.semibold) &&
                        load_font(renderer, "montserrat-medium.huifont", &headline, &fonts.display) &&
                        load_font(renderer, "dejavu-sans-mono.huifont", &mono, &fonts.mono);
     fonts.pixel = fonts.mono;
     fonts.hand = fonts.regular;
-    std::printf("veyra: screen %s after %.0f ms\n", ui_ok ? "ready" : "failed", since());
+    std::printf("veyra: screen %s after %.0f ms\n", ui_ok ? "ready" : engine_only ? "left out" : "failed", since());
 
     g_klog.enable(models.settings.kernel_log);
     if (sandboxed) {
@@ -1041,20 +1051,24 @@ int main(int, char **) {
 
     // Input and sound, as ps5-homebrew-ui's own app does.
     hui::ps5::Pad pad;
-    pad.open();
     hui::InputTracker tracker;
     hui::audio::Mixer mixer;
     hui::ps5::AudioOut audio_out;
-    audio_out.start(mixer);
     hui::audio::SoundBank sounds;
-    sounds.load(std::string(kAssets) + "/audio/sfx");
+    if (!engine_only) {
+        pad.open();
+        audio_out.start(mixer);
+        sounds.load(std::string(kAssets) + "/audio/sfx");
+    }
 
     ui::Ui screen(fonts);
     screen.set_settings(models.settings);
     // A restart for another model is not a start: the choice it left says so.
     const bool restarted = access(kChoice.c_str(), F_OK) == 0;
     screen.start(ui_ok && models.settings.startup_animation && !restarted);
-    if (sandboxed && read_lines(kStorageChoice).empty()) {
+    if (sandboxed && engine_only) {
+        notify("Veyra Engine cannot open /data, where the models are. Load the HEN, then start it again");
+    } else if (sandboxed && read_lines(kStorageChoice).empty()) {
         const long mib = std::strtol(param_field("downloadDataSize").c_str(), nullptr, 10);
         screen.ask_storage(param_field("titleId"),
                            mib >= 1024 ? std::to_string(mib / 1024) + " GiB" : std::to_string(mib) + " MiB", firmware());
@@ -1062,6 +1076,7 @@ int main(int, char **) {
 
     // Everything slow happens beside the first pictures: the GPU's memory, the models' headers, the conversations.
     Market  market;
+    Manage  manage(market);  // before control, whose thread asks it
     Control control;
     Chat    chat;
     std::string       api_key, first_path;
@@ -1105,6 +1120,26 @@ int main(int, char **) {
             if (chosen.empty() && models.settings.auto_load && !models.settings.default_model.empty()) {
                 chosen = { models.settings.default_model };  // "none" after an unload keeps it from coming back
             }
+            if (chosen.empty() && engine_only) {
+                // Nobody can choose on the TV: the default, else the last one, else the largest that fits, Veyra's own first.
+                const auto here = [&](const std::string & file) {
+                    return std::any_of(models.rows.begin(), models.rows.end(), [&](const ModelRow & r) { return r.fits && r.file == file; });
+                };
+                const auto last = read_lines(kLast.c_str());
+                const ModelRow * best = nullptr;
+                for (const auto & r : models.rows) {
+                    if (r.fits && (!best || std::pair(r.veyra, r.file_bytes) > std::pair(best->veyra, best->file_bytes))) {
+                        best = &r;
+                    }
+                }
+                if (here(models.settings.default_model)) {
+                    chosen = { models.settings.default_model };
+                } else if (!last.empty() && here(last[0])) {
+                    chosen = last;
+                } else if (best) {
+                    chosen = { best->file };
+                }
+            }
             for (const auto & r : models.rows) {
                 if (r.fits && !chosen.empty() && r.file == chosen[0]) {
                     first_path = r.file;
@@ -1131,6 +1166,20 @@ int main(int, char **) {
     bool was_serving = false;
     bool rescanning = false;
     uint64_t restart_at = 0;  // the frame to stop the model and restart on, or 0
+    const auto apply_settings = [&](const Settings & now) {
+        // The planner's limits change every row's plan; the loaded model
+        // keeps its settings until it is loaded again.
+        // Only the context and cache limits change the plans; rescanning
+        // reads every model's header, seconds with a USB drive.
+        const Settings was = models.settings;
+        models.settings = now;
+        g_klog.enable(models.settings.kernel_log);
+        save_settings(kSettings.c_str(), models.settings);
+        if (was.ctx_cap != models.settings.ctx_cap || was.kv_type != models.settings.kv_type || was.drafts != models.settings.drafts) {
+            models.rescan(stats);
+        }
+        std::printf("veyra: settings saved\n");
+    };
     for (uint64_t n = 0;; ++n) {
         const int64_t now = hui::sys::monotonic_us();
         const float dt = n == 0 ? 1.0f / 60.0f : std::min(0.05f, (float) (now - last) / 1e6f);
@@ -1145,12 +1194,17 @@ int main(int, char **) {
             // Management from another machine stays on this console unless the file control.lan is there. Its token is the
             // server's key, or the one whose SHA-256 is in control.token.
             control.set_log_files(kLog, kEngineLog);  // the only files the logs endpoint reads
-            const bool lan = access((kDir + "/control.lan").c_str(), F_OK) == 0;
+            // The engine-only title answers them: it has no other way to be worked.
+            const bool lan = engine_only || access((kDir + "/control.lan").c_str(), F_OK) == 0;
+            market.start(models.budget_gib, kDir + "/downloads.json");
+            control.set_more([&manage](const std::string & method, const std::string & path, const std::string & query) {
+                return manage.handle(method, path, query);
+            });
+            manage.publish(models.settings, models.rows, mounted_drives());
             const std::string token = kDir + "/control.token";
             if (access(token.c_str(), F_OK) == 0 ? control.start(token, lan) : control.start_with_key(api_key, lan)) {
                 std::printf("veyra: control API on %s:8082\n", lan ? "the network" : "this console only");
             }
-            market.start(models.budget_gib, kDir + "/downloads.json");
             // Downloads left queued or running carry on, on their own page.
             market.load_queue();
             for (const auto & d : market.snapshot().downloads) {
@@ -1165,14 +1219,19 @@ int main(int, char **) {
                 models.start(first_path, first_args, stats, first_live);
             } else {
                 stats.set_state(ServerState::no_model);
+                if (engine_only) {
+                    notify(models.rows.empty() ? "Veyra Engine: no models yet. Copy one to /data/veyra/models, or download one with: veyra ps5 download"
+                                               : "Veyra Engine: no model is loaded. Choose one on the computer with: veyra ps5 load");
+                }
             }
         }
 
-        const size_t count = pad.read(samples);
+        const size_t count = engine_only ? 0 : pad.read(samples);
         const hui::InputFrame input = tracker.update(std::span<const hui::PadSample>(samples, count), (uint64_t) now);
         Live live = stats.snapshot();
         if (ready && n % 30 == 0) {
             control.publish(live, models.rows);
+            manage.publish(models.settings, models.rows, live.drives);
             models.publish(stats);
         }
         if (g_server_rc >= 0 && live.state != ServerState::failed && live.state != ServerState::no_model) {
@@ -1184,6 +1243,9 @@ int main(int, char **) {
         if (serving && !was_serving) {
             std::printf("veyra: %s ready after %.0f ms\n", live.model_label.c_str(), since());
             log_memory("with the model");
+            if (engine_only) {
+                notify(("Veyra Engine: " + live.model_label + " is ready at " + live.address).c_str());
+            }
         }
         was_serving = serving;
         screen.set_live(live);
@@ -1227,7 +1289,9 @@ int main(int, char **) {
             }
         }
         const bool opening = screen.starting();
-        screen.update(in, dt, feedback);
+        if (!engine_only) {
+            screen.update(in, dt, feedback);
+        }
         for (const auto & cue : feedback.cues) {
             if (!models.settings.sounds && !opening) {
                 break;  // the startup's own sound has its own setting
@@ -1237,7 +1301,9 @@ int main(int, char **) {
         if (feedback.rumble_strength > 0.0f) {
             pad.rumble(feedback.rumble_strength, feedback.rumble_seconds);
         }
-        pad.tick(dt);
+        if (!engine_only) {
+            pad.tick(dt);
+        }
 
         // The scratch folder: its size for the screen, and one warning each
         // time it grows past the limit.
@@ -1324,18 +1390,20 @@ int main(int, char **) {
             }
         }
         if (req.kind == ui::Request::settings) {
-            // The planner's limits change every row's plan; the loaded model
-            // keeps its settings until it is loaded again.
-            // Only the context and cache limits change the plans; rescanning
-            // reads every model's header, seconds with a USB drive.
-            const Settings was = models.settings;
-            models.settings = screen.settings();
-            g_klog.enable(models.settings.kernel_log);
-            save_settings(kSettings.c_str(), models.settings);
-            if (was.ctx_cap != models.settings.ctx_cap || was.kv_type != models.settings.kv_type) {
-                models.rescan(stats);
+            apply_settings(screen.settings());
+        }
+        if (ready) {
+            if (const auto wanted = manage.take_settings()) {
+                apply_settings(*wanted);
+                screen.set_settings(models.settings);
             }
-            std::printf("veyra: settings saved\n");
+            if (manage.take_rescan()) {
+                models.rescan(stats, false);
+            }
+            if (manage.take_quit()) {
+                std::printf("veyra: asked to close by the control API\n");
+                std::ofstream(kQuit) << "-\n";  // quit_if_asked() below
+            }
         }
         switch (req.kind) {
             case ui::Request::chat_send: chat.send(req.path, models.settings.thinking); break;
@@ -1448,8 +1516,14 @@ int main(int, char **) {
             }
         }
         const double work_ms = (hui::sys::monotonic_us() - now) / 1000.0;
-        display.swap();
-        if (n == 0) {
+        if (engine_only) {
+            sceKernelUsleep(50000);  // twenty looks a second for something to do
+        } else {
+            display.swap();
+        }
+        if (engine_only) {
+            // no pictures to count
+        } else if (n == 0) {
             sceSystemServiceHideSplashScreen();  // the first picture is up
             std::printf("veyra: first picture after %.0f ms\n", since());
         } else {

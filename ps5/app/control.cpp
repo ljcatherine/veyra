@@ -470,6 +470,14 @@ void Control::handle(int fd) {
                 ",\"model_gib\":" + json_number(live_.model_gib) +
                 ",\"kv_cache_gib\":" + json_number(live_.kv_gib) +
                 ",\"load_progress\":" + (live_.load_progress < 0 ? "null" : json_number(live_.load_progress)) +
+                ",\"engine\":" + json_string(live_.engine) +
+                ",\"address\":" + json_string(live_.address) +
+                ",\"requests\":" + std::to_string(live_.requests) +
+                ",\"tokens_read\":" + std::to_string(live_.prompt_tokens) +
+                ",\"tokens_written\":" + std::to_string(live_.tokens) +
+                ",\"uptime_s\":" + json_number(live_.uptime_s) +
+                ",\"soc_temperature\":" + json_number(live_.soc_temp) +
+                ",\"soc_power_w\":" + (live_.soc_power_w > 0 ? json_number(live_.soc_power_w) : "null") +
                 ",\"ready\":" + (ready && !switching_ && !restart_failed_ ? "true" : "false") + "}"); return;
         }
         if (method == "GET" && path.rfind("/v1/control/logs/", 0) == 0) {
@@ -540,7 +548,15 @@ void Control::handle(int fd) {
             restart_failed_ = false;
             reply(202, "{\"status\":\"switching\",\"restart_required\":true}"); return;
         }
-        reply(method == "GET" || method == "POST" ? 404 : 405, "{\"error\":\"unknown endpoint\"}");
+        if (more_) {
+            lock.unlock(); // it may ask Hugging Face
+            const size_t mark = path.find('?');
+            const auto answer = more_(method, path.substr(0, mark), mark == std::string::npos ? std::string() : path.substr(mark + 1));
+            if (answer) response(fd, answer->first, answer->second);
+            else response(fd, 404, "{\"error\":\"unknown endpoint\"}");
+            return;
+        }
+        reply(404, "{\"error\":\"unknown endpoint\"}");
     }
 }
 } // namespace veyra

@@ -68,21 +68,35 @@ that shows three names, so it cannot collide with llama.cpp.
 | `model_plan.cpp` | reads GGUF headers and decides what fits, with which context |
 | `screen/` | five sections with their pages, theme, startup animation |
 | `stats.cpp` | live numbers. Only measured values are shown; a missing one is a dash |
-| `control.cpp` | the control API |
+| `control.cpp`, `manage.cpp` | the control API: the server and its token, and what it does |
 
 **Loading another model restarts the app**, the only sure way to give graphics memory back.
+
+**Veyra Engine** (PPSA99749) is the same program without a screen. It finds the file `engine-only` in its title and opens
+no OpenGL, controller or sound; servers, planner, model switch and downloads are the same code. The control API is then
+the only way to work it. At its start it loads the default model, else the last one, else the largest that fits, packs first.
 
 ### Control API, port 8082
 
 Bearer token: the server's key, or the token whose hash is in `control.token`. It answers only the console itself unless
-`control.lan` exists. It cannot name paths, write files or run commands.
+`control.lan` exists; in Veyra Engine it always answers other computers too. It cannot name paths or run commands, and
+writes only models from Hugging Face into the models folder and the settings listed here. Values go into the address, never
+into a body.
 
 | Request | Result |
 | --- | --- |
 | `GET /v1/control/status` | state, model, context, speeds, memory |
 | `GET /v1/control/models` | installed models: id, name, size, architecture, whether each fits |
 | `POST /v1/control/models/{id}/load`, `/v1/control/models/unload` | 202, and the app restarts |
+| `POST /v1/control/models/rescan` | looks for models again |
 | `GET /v1/control/logs/app`, `/logs/llama`, with `?after=` | new log lines since a cursor |
+| `GET /v1/control/settings`, `POST` with `?NAME=VALUE&…` | `longest_context`, `kv_type`, `drafts`, `tools`, `scratch_limit_gib`, `auto_load`, `default_model` (an id). All or nothing; for the next load |
+| `GET /v1/control/market?search=WORDS`, `?repo=OWNER/NAME` | repositories, or the GGUF files of one |
+| `GET /v1/control/downloads`, `POST` with `?repo=…&file=…` | the queue, or one more in it. Only a file that the repository lists |
+| `POST /v1/control/downloads/{number}/pause`, `/resume`, `/remove` | 202 |
+| `POST /v1/control/quit` | 202, and Veyra ends |
+
+`veyra ps5` on a computer uses these.
 
 `/v1/nexus/…` still answers as another name for `/v1/control/…`.
 

@@ -31,6 +31,7 @@ static const struct command {
     {"serve", "Serve a model over HTTP: OpenAI, Responses and Anthropic APIs. The program veyrad does the same", veyra_serve_main, ENGINE},
     {"claude", "Start Claude Code with a Veyra server as its model", cmd_claude, PLAIN},
     {"connect", "Remember a server on another machine, a PS5 for example, and its key", cmd_connect, PLAIN},
+    {"ps5", "Load models, download them and change settings on a PS5 with Veyra", cmd_ps5, PLAIN},
     {"status", "Ask a running server how it is doing", cmd_status, PLAIN},
     {"models", "List the models on this computer", cmd_models, PLAIN},
     {"doctor", "Check what this computer can run, and what is missing", cmd_doctor, PLAIN},
