@@ -1,8 +1,8 @@
 # Changelog
 
-Veyra follows [semantic versioning](https://semver.org). Before 1.0.0, a minor version may break things and says so here.
+Veyra follows [semantic versioning](https://semver.org). Breaking changes are marked.
 
-## 0.1.0 (unreleased)
+## 1.0.0 (2026-12-26)
 
 The first version under this name. Coming from NexusAI, read [docs/MIGRATION.md](docs/MIGRATION.md).
 

@@ -132,6 +132,9 @@ dist: all
 	rm -rf build/veyra-$(VERSION)-$(PLATFORM) && mkdir -p build/veyra-$(VERSION)-$(PLATFORM)
 	cp -r $(B)/veyra$(EXE) $(B)/veyrad$(EXE) $(B)/vulkan LICENSE THIRD_PARTY.md README.md docs/veyra.conf.example build/veyra-$(VERSION)-$(PLATFORM)/
 	rm -f build/veyra-$(VERSION)-$(PLATFORM)/vulkan/.made
+	mkdir build/veyra-$(VERSION)-$(PLATFORM)/licenses && cp engine/LICENSE.quarkstar build/veyra-$(VERSION)-$(PLATFORM)/licenses/quarkstar.txt
+	cp engine/src/third_party/iris/LICENSE build/veyra-$(VERSION)-$(PLATFORM)/licenses/iris.txt
+	for f in rax linenoise; do sed '/\*\//q' $(S)/$$f.c > build/veyra-$(VERSION)-$(PLATFORM)/licenses/$$f.txt; done
 	cd build && $(if $(EXE),python3 -m zipfile -c veyra-$(VERSION)-$(PLATFORM).zip veyra-$(VERSION)-$(PLATFORM)/,tar czf veyra-$(VERSION)-$(PLATFORM).tar.gz veyra-$(VERSION)-$(PLATFORM))
 
 ps5-lab:

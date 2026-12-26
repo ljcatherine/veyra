@@ -734,6 +734,8 @@ void Ui::draw_about(DrawList & l) const {
     float at = y + 250;
     const auto row = [&](const char * k, const std::string & v) { text(l, f_.regular, k, x, at, 23, kMuted), text(l, f_.semibold, v, x + 300, at, 23, kInk), at += 46; };
     row("Version", VEYRA_APP_VERSION);
+    row("Made by", "ljcatherine");
+    row("Source", "github.com/ljcatherine/veyra");
     row("Running", duration(live_.uptime_s));
     row("Engines", "Veyra for Veyra packs, llama.cpp for other GGUF models");
     at += 14;

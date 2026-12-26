@@ -3,7 +3,7 @@
 The working record of Veyra. Update it with every change that matters, failures included. Numbers are from a retail PS5
 with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](BENCHMARKS.md).
 
-## State (December 2026, 0.1.0)
+## State (December 2026, 1.0.0)
 
 | Part | State |
 | --- | --- |
@@ -13,7 +13,7 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
 | `veyra` on Linux and Windows as a client, `veyra claude` | works; Claude Code fixed two bugs in a test project with the PS5's model in 30 s, without asking |
 | Engine on Linux, processor | works; the reference |
 | Engine on a PC's graphics card | Windows: loads on an RTX 3070, nothing more was checked. Linux: builds |
-| Releases, packages, website | none |
+| Releases, website | 1.0.0 on GitHub: PS5 title, Windows and Linux programs; https://veyra.liamjc.dev |
 
 ## Decisions
 

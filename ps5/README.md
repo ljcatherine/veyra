@@ -26,6 +26,14 @@ Both use `VEYRA_WORK` (default `~/veyra-ps5build/work`) for everything they down
 
 ## Install and start
 
+With the release `veyra-VERSION-ps5.zip`, unpack it and run this in its folder (needs Python 3):
+
+```bash
+python veyra_ps5.py 192.168.1.20 cycle title/PPSA99748
+```
+
+The console's homebrew loader has to mount titles from `/data/homebrew`. With a build of your own:
+
 ```bash
 python ps5/tools/veyra_ps5.py 192.168.1.20 cycle build/app-ps5/title/PPSA99748
 ```

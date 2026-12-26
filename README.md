@@ -9,7 +9,7 @@
 
 A standalone AI engine that runs large language models on hardware you own, with a server for the APIs your tools speak.
 
-[Start](#start) · [Claude Code](#claude-code) · [PS5](ps5/README.md) · [Architecture](docs/ARCHITECTURE.md) · [Benchmarks](docs/BENCHMARKS.md) · [Development](docs/DEVELOPMENT.md) · [Changelog](CHANGELOG.md)
+[Start](#start) · [Claude Code](#claude-code) · [PS5](ps5/README.md) · [Architecture](docs/ARCHITECTURE.md) · [Benchmarks](docs/BENCHMARKS.md) · [Development](docs/DEVELOPMENT.md) · [Changelog](CHANGELOG.md) · [Website](https://veyra.liamjc.dev)
 
 </div>
 
@@ -41,11 +41,11 @@ A standalone AI engine that runs large language models on hardware you own, with
 | Qwen3.6, Muse, Inkling | Inherited from Quarkstar, tested less |
 | Any other GGUF | On the PS5, through llama.cpp |
 
-There are no releases yet: build from source.
+Downloads for the PS5, Windows and Linux are in the [releases](https://github.com/ljcatherine/veyra/releases).
 
 ## Start
 
-**On a computer** (Linux, or WSL for the Windows program):
+**On a computer**, with a download, or built from source (Linux, or WSL for the Windows program):
 
 ```bash
 make                        # or: make windows
@@ -98,7 +98,7 @@ VPN, and never forward its ports to the internet. More in [SECURITY.md](SECURITY
 
 ## Origins and licence
 
-Veyra began as NexusAI, an app built on [PS5LM Plus](https://github.com/abhi245y/PS5LM-Plus) by abhi245y, itself from
+Veyra is made by [ljcatherine](https://github.com/ljcatherine). It began as NexusAI, an app built on [PS5LM Plus](https://github.com/abhi245y/PS5LM-Plus) by abhi245y, itself from
 [PS5LM](https://github.com/cobanov/PS5LM) by Mert Cobanov. Its engine started from
 [Quarkstar](https://github.com/Ninnix/q36). It is developed on its own now, with thanks to them and to everyone in
 [THIRD_PARTY.md](THIRD_PARTY.md).

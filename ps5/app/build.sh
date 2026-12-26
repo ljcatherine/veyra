@@ -184,6 +184,7 @@ cp "$out/background.dds" "$title/sce_sys/pic1.dds"
 cp "$vk/runtime/libc.prx" "$title/sce_module/"
 cp -r "$root/build/ps5/assets/." "$title/" # the engine's kernels, and licences
 cp "$llama/LICENSE" "$title/licenses/llama.cpp.txt"
+cp "$root/THIRD_PARTY.md" "$title/licenses/"
 # The screen's fonts and sounds are ps5-homebrew-ui's, with their licences.
 for font in inter-regular inter-semibold montserrat-medium dejavu-sans-mono; do cp "$kit/assets/fonts/$font.huifont" "$title/assets/fonts/"; done
 cp "$kit/assets/fonts/"*LICENSE* "$title/assets/fonts/"
