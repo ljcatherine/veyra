@@ -46,6 +46,34 @@ figures above are lower: other texts and longer answers.
 
 With drafts the text is identical. 8 answers with thinking and tool calls took 80.2 s with drafts, 97.7 s without.
 
+## Muse-Glimmer-1.5-30B at 3 bits (GSQ-RCO-IQ3_XXS), all in memory
+
+In the lab, tokens per second. "Before" are the kernels taken over from Quarkstar, "now" those of this version.
+
+| Context already held | Alone, before | Alone, now | With drafter, before | With drafter, now |
+| ---: | ---: | ---: | ---: | ---: |
+| 32k | 19.7 | **25.1** | 19.1 | **24.4** |
+| 130k | 15.0 | **23.4** | 15.8 | **28.7** |
+| 260k | 11.8 | **21.5** | 10.8 | **24.1** |
+| 524k | 8.0 | **18.4** | no room | no room |
+
+The contexts of this table were empty (`bench -empty`), so it shows the cost of a long cache, not the quality of an
+answer, and how many drafts are taken there means little.
+
+Real texts with the drafter (DFlash2 Q2, up to 4 drafts), 256 tokens after 512, 1,024, 3,072 and 6,000 tokens of prompt:
+
+| Text | Before | Now |
+| --- | ---: | ---: |
+| story | 32.3 | **37.6** |
+| prose | 22.1 | **24.4** |
+
+Without the drafter every text is written at 26.5 (after 512 tokens). So where few drafts are taken, as in prose, the
+drafter costs a little.
+Reading: 164 to 174, before 145 to 166. The loss is 1.8656 against 1.8633 before.
+
+In the app, through the API, 400 tokens with the drafter, thinking counted: prose 26, C++ 33, agent 28. The app gives it
+512k of context; llama.cpp has no room for this file on the console.
+
 ## Other models
 
 | Model | Engine | Prompt tokens | Reading | Writing |

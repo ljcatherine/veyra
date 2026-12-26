@@ -8,14 +8,13 @@ Veyra follows [semantic versioning](https://semver.org). Breaking changes are ma
 
 - Long conversations are summed up when they fill 80 % of the context. The chat on the TV asks the model for a summary and
   goes on with it; the screen and the saved file keep every word. `veyra claude` tells Claude Code to do the same at 80 %.
-- Muse: a new attention kernel for long contexts, off until it is measured on the console (`VEYRA_MUSE_ATTN=1`).
-- Muse: one kernel for matrices of nine small types that reads the weights once for up to four rows (`VEYRA_MUSE_MM=1`), and a
-  store of keys and values without 64-bit arithmetic (`VEYRA_MUSE_STORE=1`). Both are off until they are measured.
-- Muse: contexts up to 524,288 tokens; it was made for 1,048,576. `VEYRA_MUSE_CACHE=pieces` lets its cache grow without a
-  copy, and gives a long text the drafter's memory. Off by default: not yet measured on the console.
-- Muse: the disk cache (`--kv-disk-dir`) also works with a drafter, and keeps the drafter's rows.
-- PS5 app: a plan for Muse Glimmer on Veyra's engine, with its drafter and up to 512k of context. Off until it is measured:
-  `"muse_on_veyra": true` in `settings.json`.
+- **Muse Glimmer 1.5 30B on Veyra's engine** in the PS5 app, with its drafter and contexts up to 524,288 tokens. Three new
+  kernels (attention over a long context, matrices of small types, the store of keys and values) make it faster, most of all
+  with long texts: 23.4 instead of 15.0 tokens per second at 130k. `"muse_on_veyra": false` in `settings.json` goes back to
+  llama.cpp.
+- Muse: the cache grows without a copy, and a long text gets the drafter's memory.
+- Muse: the disk cache (`--kv-disk-dir`) also works with a drafter, and keeps the drafter's rows. In the app it is off
+  (`saved_texts_gib`), because the console's drive slows down to 1 MB/s while large files are saved.
 - `bench -empty` measures a long Muse text without reading it, and `-file` checks a saved cache.
 - **Veyra Engine** for the PS5, a second title without a screen: the television stays black, and servers, Claude Code, model
   switch and downloads work as in the app. It installs beside it and shares its folder.

@@ -39,7 +39,8 @@ A standalone AI engine that runs large language models on hardware you own, with
 | Engine on Linux with a Vulkan card | Builds; not tested on a card by us. Quarkstar's authors use theirs on a BC-250 |
 | Engine on Windows with a Vulkan card | Loads a model on an RTX 3070; not tested further |
 | Qwen4 mixture-of-experts files | Main target, tested |
-| Qwen3.6, Muse, Inkling | Inherited from Quarkstar, tested less |
+| Muse Glimmer 1.5 30B with its drafter | On the PS5 with Veyra's engine, up to 512k of context |
+| Qwen3.6, Inkling | Inherited from Quarkstar, tested less |
 | Any other GGUF | On the PS5, through llama.cpp |
 
 Downloads for the PS5, Windows and Linux are in the [releases](https://github.com/ljcatherine/veyra/releases).
