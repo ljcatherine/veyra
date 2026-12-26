@@ -5,8 +5,8 @@ and a measurement can change the order.
 
 | Version | Goal | What you notice |
 | --- | --- | --- |
-| [1.2](#12-easier-to-start) | Easier to start | Qwen4 runs without preparing files on a computer |
-| [1.3](#13-long-texts-that-stay) | Long texts that stay | Half a million tokens are read once, not again after a restart |
+| [1.2](#12-easier-to-start) | Easier to start | Qwen4 and its variants run without preparing files on a computer |
+| [1.3](#13-long-texts-that-stay) | Long texts that stay | Half a million tokens are read once, not again after a restart; abliterated Muse models run too |
 | [1.4](#14-faster) | Faster | Agent work at 80 tokens per second in the app, 69 today |
 | [1.5](#15-more-at-once-more-to-choose-from) | More at once, more to choose from | Claude Code's helpers do not wait for each other |
 | [2.0](#20-closed-by-default) | Closed by default | Every port wants a key |
@@ -20,12 +20,25 @@ and a measurement can change the order.
    The finished pack and its n-gram table (36.6 GiB) go to Hugging Face, and Discover and `veyra ps5 download` learn to
    fetch folders. The model and the quantized files are both listed as Apache-2.0 there.
    *Done when a console without models gives its first answer with nothing but the controller.*
-2. **Reading shows how far it is.** The screen says "Writing" while a question is still being read, and half a million tokens
+2. **Any variant of Qwen4 35B A3B, at full speed.** Abliterated and fine-tuned versions have the same structure and a draft
+   layer. Going by the headers of 12 files, `veyra job pack` takes 8 of them today; only original ones were run on a PS5. A
+   file with the same types as the tested one should write just as fast, 53 to 69 tokens per second (computed). What is
+   missing:
+   - The other four need more types: IQ1_S, Q2_0, Q2_K, Q3_K and Q4_0 for experts, Q4_0 for embeddings.
+   - Variants come as GGUF files, so the console learns to take them apart itself after the download.
+   - The 8-bit n-gram table was the same in all seven repositories checked. So a second variant needs only its model, 12 to
+     16 GiB. For variants with a table of their own, the app has to pick the right one; today it takes the first it finds.
+   - Discover lists the variants with the speed to expect, and [Models](MODELS.md) says what each one loses against the
+     original.
+
+   *Done when variants from three makers, one of them abliterated, run from Discover within 5 % of the original's speed at
+   the same types.*
+3. **Reading shows how far it is.** The screen says "Writing" while a question is still being read, and half a million tokens
    take 72 minutes (measured). *Done when the TV and `veyra ps5 status` show percent and time left.*
-3. **A notice when a new version is out**, on the TV and in `veyra version`. It asks once and stays off without a yes.
-4. **Tests on every push**, for Linux and Windows. Today they only run by hand. The parts that need a model or a PS5 stay
+4. **A notice when a new version is out**, on the TV and in `veyra version`. It asks once and stays off without a yes.
+5. **Tests on every push**, for Linux and Windows. Today they only run by hand. The parts that need a model or a PS5 stay
    manual.
-5. **Reports from other consoles.** Everything was tested on one PS5 with firmware 14.40. A form for firmware, loader, model
+6. **Reports from other consoles.** Everything was tested on one PS5 with firmware 14.40. A form for firmware, loader, model
    and speed, and a table of the results. *Done when a second firmware is in the table.*
 
 ## 1.3: Long texts that stay
@@ -42,6 +55,11 @@ and a measurement can change the order.
    reading time (measured), so the gain cannot be larger than that.
 5. **Muse with a long text.** Its longest real text had 29,000 tokens. *Done when it finds facts in 128k and in 512k.*
 6. **A harder test than two facts.** Ten or more, spread over the whole text, for both models.
+7. **Abliterated versions of Muse Glimmer 1.5 30B.** None was run yet. Going by their headers, the engine takes 5 of the 6
+   files checked, and one of them has the same types as the tested file in all 731 tensors, so it should be just as fast
+   (computed). The sixth has its output layer in Q6_K, which the engine refuses today. The drafter was made for the original,
+   so its guesses may be taken less often. *Done when one runs in the app with its context of 512k, with speed, drafts taken
+   and loss measured next to the original, and a file with a type the engine does not know is refused before the download.*
 
 ## 1.4: Faster
 
