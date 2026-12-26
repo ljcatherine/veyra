@@ -95,22 +95,6 @@ static double now(void) {
     return t.tv_sec + t.tv_nsec * 1e-9;
 }
 
-uint32_t vy_expert_block(uint32_t type) {
-    switch (type) {
-    case 12: return 144; /* Q4_K */
-    case 13: return 176; /* Q5_K */
-    case 14: return 210; /* Q6_K */
-    case 16: return 66;  /* IQ2_XXS */
-    case 17: return 74;  /* IQ2_XS */
-    case 18: return 98;  /* IQ3_XXS */
-    case 21: return 110; /* IQ3_S */
-    case 22: return 82;  /* IQ2_S */
-    case 23: return 136; /* IQ4_XS */
-    case 29: return 56;  /* IQ1_M */
-    default: return 0;
-    }
-}
-
 /* Reading. */
 
 static bool trouble(uint64_t at, uint64_t bytes, long got, int error) {

@@ -346,7 +346,7 @@ static void q36_q4_open_ngrams(q36_model *m, const char *path) {
         exit(1);
     }
     q36_tensor *t = model_find_tensor(m, "per_layer_token_embd.weight");
-    if (t) {
+    if (t && t->abs_offset < m->size) { /* else vy_pack.c has left them out */
         if (!q36_q4_ngram_valid(t)) q36_die("incompatible embedded n-gram tensor");
         m->ngram = *t;
         q36_q4_ngram_fd(m,m->fd,path);

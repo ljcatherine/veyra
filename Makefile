@@ -24,7 +24,7 @@ PLATFORM ?= linux
 B := build/$(PLATFORM)
 EXE :=
 S := engine/src
-ENGINE := q36 q36_ssd q36_image q36_distributed q36_prompt_prefix vy_port vy_table vy_experts vy_experts_pack
+ENGINE := q36 q36_ssd q36_image q36_distributed q36_prompt_prefix vy_port vy_table vy_experts vy_pack
 PROGRAMS := q36_cli q36_server q36_bench vy_engine rax linenoise
 CLI := main client system
 
@@ -73,7 +73,7 @@ $(B)/%.o: $(S)/%.c Makefile | $(B)
 	$(CC) $(CFLAGS_ALL) $(VULKAN) $(MACHINE) $(WARN) $(RENAME) -MMD -c $< -o $@
 $(B)/vy_windows.o: engine/windows/vy_windows.c Makefile | $(B)
 	$(CC) $(CFLAGS_ALL) $(MACHINE) $(WARN) -MMD -c $< -o $@
-$(B)/vy_windows.o $(B)/vy_port.o $(B)/vy_table.o $(B)/vy_experts.o $(B)/vy_experts_pack.o: CFLAGS_ALL := $(filter-out -std=c99 -DVY_ENGINE,$(CFLAGS_ALL)) -std=gnu11
+$(B)/vy_windows.o $(B)/vy_port.o $(B)/vy_table.o $(B)/vy_experts.o $(B)/vy_pack.o: CFLAGS_ALL := $(filter-out -std=c99 -DVY_ENGINE,$(CFLAGS_ALL)) -std=gnu11
 $(B)/cli_%.o: cli/%.c cli/cli.h Makefile | $(B)
 	$(CC) $(filter-out -std=c99 -DVY_ENGINE,$(CFLAGS_ALL)) -std=gnu11 $(MACHINE) $(WARN) -MMD -c $< -o $@
 $(B):
@@ -91,7 +91,7 @@ $(B)/vulkan/.made: kernels | $(B)
 T := build/test
 TEST_FLAGS = $(OPT) $(CFLAGS) $(MACHINE) -D_GNU_SOURCE -DQ36_NO_GPU -include $(S)/vy_port.h -I$(S) -Wall -Wextra -Wno-unused-function
 C := build/cpu
-CPU := $(C)/q36_ssd.o $(C)/q36_image.o $(C)/q36_distributed.o $(C)/q36_prompt_prefix.o $(C)/vy_port.o $(C)/vy_table.o $(C)/vy_experts.o $(C)/vy_experts_pack.o
+CPU := $(C)/q36_ssd.o $(C)/q36_image.o $(C)/q36_distributed.o $(C)/q36_prompt_prefix.o $(C)/vy_port.o $(C)/vy_table.o $(C)/vy_experts.o $(C)/vy_pack.o
 SOURCES := $(wildcard $(S)/*.c $(S)/*.h $(S)/*.inc)
 
 # Tests that take a source of the engine into themselves get the objects of the others.
@@ -105,20 +105,22 @@ $(T)/unit: USES := $(C)/q36.o $(C)/rax.o $(CPU)
 $(T)/port: USES := $(C)/vy_port.o
 $(T)/table: USES := $(C)/vy_table.o $(C)/vy_port.o
 $(T)/experts: USES := $(C)/vy_experts.o $(C)/vy_port.o
+$(T)/pack: USES := $(C)/q36.o $(filter-out %/vy_pack.o,$(CPU))
 
-$(T)/port $(T)/table $(T)/experts: $(T)/%: engine/tests/test_%.c $(SOURCES) | cpu
+$(T)/port $(T)/table $(T)/experts $(T)/pack: $(T)/%: engine/tests/test_%.c $(SOURCES) | cpu
 	mkdir -p $(T) && $(CC) $(TEST_FLAGS) -std=gnu11 $< $(USES) -o $@ -lm -pthread
 $(T)/unit: engine/tests/q36_test.c $(SOURCES) | cpu
 	mkdir -p $(T) && $(CC) $(TEST_FLAGS) -std=c99 -DVY_ENGINE $< $(USES) -o $@ -lm -pthread
 $(T)/%: engine/tests/test_%.c $(SOURCES) | cpu
 	mkdir -p $(T) && $(CC) $(TEST_FLAGS) -std=c99 -DVY_ENGINE $(DEFINES) $< $(USES) -o $@ -lm -pthread
 
-test: $(T)/prompt_prefix $(T)/sampling $(T)/ssd_prefetch $(T)/distributed $(T)/qwen4 $(T)/unit $(T)/port $(T)/table $(T)/experts
+test: $(T)/prompt_prefix $(T)/sampling $(T)/ssd_prefetch $(T)/distributed $(T)/qwen4 $(T)/unit $(T)/port $(T)/table $(T)/experts $(T)/pack
 	$(T)/prompt_prefix
 	$(T)/sampling
 	$(T)/ssd_prefetch
 	$(T)/distributed
 	$(T)/qwen4
+	$(T)/pack
 	cd engine && ../$(T)/unit --mtp-lookup --quant-primitives --muse-image --routed-q4-quants --ssd-cache-shrink --qwen-tool-call-format --vector-fixtures --server
 	python3 -m unittest discover -s tests -p "test_*.py"
 

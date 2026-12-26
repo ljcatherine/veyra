@@ -45,6 +45,7 @@
 int vy_open(const char *path, int flags, ...);
 int vy_close(int fd);
 ssize_t vy_pread(int fd, void *to, size_t bytes, int64_t offset);
+ssize_t vy_pwrite(int fd, const void *from, size_t bytes, int64_t offset);
 int vy_fcntl(int fd, int what, ...);
 int vy_rename(const char *from, const char *to); /* replaces what is there */
 int vy_isatty(int fd);                           /* a console, not NUL */
@@ -53,6 +54,7 @@ bool vy_random(void *to, size_t bytes);
 #define open vy_open
 #define close(fd) vy_close(fd)
 #define pread(fd, to, bytes, offset) vy_pread(fd, to, bytes, offset)
+#define pwrite(fd, from, bytes, offset) vy_pwrite(fd, from, bytes, offset)
 #define fcntl vy_fcntl
 #define rename(from, to) vy_rename(from, to)
 #define mkdir(path, mode) _mkdir(path)

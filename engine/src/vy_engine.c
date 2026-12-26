@@ -35,6 +35,7 @@
 #include <time.h>
 
 #include "vy_experts.h"
+#include "vy_pack.h"
 #include "vy_table.h"
 #include "q36.h"
 #ifndef Q36_NO_GPU
@@ -417,7 +418,7 @@ static int pack(int argc, char **argv) {
     char ngrams[1024];
     if (!(model || table) || !folder) { printf("FAIL pack needs -o FOLDER, and -m MODEL or -table FILE\n"); return 2; }
     if (snprintf(ngrams, sizeof ngrams, "%s-ngram", folder) >= (int)sizeof ngrams) { printf("FAIL the name is too long\n"); return 2; }
-    const int rc = model ? vy_experts_pack(model, counts, folder) : 0;
+    const int rc = model ? vy_experts_pack(model, counts, folder, !table) : 0;
     return rc || !table ? rc : vy_table_pack(table, ngrams);
 }
 #endif

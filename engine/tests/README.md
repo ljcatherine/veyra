@@ -37,6 +37,6 @@ lavapipe on a computer without a graphics card, and takes half a minute there. I
 ```bash
 make && cc -O2 -std=c99 -march=native -fno-finite-math-only -D_GNU_SOURCE -DVY_ENGINE -include engine/src/vy_port.h \
   -include engine/src/vy_vk.h -Iengine/src engine/tests/muse_cache.c build/linux/{q36_vulkan,vy_vk,q36_ssd,q36_image}.o \
-  build/linux/{q36_distributed,q36_prompt_prefix,vy_port,vy_table,vy_experts,vy_experts_pack}.o -o build/muse_cache -lm -pthread -ldl
+  build/linux/{q36_distributed,q36_prompt_prefix,vy_port,vy_table,vy_experts,vy_pack}.o -o build/muse_cache -lm -pthread -ldl
 cd build/linux && ../muse_cache
 ```

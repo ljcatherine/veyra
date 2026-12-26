@@ -12,6 +12,7 @@
 #undef open
 #undef close
 #undef pread
+#undef pwrite
 #undef fcntl
 #undef rename
 #undef isatty
@@ -100,6 +101,15 @@ ssize_t vy_pread(int fd, void *to, size_t bytes, int64_t offset) {
         return code == ERROR_HANDLE_EOF ? 0 : failed(code);
     }
     return got;
+}
+
+/* Files opened for writing are not overlapped: the system does one write after the other, each at its offset. */
+ssize_t vy_pwrite(int fd, const void *from, size_t bytes, int64_t offset) {
+    HANDLE h = (HANDLE)_get_osfhandle(fd);
+    if (h == INVALID_HANDLE_VALUE) return errno = EBADF, -1;
+    OVERLAPPED at = {.Offset = (DWORD)offset, .OffsetHigh = (DWORD)((uint64_t)offset >> 32)};
+    DWORD done = 0;
+    return WriteFile(h, from, bytes > (1u << 30) ? 1u << 30 : (DWORD)bytes, &done, &at) ? (ssize_t)done : failed(GetLastError());
 }
 
 int vy_fcntl(int fd, int what, ...) {

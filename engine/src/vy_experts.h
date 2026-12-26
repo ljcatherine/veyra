@@ -1,11 +1,11 @@
 /* Experts that do not all fit in memory.
  *
- * vy_experts_pack() copies a GGUF's experts, once, on a PC, into pieces of at
- * most 512 MiB: gate, up and down of an expert together, in the layout the GPU
- * kernels read. The console answers random reads of such pieces in parallel,
- * which it does not for one large file (docs/ENGINE.md). The table of token
- * embeddings is there too, for the same reason. model.gguf in the same folder
- * is the rest of the model, so the console does not need the original file.
+ * vy_pack.h copies a GGUF's experts, once, into pieces of at most 512 MiB: gate,
+ * up and down of an expert together, in the layout the GPU kernels read. The
+ * console answers random reads of such pieces in parallel, which it does not for
+ * one large file (docs/ENGINE.md). The table of token embeddings is there too,
+ * for the same reason. model.gguf in the same folder is the rest of the model, so
+ * the original file is not needed any more.
  *
  * At run time layers with records of one size share slots in GPU memory. The
  * GPU asks for the experts it chose, vy_experts_need() gives their slots, and
@@ -42,16 +42,25 @@ struct vy_expert_header { /* the start of the first piece */
     struct vy_expert_layer layer[VY_EXPERT_LAYERS];
 };
 
-/* Makes the folder from a GGUF. counts is a text file with one line of 256
- * numbers a layer, or NULL. Returns 0, or prints what is wrong. */
-int vy_experts_pack(const char *model, const char *counts, const char *folder);
-
-/* Copies the GGUF with Qwen4's n-grams into a folder of pieces, which the PS5
- * reads many times faster than one file (vy_table.h). Returns as above. */
-int vy_table_pack(const char *table, const char *folder);
-
 /* Bytes of a block of 256 weights, 0 for types the paged kernels do not read. */
-uint32_t vy_expert_block(uint32_t type);
+static inline uint32_t vy_expert_block(uint32_t type) {
+    switch (type) {
+    case 10: return 84;  /* Q2_K */
+    case 11: return 110; /* Q3_K */
+    case 12: return 144; /* Q4_K */
+    case 13: return 176; /* Q5_K */
+    case 14: return 210; /* Q6_K */
+    case 16: return 66;  /* IQ2_XXS */
+    case 17: return 74;  /* IQ2_XS */
+    case 18: return 98;  /* IQ3_XXS */
+    case 21: return 110; /* IQ3_S */
+    case 22: return 82;  /* IQ2_S */
+    case 23: return 136; /* IQ4_XS */
+    case 29: return 56;  /* IQ1_M */
+    case 42: return 72;  /* Q2_0: four blocks of 64 */
+    default: return 0;
+    }
+}
 
 struct vy_experts;
 struct vy_experts *vy_experts_open(const char *folder, uint64_t model_bytes);

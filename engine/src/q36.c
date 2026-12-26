@@ -4475,12 +4475,13 @@ static void parse_tensors(q36_model *m, q36_cursor *c) {
         if (t->rel_offset > UINT64_MAX - m->tensor_data_pos) q36_die("tensor offset overflow");
         t->abs_offset = m->tensor_data_pos + t->rel_offset;
         if (t->bytes != 0 && (t->abs_offset > m->size || t->bytes > m->size - t->abs_offset)) {
-            /* vy_experts_pack() leaves the experts out of its model.gguf. */
-            static const char expert[] = "_exps.weight";
+            /* vy_pack.c leaves the experts out of its model.gguf, and the n-grams, which have files of their own. */
+            static const char expert[] = "_exps.weight", ngrams[] = "per_layer_token_embd.weight";
             const size_t n = sizeof(expert) - 1;
-            if (t->abs_offset < m->size || t->name.len < n || memcmp(t->name.ptr + t->name.len - n, expert, n))
+            const bool experts = t->name.len >= n && !memcmp(t->name.ptr + t->name.len - n, expert, n);
+            if (t->abs_offset < m->size || !(experts || (t->name.len == sizeof(ngrams) - 1 && !memcmp(t->name.ptr, ngrams, t->name.len))))
                 q36_die("tensor points outside GGUF file");
-            m->without_experts = true;
+            m->without_experts |= experts;
         }
         if (t->bytes > m->max_tensor_bytes) m->max_tensor_bytes = t->bytes;
     }
