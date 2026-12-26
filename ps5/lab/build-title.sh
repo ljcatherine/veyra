@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Builds the engine lab title into build/lab/<TITLE_ID>, from the toolchain
-# tools/ps5-build/local.sh makes. Only PS5_Vulkan's driver is needed, not the
+# ps5/toolchain/local.sh makes. Only PS5_Vulkan's driver is needed, not the
 # OpenGL SDK. ENGINE_OBJECTS adds the engine's own object files or archives,
 # ENGINE_ASSETS a folder to copy into the title. LAB_EXECUTABLE=name builds only
-# another executable for the same title, in build/lab-name: engine/reference
+# another executable for the same title, in build/lab-name: ps5/reference
 # makes llama.bin that way, with LAB_CFLAGS, LAB_PREPARE (a command that gets the
 # lab's object files) and CPP_RUNTIME (a start file that keeps C++ exceptions).
 #
@@ -11,8 +11,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 root="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
-here=$root/engine/lab
-W=${NEXUS_WORK:-$HOME/nexus-ps5build/work}
+here=$root/ps5/lab
+W=${VEYRA_WORK:-$HOME/veyra-ps5build/work}
 vk=$W/src/PS5_Vulkan
 sdk=$vk/.deps/native/ps5-payload-sdk
 radv=${RADV_DIR:-$vk/.deps/native/radv-release} # another build of the driver, to try a change
@@ -24,7 +24,7 @@ extra=${LAB_EXECUTABLE:-}
 out=$root/build/lab${extra:+-$extra}
 [[ $title =~ ^PPSA[0-9]{5}$ && $title != PPSA99581 && $title != PPSA99575 ]] || { echo "bad test title ID $title" >&2; exit 2; }
 export PATH=$W/shim:$W/mamba/envs/ps5/bin:/usr/bin:/bin LD_LIBRARY_PATH=$W/mamba/envs/ps5/lib PS5_PAYLOAD_SDK=$sdk
-[[ -f $archive ]] || { echo "no $archive: run tools/ps5-build/local.sh" >&2; exit 2; }
+[[ -f $archive ]] || { echo "no $archive: run ps5/toolchain/local.sh" >&2; exit 2; }
 mkdir -p "$out/obj" "$out/stubs"
 
 if [[ ! -x $tool ]]; then # PS5_Vulkan's build.sh makes the same tool the same way
@@ -41,8 +41,8 @@ for mode in READ FMA32 FMA16 TINY ECHO SPIN CHECK; do
     glslangValidator -V --target-env vulkan1.2 -D$mode --vn "vy_probe_${mode,,}" "$here/probe.comp" -o "$out/obj/$mode.h" > /dev/null
     cat "$out/obj/$mode.h" >> "$out/obj/probe_shaders.h"
 done
-cc -std=gnu11 -O2 -Wall -Wextra -ffunction-sections -fdata-sections ${LAB_CFLAGS:-} -I "$radv/include" -I "$out/obj" -c "$here/vy_lab.c" -o "$out/obj/vy_lab.o"
-cc -std=gnu11 -O2 -Wall -Wextra -I "$radv/include" -c "$here/vy_vk.c" -o "$out/obj/vy_vk.o"
+cc -std=gnu11 -O2 -Wall -Wextra -ffunction-sections -fdata-sections ${LAB_CFLAGS:-} -I "$radv/include" -I "$out/obj" -I "$root/engine/src" -c "$here/vy_lab.c" -o "$out/obj/vy_lab.o"
+cc -std=gnu11 -O2 -Wall -Wextra -I "$radv/include" -I "$root/engine/src" -c "$root/engine/src/vy_vk.c" -o "$out/obj/vy_vk.o"
 cc -std=c++20 -O2 -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections -c "$native/app_crt.cpp" -o "$out/obj/app_crt.o"
 exceptions=(-fno-exceptions -fno-rtti)
 [[ -z ${CPP_RUNTIME:-} ]] || exceptions=(-fexceptions -fcxx-exceptions)
@@ -100,14 +100,14 @@ python3 - "$vk/sce_sys/param-radv.json" "$app/sce_sys/param.json" "$title" <<'PY
 import json, sys
 source, target, title = sys.argv[1:]
 param = json.load(open(source, encoding="utf-8"))
-param.update(titleId=title, conceptId=title[4:], contentId=f"UP9000-{title}_00-NEXUSLAB00000001",
+param.update(titleId=title, conceptId=title[4:], contentId=f"UP9000-{title}_00-VEYRALAB00000001",
              # What PS5LM 0.13.0 ships: 12.19 GiB of direct memory, against 11.44 with its old page-table blocks.
              attribute3=4194304, kernel={"flexibleMemorySize": 268435456})
 assert len(param["contentId"]) == 36
-param["localizedParameters"]["en-US"]["titleName"] = "Nexus Engine Lab"
+param["localizedParameters"]["en-US"]["titleName"] = "Veyra Engine"
 json.dump(param, open(target, "w", encoding="utf-8", newline="\n"), indent=2)
 PY
-cp "$root/assets/nexus-icon0.png" "$app/sce_sys/icon0.png" # NexusAI's own, and no background
+cp "$root/assets/brand/icon-512.png" "$app/sce_sys/icon0.png"
 cp "$vk/runtime/libc.prx" "$app/sce_module/libc.prx"
 [[ -z ${ENGINE_ASSETS:-} ]] || cp -r "$ENGINE_ASSETS"/. "$app/"
 chmod 755 "$app/eboot.bin" "$app/sce_module/libc.prx"

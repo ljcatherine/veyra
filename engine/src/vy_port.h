@@ -51,12 +51,14 @@ void vy_model_io_stats(uint64_t *bytes, double *seconds);
  * piece (largest may be NULL). */
 uint64_t vy_free_memory(uint64_t *largest);
 
-/* Which steps ran with kernels that the driver now has in its cache: bit 0 for prompts, bit n for steps of n rows.
+/* Which steps ran with kernels that the driver now has in its cache: bit n for steps of n rows up to 15,
+ * bits 16, 17 and 18 for 16 to 95, 96 to 383 and more rows. Only for models without a list (vy_warm_vk.inc).
  * The note lies in the driver's cache folder, so both are deleted together, and another build starts at 0. */
 uint32_t vy_kernels_known(void);
-/* A step of so many rows begins. The one before it counts once 64 steps in a row made no new kernel. */
+/* A step of so many rows begins. A kind of step counts once 32 steps have passed since it last made a kernel. */
 void vy_kernels_ran(uint32_t rows);
 void vy_kernels_made(void);
+bool vy_kernels_kept(void); /* the driver has a folder for compiled kernels */
 /* Memory ran out: the next start keeps more back again. */
 void vy_kernels_forget(void);
 

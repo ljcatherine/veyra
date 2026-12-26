@@ -86,6 +86,7 @@ struct vy_experts {
     uint8_t *row;
     int row_token[ROWS];
     struct vy_expert_stats stats;
+    struct vy_need *_Atomic need; /* vy_experts_watch() */
 };
 
 static double now(void) {
@@ -569,6 +570,11 @@ static void account(struct vy_experts *x, uint32_t missed, uint64_t bytes, doubl
     if (took > x->stats.worst) x->stats.worst = took;
 }
 
+const struct vy_need *vy_experts_watch(struct vy_experts *x) {
+    if (!x->need) x->need = calloc(VY_EXPERT_LAYERS, sizeof(struct vy_need));
+    return x->need;
+}
+
 bool vy_experts_need(struct vy_experts *x, uint32_t layer, const uint16_t *ids, uint32_t count, uint16_t *slots) {
     const double begin = now();
     struct pool *p = &x->pool[layer];
@@ -577,6 +583,12 @@ bool vy_experts_need(struct vy_experts *x, uint32_t layer, const uint16_t *ids, 
     struct ticket t = {0};
     uint32_t missed = 0;
     if (!settle(x, -1)) return false; /* the GPU waits, it reads no expert now */
+    struct vy_need *w = count <= 8 * VY_LIST_TOKENS ? x->need : NULL;
+    if (w) {
+        w += layer, w->count = count, w->asked = begin;
+        memcpy(w->ids, ids, count * sizeof *ids);
+        for (uint32_t i = 0; i < VY_EXPERTS; i++) w->here[i] = p->slot[i] != NONE;
+    }
     age(p, (count + 7) / 8);
     p->step++;
     for (uint32_t i = 0; i < count; i++) {
@@ -597,6 +609,7 @@ bool vy_experts_need(struct vy_experts *x, uint32_t layer, const uint16_t *ids, 
     x->stats.asked += count;
     const bool ok = finish(&t);
     account(x, missed, (uint64_t)missed * content(e), begin);
+    if (w) w->answered = now();
     return ok;
 }
 

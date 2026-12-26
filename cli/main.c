@@ -2,7 +2,8 @@
  *
  * Settings come from veyra.conf, then the environment, then the command line; the later ones win. A line of veyra.conf is
  * the long name of an option and its value, "ctx = 32768", or "on" for an option without one, "warm-weights = on". Lines
- * before the first section hold for run and serve, those below [run] or [serve] for one of them.
+ * before the first section hold for run and serve, those below [run] or [serve] for one of them, and [client] holds url and key-file
+ * of the server that status and claude talk to.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "cli.h"
 
@@ -94,8 +95,8 @@ static bool read_settings(struct args *a, const char *command) {
         if (*s == '[') {
             char *end = strchr(s, ']');
             ok = end && end - s < (long)sizeof section;
-            if (ok) *end = '\0', snprintf(section, sizeof section, "%s", trim(s + 1)), ok = !strcmp(section, "run") || !strcmp(section, "serve");
-            if (!ok) fprintf(stderr, "veyra: %s, line %d: the sections are [run] and [serve]\n", path, at);
+            if (ok) *end = '\0', snprintf(section, sizeof section, "%s", trim(s + 1)), ok = !strcmp(section, "run") || !strcmp(section, "serve") || !strcmp(section, "client");
+            if (!ok) fprintf(stderr, "veyra: %s, line %d: the sections are [run], [serve] and [client]\n", path, at);
             continue;
         }
         char *value = strchr(s, '=');

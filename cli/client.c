@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "cli.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,22 +116,53 @@ static bool json_value(const char *json, const char *name, char *out, size_t roo
     return n > 0;
 }
 
-/* Reads --url and --key-file. Returns how many of the arguments it took, -1 for a mistake. */
+static bool read_key(const char *path, struct server *s) {
+    FILE *f = fopen(path, "r");
+    const bool ok = f && fgets(s->key, sizeof s->key, f);
+    if (f) fclose(f);
+    if (!ok) { fprintf(stderr, "veyra: cannot read a key from %s\n", path); return false; }
+    s->key[strcspn(s->key, "\r\n")] = '\0';
+    return true;
+}
+
+/* A value below [client] in veyra.conf, or an empty text. */
+static void client_setting(const char *name, char *out, size_t room) {
+    char path[PATH_ROOM], line[2048], key[64], value[1900];
+    bool here = false;
+    out[0] = '\0';
+    if (getenv("VEYRA_CONFIG")) snprintf(path, sizeof path, "%s", getenv("VEYRA_CONFIG"));
+    else home_path(path, "veyra.conf");
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    while (fgets(line, sizeof line, f)) {
+        const char *s = line + strspn(line, " \t");
+        if (*s == '[') here = !strncmp(s, "[client]", 8);
+        else if (here && sscanf(s, "%63[a-z-] = %1899[^\r\n]", key, value) == 2 && !strcmp(key, name)) {
+            for (size_t n = strlen(value); n && isspace((unsigned char)value[n - 1]); n--) value[n - 1] = '\0';
+            snprintf(out, room, "%s", value);
+        }
+    }
+    fclose(f);
+}
+
+/* Reads --url and --key-file, else the environment, else veyra.conf. Returns how many of the arguments it took, -1 for a mistake. */
 static int server_options(int argc, char **argv, struct server *s) {
     memset(s, 0, sizeof *s);
     const char *url = getenv("VEYRA_URL"), *key = getenv("VEYRA_API_KEY");
-    if (!url || !*url) url = DEFAULT_URL;
-    if (key) snprintf(s->key, sizeof s->key, "%s", key);
+    char known[512], file[PATH_ROOM];
+    const char *given = NULL;
+    client_setting("url", known, sizeof known), client_setting("key-file", file, sizeof file);
+    if (!url || !*url) url = known[0] ? known : DEFAULT_URL;
     int i = 1;
     for (; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "--url")) url = argv[i + 1];
-        else if (!strcmp(argv[i], "--key-file")) {
-            FILE *f = fopen(argv[i + 1], "r");
-            if (!f || !fgets(s->key, sizeof s->key, f)) { fprintf(stderr, "veyra: cannot read a key from %s\n", argv[i + 1]); if (f) fclose(f); return -1; }
-            fclose(f);
-            s->key[strcspn(s->key, "\r\n")] = '\0';
-        } else break;
+        else if (!strcmp(argv[i], "--key-file")) given = argv[i + 1];
+        else break;
     }
+    if (given) { if (!read_key(given, s)) return -1; }
+    else if (key) snprintf(s->key, sizeof s->key, "%s", key);
+    /* The key of veyra.conf is for the server of veyra.conf and goes to no other. */
+    else if (file[0] && !strcmp(url, known) && !read_key(file, s)) return -1;
     return parse_url(url, s) ? i - 1 : -1;
 }
 
@@ -227,8 +259,9 @@ int cmd_claude(int argc, char **argv) {
         puts("Usage: veyra claude [--url http://HOST:PORT] [--key-file FILE] [--full] [--own-settings] [--show] [--] [Claude Code's options]\n\n"
              "Starts Claude Code with the model of a Veyra server. Only the started program sees the change: your Claude login,\n"
              "settings and other sessions stay as they are.\n\n"
-             "  --url           The server. Default: VEYRA_URL, else " DEFAULT_URL ". A PS5 with Veyra: http://ITS-ADDRESS:8081\n"
-             "  --key-file      File with the server's API key. VEYRA_API_KEY works too\n"
+             "  --url           The server. Default: VEYRA_URL, else url below [client] in veyra.conf,\n"
+             "                  else " DEFAULT_URL ". A PS5 with Veyra: http://ITS-ADDRESS:8081\n"
+             "  --key-file      File with the server's API key. Default: VEYRA_API_KEY, else key-file below [client]\n"
              "  --full          All of Claude Code's tools and its long instructions, about 25,000 tokens before your first word.\n"
              "                  Default: the tools to read, search, edit and run, and short instructions\n"
              "  --own-settings  Use your ~/.claude with its plugins, servers and memories, instead of a folder of its own\n"

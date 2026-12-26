@@ -16,7 +16,7 @@ import re
 import sys
 import time
 
-ROOT = "/data/nexus-engine/"
+ROOT = "/data/veyra/"
 
 
 class Lab:

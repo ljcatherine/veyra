@@ -712,6 +712,9 @@ static void vy_fused_free(void);
 static void vy_inputs_forget(const q36_gpu_tensor *t);
 static bool vy_q8_have(const q36_gpu_tensor *x, const q36_gpu_tensor *out, uint32_t width, uint32_t tokens);
 static void vy_q8_note(const q36_gpu_tensor *x, const q36_gpu_tensor *out, uint32_t width, uint32_t tokens);
+static int vy_q8_matmul(q36_gpu_tensor *out, const q36_gpu_tensor *x, q36_gpu_tensor *weights, uint64_t offset, uint32_t width, uint32_t rows,
+                        uint32_t tokens, uint32_t out_stride, bool verify);
+static int vy_q8_glu_unlocked(const q36_gpu_tensor *const b[4], uint32_t tokens);
 static int vy_q6_matmul(q36_gpu_tensor *out, const q36_gpu_tensor *x, q36_gpu_tensor *weights, uint64_t offset, uint32_t type, uint32_t width,
                         uint32_t rows, uint32_t tokens, uint32_t out_stride, const q36_gpu_tensor *prepared, bool verify);
 static void q36_vk_stream_profile_report(void);
@@ -1651,6 +1654,7 @@ static bool q36_vk_shader_has_capability(const char *path,uint32_t capability) {
     return found;
 }
 
+static void vy_warm_check(const q36_vk_kernel *k);
 static int q36_vk_kernel_init(q36_vk_kernel *k) {
     if (k->ready) return 1;
     if (k->bindings > 16 ||
@@ -1786,6 +1790,7 @@ static int q36_vk_kernel_init(q36_vk_kernel *k) {
     k->shader = VK_NULL_HANDLE;
     k->ready = true;
     vy_kernels_made();
+    vy_warm_check(k);
     return 1;
 }
 
@@ -8308,6 +8313,7 @@ int q36_gpu_cached_matmul(q36_gpu_tensor *out, const q36_gpu_tensor *x,
             return q36_vk_qwen4_projection(out,x,w,bytes,row_offset,rows,tokens,out_stride,qwen4,true);
     }
     if (qwen4 && type==14 && vy_q6_matmul(out,x,q36_vk_cached_range(map,size,offset,bytes),row_offset,type,width,rows,tokens,out_stride,prepared_q8,(mode & Q36_GPU_MATMUL_VERIFY_HC)!=0)) return 1;
+    if (qwen4 && type==8 && vy_q8_matmul(out,x,q36_vk_cached_range(map,size,offset,bytes),row_offset,width,rows,tokens,out_stride,(mode & Q36_GPU_MATMUL_VERIFY_HC)!=0)) return 1;
     bool hc_residual=(mode & Q36_GPU_MATMUL_HC_RESIDUAL) && type==8 &&
         ((width==256 && rows==8192) || (width==8192 && (rows==256 || rows==260)));
     if (tokens==1 && (!qwen4 || type!=0)) {
@@ -8574,7 +8580,8 @@ int q36_gpu_qwen4_shared_q8(q36_gpu_tensor *out,q36_gpu_tensor *in,q36_gpu_tenso
     unsigned tile=tokens%8==0 ? 8 : 1;
     uint32_t p[4]={width,rows,stride,16384};
     pthread_mutex_lock(&q36_vk_mu);
-    int ok=tokens==2 ? q36_vk_run_unlocked("qwen4_shared_q8_pair",&q36_vk.qwen4_shared_q8_pair,b,p,16,rows/4,1,1) :
+    int ok=vy_q8_glu_unlocked(b,tokens);
+    if (!ok) ok=tokens==2 ? q36_vk_run_unlocked("qwen4_shared_q8_pair",&q36_vk.qwen4_shared_q8_pair,b,p,16,rows/4,1,1) :
         q36_vk_run_unlocked("qwen4_shared_q8",&q36_vk.qwen4_shared_q8[tile==8],b,p,16,
                                tile==8 ? rows/4 : rows,tokens/tile,1);
     pthread_mutex_unlock(&q36_vk_mu);
@@ -12120,3 +12127,4 @@ int q36_gpu_moe_ffn_tensor(q36_gpu_tensor *out,
 #include "vy_experts_vk.inc"
 #include "vy_fused_vk.inc"
 #include "vy_kernels.inc"
+#include "vy_warm_vk.inc"

@@ -129,6 +129,16 @@ bool vy_pager_ask(struct vy_pager *, uint32_t layer, uint32_t tokens, uint32_t *
 uint32_t vy_pager_behind(const struct vy_pager *); /* questions not yet answered */
 bool vy_pager_ok(const struct vy_pager *);         /* every answer was good and in time */
 
+/* The last question of up to 15 tokens of a layer, for a trial that guesses it (vy_guess.inc): the experts asked for, which of
+ * all were in memory, when it had come and when they were all there. */
+struct vy_need {
+    uint32_t count;
+    uint16_t ids[8 * VY_LIST_TOKENS];
+    bool here[VY_EXPERTS];
+    double asked, answered;
+};
+const struct vy_need *vy_experts_watch(struct vy_experts *); /* of every layer from now on, or NULL */
+
 /* What everyone is doing, for when something has stopped. */
 void vy_experts_report(struct vy_experts *, FILE *to);
 void vy_pager_report(const struct vy_pager *, FILE *to);

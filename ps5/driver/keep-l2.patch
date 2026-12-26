@@ -1,0 +1,68 @@
+diff --git a/src/amd/vulkan/radv_cmd_buffer.c b/src/amd/vulkan/radv_cmd_buffer.c
+index 9bda3a8..7fd7474 100644
+--- a/src/amd/vulkan/radv_cmd_buffer.c
++++ b/src/amd/vulkan/radv_cmd_buffer.c
+@@ -7629,6 +7629,23 @@ can_skip_buffer_l2_flushes(struct radv_device *device)
+    return pdev->info.gfx_level == GFX9 || (pdev->info.gfx_level >= GFX10 && !pdev->info.tcc_rb_non_coherent);
+ }
+ 
++/* VEYRA_KEEP_L2=0 turns this off: a barrier between shaders leaves L2 alone. The writers that
++ * radv_src_access_flush() names for buffers (shader stores, CP DMA) go through
++ * L2, and so does every reader of the GPU, so there is nothing to write back or
++ * to forget; radv_dst_access_flush() relies on the same already. Memory the CPU
++ * has a part in still needs it: a HOST access in a barrier, and the start and
++ * the end of a submission, do what they did before. */
++static bool
++radv_keep_l2(struct radv_device *device)
++{
++   static int keep = -1;
++   if (keep < 0) {
++      const char *on = getenv("VEYRA_KEEP_L2");
++      keep = !on || atoi(on) > 0;
++   }
++   return keep && can_skip_buffer_l2_flushes(device);
++}
++
+ /*
+  * In vulkan barriers have two kinds of operations:
+  *
+@@ -7681,6 +7698,10 @@ radv_src_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2
+    if (src_flags & VK_ACCESS_2_COMMAND_PREPROCESS_WRITE_BIT_EXT)
+       flush_bits |= RADV_CMD_FLAG_INV_L2;
+ 
++   const bool keep_l2 = !image && !cmd_buffer->state.rb_noncoherent_dirty && radv_keep_l2(radv_cmd_buffer_device(cmd_buffer));
++   if (keep_l2 && (src_flags & VK_ACCESS_2_HOST_WRITE_BIT))
++      flush_bits |= RADV_CMD_FLAG_INV_L2;
++
+    if (src_flags & (VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR)) {
+       /* since the STORAGE bit isn't set we know that this is a meta operation.
+        * on the dst flush side we skip CB/DB flushes without the STORAGE bit, so
+@@ -7693,7 +7714,7 @@ radv_src_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2
+          }
+       }
+ 
+-      if (!image_is_coherent)
++      if (!image_is_coherent && !keep_l2)
+          flush_bits |= RADV_CMD_FLAG_INV_L2;
+    }
+ 
+@@ -7722,7 +7743,7 @@ radv_src_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2
+    if (src_flags & VK_ACCESS_2_TRANSFER_WRITE_BIT) {
+       flush_bits |= RADV_CMD_FLAG_FLUSH_AND_INV_CB | RADV_CMD_FLAG_FLUSH_AND_INV_DB;
+ 
+-      if (!image_is_coherent)
++      if (!image_is_coherent && !keep_l2)
+          flush_bits |= RADV_CMD_FLAG_INV_L2;
+       if (has_CB_meta)
+          flush_bits |= RADV_CMD_FLAG_FLUSH_AND_INV_CB_META;
+@@ -7766,6 +7787,10 @@ radv_dst_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2
+     * in the L2 cache in CB/DB mode then they are already usable from all the other L2 clients. */
+    image_is_coherent |= can_skip_buffer_l2_flushes(device) && !cmd_buffer->state.rb_noncoherent_dirty;
+ 
++   /* The CPU reads memory, not L2. The barrier's first half writes that back otherwise. */
++   if ((dst_flags & (VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_HOST_WRITE_BIT)) && radv_keep_l2(device))
++      flush_bits |= RADV_CMD_FLAG_WB_L2;
++
+    if (dst_flags & (VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT)) {
+       /* SMEM loads are used to read compute dispatch size in shaders */
+       if ((dst_flags & VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT) && !pdev->load_grid_size_from_user_sgpr) {

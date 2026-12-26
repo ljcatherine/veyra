@@ -9,9 +9,10 @@
 enum { VY_POLLS = 16000000 }; /* about two seconds, then the GPU gives up */
 
 /* What only batches use lies behind the slots of a group, where experts may
- * have it in between: both spare buffers, and the rows of a batch, one of them
- * twice as wide. Any step uses the first rows, so those are never lent. */
-enum { VY_LENT = 8, VY_KEPT_ROWS = VY_LIST_TOKENS + 1 };
+ * have it in between: both spare buffers, the rows of a batch, one of them
+ * twice as wide, and the scratch of attention. Any step uses the first rows of
+ * these, so those are never lent. */
+enum { VY_LENT = 9, VY_SCORES = 8, VY_KEPT_ROWS = VY_LIST_TOKENS + 1 };
 
 static struct {
     struct vy_experts *x;
@@ -88,11 +89,13 @@ void q36_gpu_vy_experts_stop(void) {
     pthread_mutex_unlock(&q36_vk_mu);
 }
 
-/* The rows of a batch, number 0 to 5, or NULL if they need memory of their own.
+/* The rows of a batch, number 0 to 5, and 6 for attention's scratch, which may
+ * be smaller than what was set aside. NULL if they need memory of their own.
  * Only one session at a time may use them, and nothing may stay in them from
  * one step to the next. */
 q36_gpu_tensor *q36_gpu_vy_rows(uint32_t number, uint64_t bytes) {
-    if (!vy_paged.pager || number + 2 >= VY_LENT || vy_paged.part[number + 2].bytes != bytes) return NULL;
+    if (!vy_paged.pager || number + 2 >= VY_LENT || vy_paged.part[number + 2].bytes < bytes ||
+        (number + 2 != VY_SCORES && vy_paged.part[number + 2].bytes != bytes)) return NULL;
     q36_gpu_tensor *t = calloc(1, sizeof *t);
     if (!t) return NULL;
     const q36_gpu_tensor *pool = vy_paged.pool[vy_paged.part[number + 2].group];
@@ -120,9 +123,9 @@ int q36_gpu_vy_experts_lend(bool on) {
 
 /* Gives the experts of the first layers layers and batches of so many rows
  * budget bytes together, and fills them. */
-int q36_gpu_vy_experts_start(struct vy_experts *x, uint32_t layers, uint64_t budget, uint32_t rows) {
+int q36_gpu_vy_experts_start(struct vy_experts *x, uint32_t layers, uint64_t budget, uint32_t rows, uint64_t scores, uint64_t kept) {
     const struct vy_expert_header *h = vy_experts_header(x);
-    const uint64_t of_rows = 7ull * 65536 * rows;
+    const uint64_t of_rows = 7ull * 65536 * rows + scores;
     const uint64_t spare = layers <= h->layers && budget > of_rows ? vy_experts_fit(x, layers, budget - of_rows) : 0;
     if (!spare || vy_paged.x) {
         fprintf(stderr, "veyra: %.2f GiB is too little for the experts of %u layers\n", budget / 1073741824.0, layers);
@@ -143,7 +146,7 @@ int q36_gpu_vy_experts_start(struct vy_experts *x, uint32_t layers, uint64_t bud
     for (uint32_t l = 0; l < layers; l++) lack[vy_experts_group(x, l)] += (uint64_t)VY_EXPERTS * h->layer[l].record;
     for (uint32_t g = 0; g < layers; g++) lack[g] -= vy_experts_bytes(x, g);
     for (uint32_t i = 0; i < VY_LENT; i++) {
-        const uint64_t bytes = vy_paged.part[i].bytes = i < 2 ? spare : 65536ull * rows * (i == 2 ? 2 : 1);
+        const uint64_t bytes = vy_paged.part[i].bytes = i < 2 ? spare : i == VY_SCORES ? scores : 65536ull * rows * (i == 2 ? 2 : 1);
         uint32_t to = 0;
         for (uint32_t g = 1; g < layers && vy_experts_bytes(x, g); g++)
             if ((double)lack[g] / (extra[g] + bytes + 1) > (double)lack[to] / (extra[to] + bytes + 1)) to = g;
@@ -157,7 +160,8 @@ int q36_gpu_vy_experts_start(struct vy_experts *x, uint32_t layers, uint64_t bud
         if (ok) t->weight_only = true, slots += vy_experts_bytes(x, g);
         else fprintf(stderr, "veyra: no memory for %.2f GiB of experts in one piece, after %.2f GiB\n", bytes / 1073741824.0, slots / 1073741824.0);
     }
-    for (uint32_t i = 2; ok && rows && i < VY_LENT; i++)
+    if (ok && scores) vy_experts_keep(x, vy_paged.part[VY_SCORES].group, vy_paged.part[VY_SCORES].at, kept);
+    for (uint32_t i = 2; ok && rows && i < VY_SCORES; i++)
         vy_experts_keep(x, vy_paged.part[i].group, vy_paged.part[i].at, vy_paged.part[i].bytes / rows * (rows < VY_KEPT_ROWS ? rows : VY_KEPT_ROWS));
     if (ok) {
         vy_experts_spare(x, vy_paged.pool[vy_paged.part[0].group]->data + vy_paged.part[0].at,

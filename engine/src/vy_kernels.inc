@@ -31,11 +31,30 @@ struct vyk_time { double middle, least, flow; bool ok; };
 /* A run of a kernel: its tensors and its groups. */
 struct vyk_run { q36_vk_kernel *kernel; const q36_gpu_tensor *b[VYK_BUFFERS]; const void *push; uint32_t bytes, groups[3]; };
 
+/* What to put before each dispatch, if not the engine's own barriers: nothing, the
+ * engine's barrier, one that only waits, one that also makes the caches of the
+ * shaders read again. The last two are right only between reads. */
+enum { VYK_NOTHING, VYK_ENGINE, VYK_WAIT, VYK_READ };
+static const uint8_t *vyk_before;
+
+static bool vyk_barrier(uint8_t kind) {
+    VkCommandBuffer cmd;
+    if (kind == VYK_ENGINE) q36_vk_hazard_all = true;
+    if (kind != VYK_WAIT && kind != VYK_READ) return true;
+    if (!q36_vk_begin_batch_unlocked(&cmd)) return false;
+    const VkMemoryBarrier read = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT};
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, kind == VYK_READ, &read, 0, NULL, 0, NULL);
+    q36_vk_hazard_reset();
+    return true;
+}
+
 /* Records runs, waits, and gives when each began and ended, in nanoseconds. */
 static bool vyk_record(const struct vyk_run *run, uint32_t count, bool apart, double (*at)[2]) {
     bool ok = q36_vk_flush_unlocked() && q36_vk.prof_kernel && 2 * count <= Q36_VK_PROF_QUERY_CAP;
     for (uint32_t i = 0; ok && i < count; i++) {
-        if (apart) q36_vk_hazard_all = true;
+        if (vyk_before) ok = vyk_barrier(vyk_before[i]);
+        else if (apart) q36_vk_hazard_all = true;
+        if (!ok) break;
         ok = q36_vk_run_unlocked("vyk", run[i].kernel, run[i].b, run[i].push, run[i].bytes, run[i].groups[0], run[i].groups[1], run[i].groups[2]);
     }
     ok = q36_vk_flush_unlocked() && ok;
@@ -409,6 +428,124 @@ static bool vyk_matrix(void) {
     return true;
 }
 
+/* The Q8_0 matrices of a layer: the queries of attention, what leaves attention
+ * or the recurrence, and the shared expert. The present kernels add in eight lanes
+ * for each block, the new one adds whole blocks: each must have its own bits. */
+struct vyk_q8 { const char *name; uint32_t blocks, rows; bool packed, glu; };
+
+static float vyk_q8_row(const struct vyk_q8 *s, const uint8_t *w, unsigned row, const uint32_t *x, bool fresh) {
+    const unsigned lanes = !fresh || s->packed ? 8 : 64;
+    float lane[64] = {0};
+    for (unsigned b = 0; b < s->blocks; b++) {
+        const uint8_t *tile = w + (row / 8 * s->blocks + b) * 272, *own = w + (row * s->blocks + b) * 34;
+        const int8_t *u = (const int8_t *)(s->packed ? tile + 32 * (row % 8) : own + 2), *v = (const int8_t *)(x + 9 * b + 1);
+        uint16_t half;
+        memcpy(&half, s->packed ? tile + 256 + 2 * (row % 8) : own, 2);
+        const float d = q36_quant_f16_to_f32(half) * q36_quant_f16_to_f32((uint16_t)x[9 * b]);
+        int sum[8] = {0}, total = 0;
+        for (unsigned i = 0; i < 32; i++) sum[i / 4] += u[i] * v[i], total += u[i] * v[i];
+        if (fresh) lane[b % lanes] = fmaf(d, (float)total, lane[b % lanes]);
+        else for (unsigned i = 0; i < 8; i++) lane[i] = fmaf(d, (float)sum[i], lane[i]);
+    }
+    for (unsigned j = lanes / 2; j; j /= 2) for (unsigned i = 0; i < j; i++) lane[i] += lane[i + j];
+    return lane[0];
+}
+
+static float vyk_silu(float x) { /* q36.c has it for the CPU */
+    const float e = 0 - x, z = fmaf(e, 0x1.715476p+0f, 0x1.8p23f), n = z - 0x1.8p23f;
+    const float r = fmaf(-n, 0x1.7f7d1cp-20f, fmaf(-n, 0x1.62e4p-1f, e)), rr = r * r;
+    uint32_t bits;
+    memcpy(&bits, &z, 4);
+    bits = (bits << 23) + 0x3f800000u;
+    float k;
+    memcpy(&k, &bits, 4);
+    const float c = fmaf(fmaf(0x1.0e4020p-7f, r, 0x1.573e2ep-5f), rr, fmaf(0x1.555e66p-3f, r, 0x1.fffdb6p-2f));
+    return x / (1 + fmaf(fmaf(c, rr, 0x1.ffffecp-1f * r), k, k));
+}
+
+static bool vyk_matrix_q8(void) {
+    enum { TOKENS = 8, RAW = 1, WIDE = 2, DOWN = 4, GLU = 8 };
+    static const struct vyk_q8 shapes[] = {{"query", 64, 8192, false, false}, {"out", 128, 2048, false, false}, {"shared-down", 16, 2048, true, false}, {"shared-glu", 64, 512, false, true}};
+    /* rows of activations it is for (0: any), rows of the matrix for each group, whether rows of activations are groups */
+    static const struct { const char *path; uint32_t shapes, only, tokens, group; bool each, fresh; } kernels[] = {
+        {"vulkan/qwen4_q8_pair.spv", RAW | WIDE, 1, 1, 8, false, false}, {"vulkan/qwen4_q8_pair.spv", RAW | WIDE, 2, 2, 8, false, false},
+        {"vulkan/qwen4_q8.spv", RAW | WIDE, 3, 3, 1, false, false}, {"vulkan/qwen4_q8.spv", RAW | WIDE, 4, 4, 1, false, false}, {"vulkan/qwen4_q8.spv", RAW | WIDE, 8, 8, 8, false, false},
+        {"vulkan/qwen4_q8_packed_pair.spv", DOWN, 1, 1, 8, false, false}, {"vulkan/qwen4_q8_packed_pair.spv", DOWN, 2, 2, 8, false, false},
+        {"vulkan/qwen4_q8_packed_batch.spv", DOWN, 3, 3, 1, false, false}, {"vulkan/qwen4_q8_packed_batch.spv", DOWN, 4, 4, 1, false, false}, {"vulkan/qwen4_q8_packed_batch.spv", DOWN, 8, 8, 8, false, false},
+        {"vulkan/qwen4_shared_q8.spv", GLU, 1, 1, 1, true, false}, {"vulkan/qwen4_shared_q8_pair.spv", GLU, 2, 2, 4, false, false},
+        {"vulkan/qwen4_shared_q8.spv", GLU, 3, 1, 1, true, false}, {"vulkan/qwen4_shared_q8.spv", GLU, 4, 1, 1, true, false}, {"vulkan/qwen4_shared_q8.spv", GLU, 8, 8, 4, false, false},
+        {"vulkan/vy_q8_64.spv", RAW, 0, 0, 1, false, true}, {"vulkan/vy_q8_64_2.spv", RAW, 0, 0, 2, false, true}, {"vulkan/vy_q8_128.spv", WIDE, 0, 0, 1, false, true},
+        {"vulkan/vy_q8_packed.spv", DOWN, 0, 0, 8, false, true}, {"vulkan/vy_q8_glu.spv", GLU, 0, 0, 1, false, true},
+    };
+    static const uint32_t counts[] = {1, 2, 3, 4, 8};
+    const bool one = vyk.only && !strncmp(vyk.only, "matrix/Q8_0/", 12);
+    if (vyk.only && !one && !strstr("matrix/Q8_0", vyk.only)) return true;
+    for (unsigned s = 0; s < sizeof shapes / sizeof *shapes; s++) {
+        const struct vyk_q8 *shape = &shapes[s];
+        if (one && strcmp(vyk.only + 12, shape->name)) continue;
+        const uint32_t blocks = shape->blocks, rows = shape->rows;
+        const uint64_t half = (uint64_t)rows * blocks * 34, record = half << shape->glu;
+        uint32_t copies = (uint32_t)(vyk.pool / record);
+        if (copies > 64) copies = 64;
+        q36_gpu_tensor *weights = copies ? q36_vk_tensor_alloc_kind_unlocked(copies * record, true, false) : NULL;
+        q36_gpu_tensor *in = q36_vk_tensor_alloc_kind_unlocked(TOKENS * blocks * 36, true, true), *out = q36_vk_tensor_alloc_kind_unlocked(8ull * TOKENS * 65536, false, true);
+        float *want = malloc(2 * TOKENS * rows * sizeof *want);
+        if (!weights || !in || !out || !want) return false;
+        weights->weight_only = true;
+        for (uint64_t i = 0; i < copies * record; i++) weights->data[i] = (uint8_t)(int8_t)((int)(vyk_random() % 255) - 127);
+        for (uint64_t b = 0; b < copies * record / 34; b++) {
+            const uint16_t scale = (uint16_t)(0x0800 + vyk_random() % 0x0c00);
+            memcpy(weights->data + (shape->packed ? b / 8 * 272 + 256 + 2 * (b % 8) : b * 34), &scale, 2);
+        }
+        for (unsigned k = 0; k < TOKENS; k++) for (unsigned b = 0; b < blocks; b++) {
+            uint32_t *q = (uint32_t *)in->data + 9 * (k * blocks + b);
+            q[0] = 0x1800 + vyk_random() % 0x0c00;
+            for (unsigned i = 0; i < 32; i++) ((int8_t *)(q + 1))[i] = k == 1 ? (b % 2 ? 127 : -127) : (int8_t)((int)(vyk_random() % 255) - 127);
+        }
+        const uint32_t check = (vyk.runs - 1) % 8, last = (vyk.runs - 1) % copies;
+        for (unsigned fresh = 0; fresh < 2; fresh++) for (unsigned i = 0; i < TOKENS; i++) for (unsigned row = 0; row < rows; row++) {
+            const uint32_t *x = (uint32_t *)in->data + 9 * blocks * i;
+            float v = vyk_q8_row(shape, weights->data + last * record, row, x, fresh);
+            if (shape->glu) v = vyk_silu(v) * vyk_q8_row(shape, weights->data + last * record + half, row, x, fresh);
+            want[(fresh * TOKENS + i) * rows + row] = v;
+        }
+        for (unsigned n = 0; n < sizeof counts / sizeof *counts; n++) for (unsigned k = 0; k < sizeof kernels / sizeof *kernels; k++) {
+            const uint32_t tokens = counts[n];
+            const bool fresh = kernels[k].fresh;
+            if (!(kernels[k].shapes >> s & 1) || (kernels[k].only && kernels[k].only != tokens)) continue;
+            q36_vk_kernel kernel = Q36_VK_KERNEL(kernels[k].path, shape->glu ? 4 : 3, fresh ? 8 : 16, 4);
+            kernel.tokens = fresh ? tokens : kernels[k].tokens, kernel.wave = fresh ? 64 : 0;
+            const uint32_t old[4] = {blocks * 32, rows, blocks * 34, 16384}, new[2] = {blocks * 9, 16384};
+            static struct vyk_run runs[VYK_RUNS];
+            static q36_gpu_tensor from[VYK_RUNS], second[VYK_RUNS], to[VYK_RUNS];
+            for (uint32_t i = 0; i < vyk.runs; i++) {
+                from[i] = vyk_view(weights, i % copies * record, half);
+                second[i] = vyk_view(weights, i % copies * record + record - half, half);
+                to[i] = vyk_view(out, (uint64_t)(i % 8) * TOKENS * 65536, TOKENS * 65536);
+                runs[i] = (struct vyk_run){&kernel, {&from[i], in, &to[i], &second[i]}, fresh ? (const void *)new : old, fresh ? sizeof new : sizeof old, {rows / kernels[k].group, kernels[k].each ? tokens : 1, 1}};
+            }
+            memset(out->data + (uint64_t)check * TOKENS * 65536, 0, TOKENS * 65536);
+            const struct vyk_time t = vyk_time(runs, vyk.runs);
+            struct vyk_match m = {0};
+            for (unsigned i = 0; i < tokens; i++) {
+                const struct vyk_match one = vyk_compare((float *)(out->data + (uint64_t)check * TOKENS * 65536) + 16384 * i, want + (fresh * TOKENS + i) * rows, rows);
+                m.same += one.same, m.of += one.of;
+                if (!(one.worst <= m.worst)) m.worst = one.worst;
+            }
+            const bool right = t.ok && m.same == m.of;
+            printf("vyk matrix/Q8_0/%s rows=%u %s us=%.2f least=%.2f flow=%.2f MB=%.2f GB/s=%.0f same=%u/%u off=%.1e%s\n", shape->name, tokens, strrchr(kernels[k].path, 47) + 1,
+                   t.middle, t.least, t.flow, record * 1e-6, record / t.middle * 1e-3, m.same, m.of, m.worst, right ? "" : " FAIL");
+            if (!right) vyk.failed = true;
+            q36_vk_kernel_destroy(&kernel);
+        }
+        free(want);
+        q36_vk_tensor_free_unlocked(weights);
+        q36_vk_tensor_free_unlocked(in);
+        q36_vk_tensor_free_unlocked(out);
+    }
+    return true;
+}
+
 /* -------------------------------------------------------------- activations */
 
 /* The quantizers in front of the experts: the present ones, and the one that
@@ -698,9 +835,65 @@ static bool vyk_reads(void) {
     return true;
 }
 
+/* Does the GPU's second cache keep what a dispatch read until the next one? And what
+ * does a barrier cost? The same memory is read three times, after 12 MB of other. */
+static bool vyk_cache(void) {
+    enum { TIMES = 8, SMALL = 64 };
+    if (!vyk.only || strcmp(vyk.only, "cache")) return true;
+    static const uint32_t kib[] = {64, 256, 512, 1024, 2048, 3072, 4096, 6144, 8192};
+    static const char *const names[] = {"nothing", "engine", "wait", "read"};
+    q36_gpu_tensor *from = q36_vk_tensor_alloc_kind_unlocked(vyk.pool + 65536, true, false), *out = q36_vk_tensor_alloc_kind_unlocked(8 << 20, false, true);
+    if (!from || !out) return false;
+    from->weight_only = true;
+    for (uint64_t i = 0; i < from->bytes / 4; i++) ((uint32_t *)from->data)[i] = vyk_random();
+    q36_vk_kernel kernel = Q36_VK_KERNEL("vulkan/vy_read.spv", 2, 8, 1);
+    kernel.tokens = 4 + 256;
+    static struct vyk_run runs[VYK_RUNS];
+    static q36_gpu_tensor to[VYK_RUNS];
+    static uint32_t push[VYK_RUNS][2];
+    static uint8_t before[VYK_RUNS];
+    static double at[VYK_RUNS][2];
+    for (uint32_t r = 0; r < VYK_RUNS; r++) to[r] = vyk_view(out, (uint64_t)(r % 64) << 17, 1 << 17);
+    bool ok = true;
+    for (unsigned kind = VYK_ENGINE; kind <= VYK_READ; kind++) for (unsigned z = 0; z < sizeof kib / sizeof *kib; z++) {
+        double took[3][TIMES];
+        for (uint32_t r = 0; r < 4 * TIMES; r++) {
+            const uint32_t bytes = r % 4 ? kib[z] * 1024 : 12 << 20;
+            const uint64_t place = r % 4 ? (r / 4 * 2 + 1) * (12ull << 20) % (vyk.pool - (12 << 20)) : r / 4 * (24ull << 20) % (vyk.pool - (12 << 20));
+            push[r][0] = (uint32_t)(place / 16);
+            before[r] = r % 4 < 2 ? VYK_ENGINE : r % 4 == 2 ? kind : VYK_ENGINE;
+            runs[r] = (struct vyk_run){&kernel, {from, &to[r]}, push[r], 8, {bytes / 4096, 1, 1}};
+        }
+        vyk_before = before;
+        ok = ok && vyk_record(runs, 4 * TIMES, true, at);
+        vyk_before = NULL;
+        for (uint32_t r = 0; r < 4 * TIMES; r++) if (r % 4) took[r % 4 - 1][r / 4] = (at[r][1] - at[r][0]) * 1e-3;
+        for (unsigned i = 0; i < 3; i++) qsort(took[i], TIMES, sizeof(double), vyk_by_value);
+        printf("vyk cache/%u first=%.2f after_%s=%.2f after_engine=%.2f us\n", kib[z], took[0][TIMES / 2], names[kind], took[1][TIMES / 2], took[2][TIMES / 2]);
+    }
+    for (unsigned kind = VYK_NOTHING; kind <= VYK_READ; kind++) {
+        for (uint32_t r = 0; r < SMALL; r++) {
+            push[r][0] = r * 256, before[r] = kind;
+            runs[r] = (struct vyk_run){&kernel, {from, &to[r]}, push[r], 8, {1, 1, 1}};
+        }
+        vyk_before = before;
+        ok = ok && vyk_record(runs, SMALL, true, at) && vyk_record(runs, SMALL, true, at);
+        vyk_before = NULL;
+        double took[SMALL];
+        for (uint32_t r = 0; r < SMALL; r++) took[r] = (at[r][1] - at[r][0]) * 1e-3;
+        qsort(took, SMALL, sizeof *took, vyk_by_value);
+        printf("vyk barrier/%s from_one_to_the_next=%.2f length=%.2f us\n", names[kind], (at[SMALL - 1][0] - at[0][0]) * 1e-3 / (SMALL - 1), took[SMALL / 2]);
+    }
+    if (!ok) vyk.failed = true;
+    q36_vk_kernel_destroy(&kernel);
+    q36_vk_tensor_free_unlocked(from);
+    q36_vk_tensor_free_unlocked(out);
+    return true;
+}
+
 /* kernels [-n RUNS] [-mib POOL] [-only PART]: PART is part of a line's name.
- * One run only compares the results, which is all a PC can do. PART "read"
- * measures plain reads, which nothing else does. */
+ * One run only compares the results, which is all a PC can do. The parts "read"
+ * and "cache" measure plain reads and barriers, and only run by their name. */
 int q36_gpu_vy_kernels(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     vyk.runs = 32, vyk.seed = 1, vyk.pool = 192ull << 20;
@@ -714,7 +907,7 @@ int q36_gpu_vy_kernels(int argc, char **argv) {
     setenv("Q36_VK_PROF_KERNEL", "1", 1);
     if (!q36_gpu_init()) { printf("FAIL no GPU\n"); return 1; }
     pthread_mutex_lock(&q36_vk_mu);
-    const bool ok = vyk_reads() && vyk_quant() && vyk_hc() && vyk_matrix() && vyk_experts();
+    const bool ok = vyk_reads() && vyk_cache() && vyk_quant() && vyk_hc() && vyk_matrix() && vyk_matrix_q8() && vyk_experts();
     pthread_mutex_unlock(&q36_vk_mu);
     printf("kernels: %s\n", ok && !vyk.failed ? "all right" : "FAIL");
     return ok && !vyk.failed ? 0 : 1;

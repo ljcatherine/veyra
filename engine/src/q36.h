@@ -459,4 +459,7 @@ int q36_compare_prefill_layers(q36_engine *q36_e,
 /* Since the start: checks, drafts offered and right, and the same for copied ones. */
 void vy_draft_stats(uint64_t v[6]);
 
+/* VEYRA_GUESS=1 or 2: how well later layers' experts were guessed since the last call (vy_guess.inc). */
+void vy_guess_report(bool print);
+
 #endif

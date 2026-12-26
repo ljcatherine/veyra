@@ -1,0 +1,126 @@
+#version 460
+// A Q8_0 matrix times 1 to 8 rows of activations. Every weight is read once for
+// all of them, and in the order in which it lies in memory.
+//
+// One lane for each block of 32 columns. Without VY_PACKED a matrix is as ggml
+// stores it, and a wave of 64 lanes has VY_ROWS rows of VY_BLOCKS blocks. With
+// it eight rows are packed together, and a wave has those. VY_GLU has a second
+// matrix of the same shape: the row of the first is a gate for the row of it.
+//
+// The integer sum of a block is exact. One rounding for scale times scale, one
+// for each block that a lane adds, then lanes in pairs. That is the same for every
+// number of rows, so a checked row has the bits it would have if it was generated
+// by itself. The kernels this replaces round in eight lanes for each block, so the
+// last bits differ from theirs.
+// SPDX-License-Identifier: GPL-3.0-or-later
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#ifdef VY_GLU
+#extension GL_GOOGLE_include_directive : require
+#include "expf.glsl"
+#define vy_fma q36_router_fma
+#else
+#extension GL_EXT_spirv_intrinsics : require
+spirv_instruction(extensions=["SPV_KHR_fma"],capabilities=[6030],id=4427)
+float vy_fma(float a,float b,float c);
+#endif
+#ifndef VY_BLOCKS
+#define VY_BLOCKS 64
+#endif
+#ifndef VY_ROWS
+#define VY_ROWS 1
+#endif
+layout(local_size_x=64) in; // needs waves of 64
+layout(constant_id=0) const uint N=1;
+#ifdef VY_PACKED
+const uint SIDE=8, PARTS=1; // lanes for the rows beside each other, rows one after the other
+layout(binding=0) readonly buffer Weight { uvec4 w[]; };
+#else
+const uint SIDE=1, PARTS=VY_ROWS;
+layout(binding=0) readonly buffer Weight { uint w[]; };
+#endif
+const uint COLUMNS=64/SIDE, STEPS=VY_BLOCKS/COLUMNS;
+layout(binding=1) readonly buffer Input { uint x[]; };
+layout(binding=2) writeonly buffer Output { float y[]; };
+#ifdef VY_GLU
+layout(binding=3) readonly buffer Second { uint second[]; };
+#endif
+// From one row to the next, in words.
+layout(push_constant) uniform Push { uint input_stride, output_stride; } p;
+
+struct Block { uint v[8]; float scale; };
+
+Block weights(uint part,uint b) {
+    const uint lane=gl_LocalInvocationID.x;
+    Block o;
+#ifdef VY_PACKED
+    // 32 bytes for each of the eight rows, then their scales.
+    const uint r=lane%8, at=(gl_WorkGroupID.x*VY_BLOCKS+b)*17;
+    const uvec4 l=w[at+2*r], h=w[at+2*r+1];
+    [[unroll]] for (uint j=0;j<4;j++) o.v[j]=l[j], o.v[4+j]=h[j];
+    o.scale=unpackHalf2x16(w[at+16][r/2]>>(16*(r%2))).x;
+#else
+    // A 16-bit scale and 32 bytes. Every second block starts inside a word.
+#ifdef VY_GLU
+    const uint row=gl_WorkGroupID.x, at=(row*VY_BLOCKS+b)*34/4;
+    uint a[9];
+    if (part==0) { const uvec4 l=uvec4(w[at],w[at+1],w[at+2],w[at+3]), h=uvec4(w[at+4],w[at+5],w[at+6],w[at+7]); a=uint[9](l.x,l.y,l.z,l.w,h.x,h.y,h.z,h.w,w[at+8]); }
+    else { const uvec4 l=uvec4(second[at],second[at+1],second[at+2],second[at+3]), h=uvec4(second[at+4],second[at+5],second[at+6],second[at+7]); a=uint[9](l.x,l.y,l.z,l.w,h.x,h.y,h.z,h.w,second[at+8]); }
+#else
+    const uint row=gl_WorkGroupID.x*VY_ROWS+part, at=(row*VY_BLOCKS+b)*34/4;
+    const uvec4 l=uvec4(w[at],w[at+1],w[at+2],w[at+3]), h=uvec4(w[at+4],w[at+5],w[at+6],w[at+7]);
+    const uint a[9]=uint[9](l.x,l.y,l.z,l.w,h.x,h.y,h.z,h.w,w[at+8]);
+#endif
+    [[unroll]] for (uint j=0;j<8;j++) o.v[j]=lane%2==0 ? (a[j]>>16)|(a[j+1]<<16) : a[j+1];
+    o.scale=unpackHalf2x16(a[0]>>(16*(lane%2))).x;
+#endif
+    return o;
+}
+
+#ifdef VY_GLU
+float swiglu(float gate,float value) {
+    precise float den=1.0+q36_router_vector_exp(-gate);
+    return q36_router_div(gate,den)*value;
+}
+#endif
+
+void main() {
+    const uint lane=gl_LocalInvocationID.x, column=lane/SIDE;
+    Block all[PARTS][STEPS];
+    [[unroll]] for (uint i=0;i<PARTS;i++) [[unroll]] for (uint k=0;k<STEPS;k++) all[i][k]=weights(i,k*COLUMNS+column);
+#ifdef VY_GLU
+    vec2 mine=vec2(0);
+#endif
+    [[unroll]] for (uint t=0;t<N;t++) {
+        float sum[PARTS];
+        [[unroll]] for (uint i=0;i<PARTS;i++) sum[i]=0;
+        [[unroll]] for (uint k=0;k<STEPS;k++) {
+            const uint at=t*p.input_stride+(k*COLUMNS+column)*9;
+            const uvec4 l=uvec4(x[at+1],x[at+2],x[at+3],x[at+4]), h=uvec4(x[at+5],x[at+6],x[at+7],x[at+8]);
+            const float scale=unpackHalf2x16(x[at]).x;
+            [[unroll]] for (uint i=0;i<PARTS;i++) {
+                int total=0;
+                [[unroll]] for (uint j=0;j<4;j++)
+                    total+=dotPacked4x8EXT(int(all[i][k].v[j]),int(l[j]))+dotPacked4x8EXT(int(all[i][k].v[4+j]),int(h[j]));
+                sum[i]=vy_fma(all[i][k].scale*scale,float(total),sum[i]);
+            }
+        }
+        [[unroll]] for (uint i=0;i<PARTS;i++) {
+            precise float v=sum[i];
+            [[unroll]] for (uint j=32;j>=SIDE;j/=2) v+=subgroupShuffleXor(v,j);
+            sum[i]=v;
+        }
+#ifdef VY_GLU
+        // The gate is long, so every row of activations gets a lane for it.
+        if (lane==t) mine=vec2(sum[0],sum[1]);
+#else
+        [[unroll]] for (uint i=0;i<PARTS;i++)
+            if (lane<SIDE) y[t*p.output_stride+gl_WorkGroupID.x*PARTS*SIDE+i+lane]=sum[i];
+#endif
+    }
+#ifdef VY_GLU
+    if (lane<N) y[lane*p.output_stride+gl_WorkGroupID.x]=swiglu(mine.x,mine.y);
+#endif
+}

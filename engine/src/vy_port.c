@@ -345,7 +345,9 @@ uint64_t vy_free_memory(uint64_t *largest) {
 }
 #endif /* on a computer the graphics card says it: q36_vulkan.c */
 
-static struct { uint32_t known, seen, before, made, quiet; bool asked; } kernels;
+/* Kinds of steps: 1 to 15 rows, and three that run other tiles for the experts: up to 95, up to 383, and more. */
+enum { KIND_TILES = 16, KINDS = 19, KIND_QUIET = 32 };
+static struct { uint32_t known, seen, before, made, step, last[KINDS]; bool asked; } kernels;
 
 /* In the driver's folder, which has one of two names. */
 static FILE *kernels_note(const char *mode) {
@@ -353,12 +355,22 @@ static FILE *kernels_note(const char *mode) {
     const char *folder = getenv("MESA_SHADER_CACHE_DIR");
     for (unsigned i = 0; folder && *folder && i < 2; i++) {
         char path[512];
-        if (snprintf(path, sizeof path, "%s/%s/nexus-kernels", folder, kind[i]) >= (int)sizeof path) break;
+        if (snprintf(path, sizeof path, "%s/%s/veyra-kernels", folder, kind[i]) >= (int)sizeof path) break;
         FILE *f = mode ? fopen(path, mode) : NULL;
         if (f) return f;
         if (!mode) remove(path);
     }
     return NULL;
+}
+
+bool vy_kernels_kept(void) {
+    static const char *const kind[] = {"mesa_shader_cache_db", "mesa_shader_cache"};
+    const char *folder = getenv("MESA_SHADER_CACHE_DIR");
+    for (unsigned i = 0; folder && *folder && i < 2; i++) {
+        char path[512];
+        if (snprintf(path, sizeof path, "%s/%s", folder, kind[i]) < (int)sizeof path && !access(path, F_OK)) return true;
+    }
+    return false;
 }
 
 uint32_t vy_kernels_known(void) {
@@ -374,16 +386,21 @@ uint32_t vy_kernels_known(void) {
     return kernels.known = known;
 }
 
-void vy_kernels_made(void) { kernels.made++; }
+void vy_kernels_made(void) { __atomic_fetch_add(&kernels.made, 1, __ATOMIC_RELAXED); }
 
 void vy_kernels_ran(uint32_t rows) {
     if (!kernels.asked) return;
-    kernels.quiet = kernels.made ? 0 : kernels.quiet + 1;
+    /* What was made until now belongs to the step before. A kind is known once 32 steps of
+     * any kind have passed since it last made one: the driver has written its files by then. */
+    kernels.step++;
+    if (kernels.made) kernels.last[kernels.before] = kernels.step;
     kernels.made = 0;
-    kernels.seen |= kernels.before;
-    kernels.before = rows <= 16 ? 1u << rows : rows >= 64;
-    if (kernels.quiet < 64 || !(kernels.seen & ~kernels.known)) return;
-    kernels.known |= kernels.seen;
+    kernels.seen |= 1u << kernels.before;
+    kernels.before = rows < KIND_TILES ? rows : rows < 96 ? KIND_TILES : rows < 384 ? KIND_TILES + 1 : KIND_TILES + 2;
+    uint32_t known = kernels.known;
+    for (uint32_t i = 1; i < KINDS; i++) if ((kernels.seen >> i & 1) && kernels.step - kernels.last[i] >= KIND_QUIET) known |= 1u << i;
+    if (known == kernels.known) return;
+    kernels.known = known;
     FILE *f = kernels_note("w");
     if (!f) return;
     fprintf(f, "%s\n%x\n", __DATE__ " " __TIME__, (unsigned)kernels.known);
@@ -393,7 +410,7 @@ void vy_kernels_ran(uint32_t rows) {
 void vy_kernels_forget(void) {
     if (!kernels.asked) return; /* before there is a budget, larger pieces are tried first */
     kernels_note(NULL);
-    kernels.known = kernels.seen = kernels.before = kernels.quiet = 0;
+    kernels.known = kernels.seen = kernels.before = 0;
 }
 
 bool vy_route_tracing(void) {

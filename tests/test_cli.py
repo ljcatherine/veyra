@@ -221,6 +221,14 @@ class Client(Base):
         file.write_text("0123456789abcdef\n")
         self.assertEqual(self.veyra("status", "--url", url, "--key-file", str(file))[0], 0)
 
+    def test_server_in_the_settings(self):
+        url, other = self.serve(key="0123456789abcdef"), self.serve(key="0123456789abcdef")
+        file, conf = self.home / "key", self.home / "client.conf"
+        file.write_text("0123456789abcdef\n")
+        conf.write_text(f"[client]\nurl = {url}\nkey-file = {file}\n")
+        self.assertEqual(self.veyra("status", VEYRA_CONFIG=str(conf))[0], 0)
+        self.assertEqual(self.veyra("status", "--url", other, VEYRA_CONFIG=str(conf))[0], 1)  # the key is not for this one
+
     def test_claude_shows_what_it_would_do(self):
         url = self.serve(key="0123456789abcdef")
         code, out, _ = self.veyra("claude", "--url", url, "--show", "--", "-p", "hello", VEYRA_API_KEY="0123456789abcdef",

@@ -1,6 +1,6 @@
 /* The engine lab: a PS5 title without a screen that runs jobs sent over FTP.
  *
- * It reads /data/nexus-engine/job.txt (NAME=VALUE lines for the environment,
+ * It reads /data/veyra/job.txt (NAME=VALUE lines for the environment,
  * then one line of arguments), runs it, and writes job.log and status beside
  * it. A file named quit ends the title. It never exits by itself: a title that
  * returns from main is a crash to the console, so it leaves through LoadExec.
@@ -48,7 +48,7 @@ __attribute__((weak)) int vy_engine_job(int argc, char **argv) {
 /* The end of an engine job, also for its fatal errors on any thread. */
 _Noreturn void vy_exit(int code);
 
-#define DIR_LAB "/data/nexus-engine"
+#define DIR_LAB "/data/veyra"
 
 static double now(void) {
     struct timespec t;
@@ -1264,7 +1264,7 @@ static void status(const char *format, ...) {
     FILE *f = fopen(DIR_LAB "/status", "w");
     if (f) { fprintf(f, "%s\n", text); fclose(f); }
     char line[300];
-    snprintf(line, sizeof line, "[nexus-lab] %s\n", text);
+    snprintf(line, sizeof line, "[veyra] %s\n", text);
     sceKernelDebugOutText(0, line);
 }
 
@@ -1293,6 +1293,10 @@ static void job_done(int rc) {
 _Noreturn void vy_exit(int code) {
     static int ended;
     if (__atomic_exchange_n(&ended, 1, __ATOMIC_ACQ_REL)) for (;;) sceKernelUsleep(1000000);
+    if (!strcmp(job_name, "veyrad")) {
+        FILE *f = fopen(DIR_LAB "/serve.failed", "w");
+        if (f) fclose(f);
+    }
     job_done(code);
     leave("/app0/eboot.bin");
 }
@@ -1366,6 +1370,12 @@ int main(void) {
     for (;;) {
         sceKernelUsleep(250000);
         FILE *f = fopen(DIR_LAB "/job.txt", "r");
+        /* Without a job the title does what serve.txt says, written the same way: it is a server from its start. */
+        static bool asked;
+        /* Not again at once after it failed, or the title would start for ever. */
+        const bool serve = !f && !asked && unlink(DIR_LAB "/serve.failed") && !access(DIR_LAB "/serve.txt", F_OK);
+        asked = true;
+        if (serve) f = fopen(DIR_LAB "/serve.txt", "r");
         if (!f) continue;
         static char line[4096];
         char *argv[64];
@@ -1384,7 +1394,7 @@ int main(void) {
             leave("/app0/llama.bin"); /* which finds the same job.txt */
         }
 #endif
-        unlink(DIR_LAB "/job.txt");
+        if (!serve) unlink(DIR_LAB "/job.txt");
         argv[argc] = NULL;
         if (argc == 0) continue;
         snprintf(job_name, sizeof job_name, "%s", argv[0]);

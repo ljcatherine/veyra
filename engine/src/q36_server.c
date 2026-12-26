@@ -10834,6 +10834,16 @@ static void read_api_key(const server_config *c) {
     }
 }
 
+/* A console gives a thread much less stack than a computer does, and the engine keeps tables there. */
+static int start_thread(pthread_t *id, void *(*run)(void *), void *arg, size_t mib) {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, mib << 20);
+    const int rc = pthread_create(id, &attr, run, arg);
+    pthread_attr_destroy(&attr);
+    return rc;
+}
+
 int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     struct sigaction sa;
@@ -10964,16 +10974,15 @@ int main(int argc, char **argv) {
     int slot_threads_started = 0;
     bool decode_thread_started = false;
     if (s.batched_mode) {
-        if (pthread_create(&s.decode_thread, NULL, decode_worker_main, &s) != 0)
+        if (start_thread(&s.decode_thread, decode_worker_main, &s, 32) != 0)
             die("failed to start decode coordinator");
         decode_thread_started = true;
         for (int i = 0; i < slot_count; i++) {
-            if (pthread_create(&s.slot_threads[i], NULL, slot_worker_main,
-                               &s.slots[i]) != 0)
+            if (start_thread(&s.slot_threads[i], slot_worker_main, &s.slots[i], 32) != 0)
                 die("failed to start session worker");
             slot_threads_started++;
         }
-    } else if (pthread_create(&worker, NULL, worker_main, &s) != 0) {
+    } else if (start_thread(&worker, worker_main, &s, 32) != 0) {
         die("failed to start worker");
     }
 
@@ -11021,7 +11030,7 @@ int main(int argc, char **argv) {
         s.clients++;
         pthread_mutex_unlock(&s.mu);
         pthread_t th;
-        if (pthread_create(&th, NULL, client_main, ca) != 0) {
+        if (start_thread(&th, client_main, ca, 2) != 0) {
             pthread_mutex_lock(&s.mu);
             s.clients--;
             pthread_cond_broadcast(&s.clients_cv);

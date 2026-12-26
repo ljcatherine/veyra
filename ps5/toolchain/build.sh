@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Builds the NexusAI PS5 title and its whole toolchain from source, each
-# dependency at a pinned commit. Run through tools/ps5-build/run.sh: /work is a
+# Builds the Veyra PS5 title and its whole toolchain from source, each
+# dependency at a pinned commit. Run through ps5/toolchain/run.sh: /work is a
 # persistent volume (toolchain stages leave a marker and are skipped on reruns),
-# /repo the NexusAI checkout, /out where the title is copied, and /pin.h the
+# /repo the Veyra checkout, /out where the title is copied, and /pin.h the
 # optional private provisioning header. TEST_TITLE_ID installs under a test ID.
 # local.sh runs the same steps without Docker, with those four paths elsewhere.
 set -euo pipefail
-W=${NEXUS_WORK:-/work} REPO=${NEXUS_REPO:-/repo} OUT=${NEXUS_OUT:-/out} PIN=${NEXUS_PIN:-/pin.h}
+W=${VEYRA_WORK:-/work} REPO=${VEYRA_REPO:-/repo} OUT=${VEYRA_OUT:-/out} PIN=${VEYRA_PIN:-/pin.h}
 stage() { [[ -e "$W/.done-$1" ]] && { echo "== $1: done earlier"; return 1; }; echo "== $1"; }
 done_() { touch "$W/.done-$1"; }
 pin() { # repo-url dir commit: clone and check out an exact commit, refusing any other
@@ -59,7 +59,7 @@ if stage vulkan; then
     pin https://github.com/mihawk-99/PS5_PayloadSDK "$W/src/PS5_PayloadSDK" b83202be73e930050e00de0f1b4d9ec46c0391bf
     pin https://github.com/mihawk-99/PS5_Mesa "$W/src/PS5_Mesa" 1ba9874f478657ccf6da72ce55f0260164cc0bd0
     (cd "$VK" && bash tools/setup-native-dependencies.sh && bash tools/build-radv.sh release &&
-        CXX=${NEXUS_HOST_CXX:-clang++} bash tools/rebuild-libc.sh && mkdir -p build/host &&
+        CXX=${VEYRA_HOST_CXX:-clang++} bash tools/rebuild-libc.sh && mkdir -p build/host &&
         cp build/runtime-shim/ps5-native-tool build/host/ps5-native-tool)
     done_ vulkan
 fi
@@ -85,10 +85,10 @@ else
 fi
 sdk=$(find "$W/ps5-opengl/build/sdk" -name libPS5OpenGL.a -path '*/lib/*' | head -1)
 [[ -n "$sdk" ]] || { echo "no libPS5OpenGL.a in the built SDK" >&2; exit 1; }
-if [[ -n "${NEXUS_HOST_INCLUDE:-}" ]]; then # headers build-app.sh would copy from /usr/include
+if [[ -n "${VEYRA_HOST_INCLUDE:-}" ]]; then # headers build-app.sh would copy from /usr/include
     h="$T/.deps/ps5-vk-headers"
     mkdir -p "$h/include" "$h/cmake"
-    cp -r "$NEXUS_HOST_INCLUDE"/{vulkan,vk_video,spirv} "$h/include/"
+    cp -r "$VEYRA_HOST_INCLUDE"/{vulkan,vk_video,spirv} "$h/include/"
     printf 'add_library(SPIRV-Headers::SPIRV-Headers INTERFACE IMPORTED)\nset_target_properties(SPIRV-Headers::SPIRV-Headers PROPERTIES\n    INTERFACE_INCLUDE_DIRECTORIES "%s")\nset(SPIRV-Headers_FOUND TRUE)\n' \
         "$h/include" > "$h/cmake/SPIRV-HeadersConfig.cmake"
 fi

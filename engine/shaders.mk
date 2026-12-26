@@ -17,7 +17,7 @@ VULKAN_SHADERS := \
 	vulkan/qwen4_ops64.spv vulkan/qwen4_ops_fma.spv vulkan/qwen4_span128.spv vulkan/qwen4_norm64.spv \
 	vulkan/qwen4_router.spv vulkan/qwen4_router_fma.spv vulkan/qwen4_router_proj.spv \
 	vulkan/flash_matvec_batch.spv \
-	vulkan/qwen4_hc_quant.spv vulkan/qwen4_hc_up.spv vulkan/qwen4_iq_tile.spv vulkan/qwen4_iq_tile_vy.spv vulkan/quant_matvec_vy.spv vulkan/vy_page.spv vulkan/vy_expert_18.spv vulkan/vy_expert_18w.spv vulkan/vy_expert_21.spv vulkan/vy_expert_23.spv vulkan/vy_expert_12.spv vulkan/vy_expert_18s.spv vulkan/vy_expert_21s.spv vulkan/vy_expert_23s.spv vulkan/vy_expert_12s.spv vulkan/vy_quant.spv vulkan/vy_read.spv vulkan/vy_hc_in.spv vulkan/vy_hc_out.spv vulkan/vy_q8_down.spv vulkan/vy_q6_1.spv vulkan/vy_q6_2.spv vulkan/vy_k_rows.spv vulkan/qwen4_expert_pack.spv vulkan/qwen4_k_pair.spv vulkan/qwen4_k_pair_i16.spv vulkan/qwen4_k_tile_i16.spv vulkan/qwen4_k_tile_q4.spv vulkan/qwen4_k_tile_q6.spv vulkan/qwen4_q8.spv vulkan/qwen4_q8_wide.spv vulkan/qwen4_q8_packed_batch.spv vulkan/qwen4_q8_packed_wide.spv vulkan/qwen4_q8_packed_decode64.spv vulkan/qwen4_q8_packed_decode256.spv vulkan/q8_residual_quant.spv vulkan/qwen4_q8_pair.spv vulkan/qwen4_q8_packed_pair.spv vulkan/qwen4_shared_q8.spv vulkan/qwen4_shared_q8_pair.spv vulkan/qwen4_q8_decode64.spv vulkan/qwen4_q8_decode256.spv vulkan/qwen4_gate_up.spv \
+	vulkan/qwen4_hc_quant.spv vulkan/qwen4_hc_up.spv vulkan/qwen4_iq_tile.spv vulkan/qwen4_iq_tile_vy.spv vulkan/quant_matvec_vy.spv vulkan/vy_page.spv vulkan/vy_expert_18.spv vulkan/vy_expert_18w.spv vulkan/vy_expert_21.spv vulkan/vy_expert_23.spv vulkan/vy_expert_12.spv vulkan/vy_expert_18s.spv vulkan/vy_expert_21s.spv vulkan/vy_expert_23s.spv vulkan/vy_expert_12s.spv vulkan/vy_quant.spv vulkan/vy_read.spv vulkan/vy_hc_in.spv vulkan/vy_hc_out.spv vulkan/vy_q8_down.spv vulkan/vy_q6_1.spv vulkan/vy_q6_2.spv vulkan/vy_q8_64.spv vulkan/vy_q8_64_2.spv vulkan/vy_q8_128.spv vulkan/vy_q8_packed.spv vulkan/vy_q8_glu.spv vulkan/vy_k_rows.spv vulkan/qwen4_expert_pack.spv vulkan/qwen4_k_pair.spv vulkan/qwen4_k_pair_i16.spv vulkan/qwen4_k_tile_i16.spv vulkan/qwen4_k_tile_q4.spv vulkan/qwen4_k_tile_q6.spv vulkan/qwen4_q8.spv vulkan/qwen4_q8_wide.spv vulkan/qwen4_q8_packed_batch.spv vulkan/qwen4_q8_packed_wide.spv vulkan/qwen4_q8_packed_decode64.spv vulkan/qwen4_q8_packed_decode256.spv vulkan/q8_residual_quant.spv vulkan/qwen4_q8_pair.spv vulkan/qwen4_q8_packed_pair.spv vulkan/qwen4_shared_q8.spv vulkan/qwen4_shared_q8_pair.spv vulkan/qwen4_q8_decode64.spv vulkan/qwen4_q8_decode256.spv vulkan/qwen4_gate_up.spv \
 	vulkan/qwen4_hc_precise_quant.spv vulkan/qwen4_hc_precise_up.spv vulkan/hc_batch_quant.spv vulkan/hc_batch_projection.spv \
 	vulkan/qwen4_hc_q8_quant.spv vulkan/qwen4_hc_q8_up.spv \
 	vulkan/qwen4_hc_q8_decode64.spv vulkan/qwen4_hc_q8_decode256.spv \
@@ -980,6 +980,21 @@ vulkan/vy_hc_%.spv: vulkan/vy_hc_%.comp vulkan/vy_hc.glsl vulkan/expf.glsl vulka
 
 vulkan/vy_q8_down.spv: vulkan/vy_q8_down.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+
+vulkan/vy_q8_64.spv: vulkan/vy_q8.comp vulkan/expf.glsl
+	$(GLSLC) -O --target-env=vulkan1.1 -DVY_BLOCKS=64 -o $@ $<
+
+vulkan/vy_q8_64_2.spv: vulkan/vy_q8.comp vulkan/expf.glsl
+	$(GLSLC) -O --target-env=vulkan1.1 -DVY_BLOCKS=64 -DVY_ROWS=2 -o $@ $<
+
+vulkan/vy_q8_128.spv: vulkan/vy_q8.comp vulkan/expf.glsl
+	$(GLSLC) -O --target-env=vulkan1.1 -DVY_BLOCKS=128 -o $@ $<
+
+vulkan/vy_q8_packed.spv: vulkan/vy_q8.comp vulkan/expf.glsl
+	$(GLSLC) -O --target-env=vulkan1.1 -DVY_BLOCKS=16 -DVY_PACKED=1 -o $@ $<
+
+vulkan/vy_q8_glu.spv: vulkan/vy_q8.comp vulkan/expf.glsl
+	$(GLSLC) -O --target-env=vulkan1.1 -DVY_BLOCKS=64 -DVY_ROWS=2 -DVY_GLU=1 -DQ36_QWEN4_FMA=1 -o $@ $<
 
 vulkan/vy_q6_%.spv: vulkan/vy_q6.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DVY_STEP=$* -o $@ $<

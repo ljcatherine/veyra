@@ -5,7 +5,7 @@
 
 static q36_vk_kernel vy_hc_in = Q36_VK_KERNEL("vulkan/vy_hc_in.spv", 4, 8, 12), vy_hc_out = Q36_VK_KERNEL("vulkan/vy_hc_out.spv", 5, 4, 20), vy_q8_down[8];
 
-static q36_vk_kernel vy_q6[2][8], vy_q6_quant;
+static q36_vk_kernel vy_q6[2][8], vy_q6_quant, vy_q8[5][8];
 /* The last inputs quantized: for vy_q6, and for Q8_0 matrices of one row and of more. */
 struct vy_input { const q36_gpu_tensor *x, *out; uint64_t offset, x_gen, out_gen; uint32_t width, tokens; };
 static struct vy_input vy_q6_in, vy_q8_in[2];
@@ -61,6 +61,7 @@ static void vy_fused_free(void) {
     memset(vy_q8_in, 0, sizeof vy_q8_in);
     q36_vk_kernel_destroy(&vy_q6_quant);
     for (unsigned i = 0; i < 16; i++) q36_vk_kernel_destroy(&vy_q6[i / 8][i % 8]);
+    for (unsigned i = 0; i < 40; i++) q36_vk_kernel_destroy(&vy_q8[i / 8][i % 8]);
     q36_vk_kernel_destroy(&vy_hc_in);
     q36_vk_kernel_destroy(&vy_hc_out);
     for (unsigned i = 0; i < 8; i++) q36_vk_kernel_destroy(&vy_q8_down[i]);
@@ -106,13 +107,15 @@ int q36_gpu_vy_hc(const struct vy_hc *h, const void *map, uint64_t size, uint32_
 }
 
 /* VEYRA_Q6=1, the default: Q6_K matrices of width 2048 for 1 to 8 rows of 65536 bytes with
- * vy_q6.comp, whose waves have one block of 256 columns each; 2: two blocks.
+ * vy_q6.comp. Its waves have one block of 256 columns each, or two and 32 lanes for
+ * 3 and 4 rows, which was faster there. VEYRA_Q6=2: always two, 3: always one.
  * It adds whole numbers inside a block, where the kernels it replaces round, so
- * sums differ in the last bits. A row has the same bits in any batch. */
+ * sums differ in the last bits. A row has the same bits in any batch and form. */
 static uint32_t vy_q6_step(uint32_t type, uint32_t width, uint32_t tokens) {
     const char *on = getenv("VEYRA_Q6");
-    const int step = on ? atoi(on) : 1;
-    return (step == 1 || step == 2) && type == 14 && width == 2048 && tokens && tokens <= 8 && q36_vk.ink_tiled && q36_vk.subgroup_size == 64 ? (uint32_t)step : 0;
+    const int set = on ? atoi(on) : 1;
+    if (set < 1 || set > 3 || type != 14 || width != 2048 || !tokens || tokens > 8 || !q36_vk.ink_tiled || q36_vk.subgroup_size != 64) return 0;
+    return set == 2 || (set == 1 && (tokens == 3 || tokens == 4)) ? 2 : 1;
 }
 
 /* Quantizes rows for such a matrix. The blocks that every other kernel reads
@@ -163,7 +166,7 @@ static int vy_q6_matmul(q36_gpu_tensor *out, const q36_gpu_tensor *x, q36_gpu_te
     const uint32_t push[3] = {16384, 1024, out_stride / 4};
     pthread_mutex_lock(&q36_vk_mu);
     q36_vk_kernel *k = &vy_q6[step - 1][tokens - 1];
-    if (!k->path) *k = Q36_VK_KERNEL(step == 1 ? "vulkan/vy_q6_1.spv" : "vulkan/vy_q6_2.spv", 3, 12, 4), k->tokens = tokens, k->wave = 64;
+    if (!k->path) *k = Q36_VK_KERNEL(step == 1 ? "vulkan/vy_q6_1.spv" : "vulkan/vy_q6_2.spv", 3, 12, 4), k->tokens = tokens, k->wave = step == 2 && (tokens == 3 || tokens == 4) ? 32 : 64;
     const int ok = q36_vk_run_unlocked("vy_q6", k, b, push, sizeof push, rows / 64, 1, 1);
     pthread_mutex_unlock(&q36_vk_mu);
     return ok;
@@ -193,8 +196,7 @@ bool q36_gpu_vy_sides(q36_gpu_tensor *side[VY_SIDES], uint32_t tokens) {
 
 /* Quantizes the input of a Q8_0 matrix ahead of it, exactly as the product of
  * one row or of up to eight does, which then finds it done. */
-int q36_gpu_vy_q8_input(const q36_gpu_tensor *x, uint32_t width, uint32_t tokens) {
-    if (!q36_gpu_vy_once() || !tokens || tokens > 8 || q36_vk_qwen4_q8_shape(8, width) < 0) return 1; /* left to the product */
+static int vy_q8_input(const q36_gpu_tensor *x, uint32_t width, uint32_t tokens) {
     q36_gpu_tensor **out = tokens > 1 ? &q36_vk.flash_batch_input : &q36_vk.stream_input;
     if (!*out && !(*out = q36_gpu_tensor_alloc_uninitialized(tokens > 1 ? 2304u << 10 : 131072))) return 0;
     if (vy_q8_have(x, *out, 8u << 16 | width, tokens)) return 1;
@@ -203,6 +205,76 @@ int q36_gpu_vy_q8_input(const q36_gpu_tensor *x, uint32_t width, uint32_t tokens
     if (!q36_gpu_qwen4_op_rows(t, p, (width + 255) / 256, tokens, true)) return 0;
     vy_q8_note(x, *out, 8u << 16 | width, tokens);
     return 1;
+}
+int q36_gpu_vy_q8_input(const q36_gpu_tensor *x, uint32_t width, uint32_t tokens) {
+    if (!q36_gpu_vy_once() || !tokens || tokens > 8 || q36_vk_qwen4_q8_shape(8, width) < 0) return 1; /* left to the product */
+    return vy_q8_input(x, width, tokens);
+}
+
+/* VEYRA_Q8=1: the Q8_0 matrices of a layer for 1 to 8 rows of 65536 bytes with
+ * vy_q8.comp, one row of the matrix for each wave; 2: two rows where the matrix is
+ * large. It adds whole numbers inside a block, where the kernels it replaces round,
+ * so sums differ in the last bits. A row has the same bits in any batch. */
+enum { VY_Q8_64, VY_Q8_64_2, VY_Q8_128, VY_Q8_PACKED, VY_Q8_GLU };
+static int vy_q8_on(void) {
+    const char *on = getenv("VEYRA_Q8");
+    const int set = on ? atoi(on) : 1;
+    return (set == 1 || set == 2) && q36_vk.ink_tiled && q36_vk.subgroup_size == 64 && q36_vk_qwen4_q8_shape(8, 2048) >= 0 ? set : 0;
+}
+static int vy_q8_run_unlocked(unsigned kind, const q36_gpu_tensor *const *b, uint32_t blocks, uint32_t groups, uint32_t tokens, uint32_t out_stride) {
+    static const char *const paths[] = {"vulkan/vy_q8_64.spv", "vulkan/vy_q8_64_2.spv", "vulkan/vy_q8_128.spv", "vulkan/vy_q8_packed.spv", "vulkan/vy_q8_glu.spv"};
+    const uint32_t push[2] = {blocks * 9, out_stride / 4};
+    q36_vk_kernel *k = &vy_q8[kind][tokens - 1];
+    if (!k->path) *k = Q36_VK_KERNEL(paths[kind], kind == VY_Q8_GLU ? 4 : 3, 8, 4), k->tokens = tokens, k->wave = 64;
+    return q36_vk_run_unlocked(kind == VY_Q8_GLU ? "vy_q8_glu" : "vy_q8", k, b, push, sizeof push, groups, 1, 1);
+}
+
+/* Gate and up of the shared expert: {gate, packed inputs, out, up}. Blocks of
+ * more than 8 rows, which nobody drafts yet, take it in pieces up to 16. */
+static int vy_q8_glu_unlocked(const q36_gpu_tensor *const b[4], uint32_t tokens) {
+    if (!vy_q8_on() || !tokens || tokens > 16) return 0;
+    int ok = 1;
+    for (uint32_t first = 0; ok && first < tokens; first += 8) {
+        const uint32_t n = tokens - first < 8 ? tokens - first : 8;
+        const q36_gpu_tensor x = {.owner = (q36_gpu_tensor *)b[1], .offset = (uint64_t)first * 64 * 36, .bytes = (uint64_t)n * 64 * 36};
+        const q36_gpu_tensor y = {.owner = (q36_gpu_tensor *)b[2], .offset = (uint64_t)first * 65536, .bytes = (uint64_t)(n - 1) * 65536 + 2048};
+        const q36_gpu_tensor *part[4] = {b[0], &x, &y, b[3]};
+        ok = vy_q8_run_unlocked(VY_Q8_GLU, part, 64, 512, n, 65536);
+    }
+    return ok;
+}
+
+/* Gives 0 if the matrix is not one for this kernel. More than 8 rows of a
+ * checked block take it in pieces, so that they agree with generated ones. */
+static int vy_q8_matmul(q36_gpu_tensor *out, const q36_gpu_tensor *x, q36_gpu_tensor *weights, uint64_t offset, uint32_t width, uint32_t rows,
+                        uint32_t tokens, uint32_t out_stride, bool verify) {
+    const int on = vy_q8_on();
+    if (!on || !tokens || (tokens > 8 && !verify) || !weights || !rows || out_stride % 4) return 0;
+    unsigned kind;
+    if (weights->qwen4_q8_packed) {
+        if (width != 512 || rows % 8) return 0;
+        kind = VY_Q8_PACKED;
+    } else if (width == 4096) kind = VY_Q8_128;
+    else if (width == 2048) kind = on == 2 && rows >= 2048 && rows % 2 == 0 ? VY_Q8_64_2 : VY_Q8_64;
+    else return 0;
+    const uint32_t blocks = width / 32, groups = kind == VY_Q8_PACKED ? rows / 8 : kind == VY_Q8_64_2 ? rows / 2 : rows;
+    const uint64_t bytes = (uint64_t)rows * blocks * 34;
+    if (groups > 65535 || bytes > q36_vk.props.limits.maxStorageBufferRange || !q36_gpu_tensor_range_ok(weights, offset, bytes) ||
+        !q36_gpu_tensor_range_ok(x, (uint64_t)(tokens - 1) * 65536, (uint64_t)width * 4) ||
+        !q36_gpu_tensor_range_ok(out, (uint64_t)(tokens - 1) * out_stride, (uint64_t)rows * 4)) return 0;
+    const q36_gpu_tensor w = {.owner = weights, .offset = offset, .bytes = bytes};
+    int ok = 1;
+    for (uint32_t first = 0; ok && first < tokens; first += 8) {
+        const uint32_t n = tokens - first < 8 ? tokens - first : 8;
+        const q36_gpu_tensor in = {.owner = (q36_gpu_tensor *)x, .offset = (uint64_t)first * 65536, .bytes = (uint64_t)(n - 1) * 65536 + width * 4};
+        const q36_gpu_tensor y = {.owner = out, .offset = (uint64_t)first * out_stride, .bytes = (uint64_t)(n - 1) * out_stride + rows * 4};
+        if (!vy_q8_input(&in, width, n)) return 0;
+        const q36_gpu_tensor *b[3] = {&w, n > 1 ? q36_vk.flash_batch_input : q36_vk.stream_input, &y};
+        pthread_mutex_lock(&q36_vk_mu);
+        ok = vy_q8_run_unlocked(kind, b, blocks, groups, n, out_stride);
+        pthread_mutex_unlock(&q36_vk_mu);
+    }
+    return ok;
 }
 
 /* q36_gpu_qwen4_shared_q8 in two parts: its input, and gate and up. */
@@ -223,7 +295,7 @@ int q36_gpu_vy_shared(q36_gpu_tensor *out, const q36_gpu_tensor *packed, const v
         !q36_gpu_tensor_range_ok(packed, 0, (uint64_t)tokens * 64 * 36)) return 0;
     const uint32_t p[4] = {2048, 512, VY_SHARED_STRIDE, 16384};
     pthread_mutex_lock(&q36_vk_mu);
-    const int ok = tokens == 2 ? q36_vk_run_unlocked("qwen4_shared_q8_pair", &q36_vk.qwen4_shared_q8_pair, b, p, 16, 128, 1, 1) :
+    const int ok = vy_q8_on() ? vy_q8_glu_unlocked(b, tokens) : tokens == 2 ? q36_vk_run_unlocked("qwen4_shared_q8_pair", &q36_vk.qwen4_shared_q8_pair, b, p, 16, 128, 1, 1) :
                    tokens == 8 ? q36_vk_run_unlocked("qwen4_shared_q8", &q36_vk.qwen4_shared_q8[1], b, p, 16, 128, 1, 1) :
                                  q36_vk_run_unlocked("qwen4_shared_q8", &q36_vk.qwen4_shared_q8[0], b, p, 16, 512, tokens, 1);
     pthread_mutex_unlock(&q36_vk_mu);

@@ -179,6 +179,7 @@ static bool q36_q4_gpu_moe_batch(q36_q4_gpu *g, const q36_model *m,
         g->batch=true;
         return ok;
     }
+    if (!vy_guess_layer(s,g,m,il)) return false;
     const char *router=getenv("Q36_VK_FLASH_ROUTER");
     bool gpu_router=!q36_route_enabled(s) && !vy_route_tracing() && (!router || strcmp(router,"0"));
     if (gpu_router) {

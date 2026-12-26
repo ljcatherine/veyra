@@ -751,6 +751,8 @@ static bool q36_q4_gpu_mm_to(q36_q4_gpu *g, const q36_model *m, const q36_tensor
         t->type,t->dim[0],rows,stride,n,g->batch ? 65536 : rows*4,NULL,mode)!=0;
 }
 
+#include "vy_guess.inc"
+
 typedef struct {
     q36_q4_gpu *g;
     const q36_model *m;
@@ -811,6 +813,7 @@ static bool q36_q4_gpu_moe(q36_q4_gpu *g, const q36_model *m, const q36_layer_we
     const char *routed = getenv("Q36_VK_FLASH_EXPERTS");
     const char *router = getenv("Q36_VK_FLASH_ROUTER");
     bool draft=il==Q36_N_LAYER;
+    if (!vy_guess_layer(s,g,m,il)) return false;
     bool fast_draft=draft && q36_gpu_inkling_tiled(0) && l->ffn_gate_exps->type==Q36_TENSOR_Q4_K &&
         l->ffn_up_exps->type==Q36_TENSOR_Q4_K && l->ffn_down_exps->type==Q36_TENSOR_Q4_K;
     bool fused=(fast_draft || q36_q4_gpu_experts_supported(l)) && g->resident && !s->engine->ssd_streaming &&
@@ -879,9 +882,11 @@ static bool q36_q4_gpu_moe(q36_q4_gpu *g, const q36_model *m, const q36_layer_we
 
 static bool q36_q4_gpu_scores(q36_q4_gpu *g,uint32_t cap) {
     uint32_t score, span;
-    uint64_t bytes=q36_q4_score_bytes(cap,g->row_cap ? g->row_cap : 1,g->qwen4,&score,&span);
+    /* With experts on the drive it is there for the largest batch from the start: they have it in between. */
+    uint64_t bytes=q36_q4_score_bytes(cap,g->experts ? g->batch_cap : g->row_cap ? g->row_cap : 1,g->qwen4,&score,&span);
     if (q36_gpu_tensor_bytes(g->scores)<bytes) {
-        q36_gpu_tensor *scores=q36_gpu_tensor_alloc_uninitialized(bytes);
+        q36_gpu_tensor *scores=g->experts ? q36_gpu_vy_rows(6,bytes) : NULL;
+        if (!scores) scores=q36_gpu_tensor_alloc_uninitialized(bytes);
         if (!scores) return false;
         q36_gpu_tensor_free(g->scores);
         g->scores=scores;
@@ -931,6 +936,7 @@ static void q36_q4_gpu_block_free(q36_q4_verify_gpu *d) {
 
 static void q36_q4_gpu_free(q36_q4_gpu *g) {
     if (!g) return;
+    vy_guess_free();
     q36_q4_gpu_block_free(&g->verify);
     q36_q4_gpu_ple_discard(g);
     q36_q4_ple_reader_free(g->ple_reader);

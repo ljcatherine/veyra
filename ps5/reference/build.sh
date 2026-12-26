@@ -4,7 +4,7 @@
 # Copy it into the lab title's folder as llama.bin; the lab starts it for jobs
 # named llama-*.
 #
-# The libraries are the ones the app links, so run tools/ps5-build/local.sh first.
+# The libraries are the ones the app links, so run ps5/toolchain/local.sh first.
 # APP_TREE names another prepared tree with the same layout.
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
@@ -21,7 +21,7 @@ if [[ ${1:-} == --hide-vulkan ]]; then
     echo 'typedef int vy_empty;' | clang --target=x86_64-unknown-freebsd -x c -c - -o "$2"
     exit 0
 fi
-W=${NEXUS_WORK:-$HOME/nexus-ps5build/work}
+W=${VEYRA_WORK:-$HOME/veyra-ps5build/work}
 tree=${APP_TREE:-$W/nexusai}
 llama=$tree/third_party/llama.cpp
 libs=$tree/build/app-ps5/llama
@@ -29,7 +29,7 @@ vk=$W/src/PS5_Vulkan
 out=$root/build/lab-llama
 export PATH=$W/shim:$W/mamba/envs/ps5/bin:/usr/bin:/bin LD_LIBRARY_PATH=$W/mamba/envs/ps5/lib
 export PS5_PAYLOAD_SDK=$vk/.deps/native/ps5-payload-sdk PS5_VULKAN_ROOT=$vk
-[[ -f $libs/src/libllama.a ]] || { echo "no $libs/src/libllama.a: run tools/ps5-build/local.sh" >&2; exit 2; }
+[[ -f $libs/src/libllama.a ]] || { echo "no $libs/src/libllama.a: run ps5/toolchain/local.sh" >&2; exit 2; }
 mkdir -p "$out/engine"
 "$tree/ps5/app/ps5cxx" -std=c++17 -O3 -Wall -Wextra -fexceptions -fcxx-exceptions -frtti -ffunction-sections -fdata-sections \
     -I "$tree/.deps/ps5-vk-headers/include" -I "$llama/include" -I "$llama/ggml/include" -c "$here/vy_llama.cpp" -o "$out/engine/vy_llama.o"

@@ -32,6 +32,9 @@
 #endif
 
 int vy_q36_bench_main(int argc, char **argv);
+#ifdef __PROSPERO__
+int veyra_serve_main(int argc, char **argv);
+#endif
 
 static double now(void) {
     struct timespec t;
@@ -232,6 +235,9 @@ static int run(q36_engine *e, q36_session *s, const struct options *o, const q36
     const uint64_t barriers = vy_barriers;
     const struct vy_table_stats rows = vy_table_last();
     paged(e, "prompt", size, number >= 0);
+#ifndef Q36_NO_GPU
+    vy_guess_report(false);
+#endif
     bool spec = q36_engine_mtp_draft_tokens(e) > 1;
     int made = 0, steps = 0;
 #ifndef Q36_NO_GPU
@@ -259,6 +265,7 @@ static int run(q36_engine *e, q36_session *s, const struct options *o, const q36
     if (o->logits && number == 0 && !save(o->logits, "tokens", size, ids, made * sizeof *ids)) return 1;
     paged(e, "generated", made, true);
 #ifndef Q36_NO_GPU
+    vy_guess_report(true);
     vy_draft_stats(is);
     for (int i = 0; i < 6; i++) is[i] -= was[i];
     if (spec) printf("{\"drafts\":%llu,\"right\":%llu,\"steps_with_drafts\":%llu,\"copied\":%llu,\"copied_right\":%llu,\"tokens_per_step\":%.3f}\n",
@@ -346,6 +353,9 @@ int vy_engine_job(int argc, char **argv) {
     setenv("VEYRA_SHADER_ROOT", "/app0", 0); /* the engine would ask getcwd(), which crashes a title */
 #endif
     if (!strcmp(argv[0], "bench")) return bench(argc, argv);
+#ifdef __PROSPERO__
+    if (!strcmp(argv[0], "veyrad")) return veyra_serve_main(argc, argv); /* elsewhere it is a program: cli/main.c */
+#endif
     if (!strcmp(argv[0], "veyra bench")) return vy_q36_bench_main(argc, argv);
 #ifndef Q36_NO_GPU
     if (!strcmp(argv[0], "kernels")) return q36_gpu_vy_kernels(argc, argv);

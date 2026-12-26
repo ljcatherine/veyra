@@ -11960,16 +11960,31 @@ static uint64_t q36_q4_paged_reserve(const q36_engine *e, const q36_engine_optio
     const uint32_t cap = q36_q4_gpu_prefill_cap(e), ctx = opt->context_size > 0 ? (uint32_t)opt->context_size : 4096;
     const uint32_t drafts = e->q4_mtp ? (uint32_t)e->mtp_draft_tokens : 1, attention = Q36_N_LAYER / 4;
     const q36_context_memory m = q36_context_memory_estimate_configured(Q36_BACKEND_VULKAN, (int)ctx, cap, opt->cache_type_k, opt->cache_type_v);
-    /* Cache, states and scores. 52: threads, heap and small buffers (measured). 64: room to spare. */
-    uint64_t bytes = m.raw_bytes + m.compressed_bytes + q36_q4_score_bytes(ctx, cap, true, NULL, NULL) + (52 + 64) * mib;
-    /* The state to go back to, the draft layer's cache, scores for each row. 24: its kernels and small buffers (measured). */
-    if (drafts > 1) bytes += m.compressed_bytes + m.raw_bytes / attention + (uint64_t)drafts * Q36_N_VOCAB * sizeof(float) + 24 * mib;
-    /* What every row of a block leaves for q36_q4_gpu_block_commit(). 16: the kernels for 3 rows and more (a guess). */
-    if (drafts > 2) bytes += (uint64_t)drafts * ((2 * (Q36_N_LAYER - attention) + 1) * 65536 + attention * 512) + 16 * mib;
-    /* Compiling leaves pieces of the heap in use: 178 for a first prompt (measured), 16 for another number of rows (a guess). */
-    if (!(known & 1)) bytes += 178 * mib;
-    for (uint32_t n = 2; n <= drafts && n <= 16; n++) if (!(known >> n & 1)) bytes += 16 * mib;
+    /* Cache and states. 36: threads, heap and small buffers (measured). 64: room to spare. */
+    uint64_t bytes = m.raw_bytes + m.compressed_bytes + (36 + 64) * mib;
+    /* The state to go back to, the draft layer's cache, scores for each row. 8: small buffers (measured). */
+    if (drafts > 1) bytes += m.compressed_bytes + m.raw_bytes / attention + (uint64_t)drafts * Q36_N_VOCAB * sizeof(float) + 8 * mib;
+    /* What every row of a block leaves for q36_q4_gpu_block_commit(). */
+    if (drafts > 2) bytes += (uint64_t)drafts * ((2 * (Q36_N_LAYER - attention) + 1) * 65536 + attention * 512);
+    /* Compiling leaves pieces of the heap in use: 178 for a first prompt, 144 for each other set of expert tiles
+     * (both measured), 16 for another number of rows (a guess). */
+    const uint32_t sets = known >> 16 & 7;
+    for (uint32_t i = 0; i < 3; i++) if (!(sets >> i & 1)) bytes += (sets || i ? 144 : 178) * mib;
+    for (uint32_t n = 2; n <= drafts && n <= 15; n++) if (!(known >> n & 1)) bytes += 16 * mib;
     return bytes;
+}
+
+/* What decides which kernels run: the types of all tensors and of the cache. */
+static uint32_t q36_q4_kernels_of(const q36_engine *e, const q36_engine_options *opt) {
+    uint32_t hash = 2166136261u;
+    for (uint64_t i = 0; i < e->model.n_tensors; i++) {
+        const q36_tensor *t = e->model.tensors + i;
+        if (t->name.len == 27 && !memcmp(t->name.ptr, "per_layer_token_embd.weight", 27)) continue; /* on the drive */
+        for (uint64_t c = 0; c < t->name.len; c++) hash = (hash ^ (uint8_t)t->name.ptr[c]) * 16777619u;
+        hash = (hash ^ t->type) * 16777619u;
+    }
+    hash = (hash ^ (uint32_t)opt->cache_type_k) * 16777619u;
+    return (hash ^ (uint32_t)opt->cache_type_v) * 16777619u;
 }
 #endif
 
@@ -12275,7 +12290,7 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
         if (e->experts) {
             /* Experts get what the cache and the buffers of a batch leave. */
             const char *fixed = getenv("VEYRA_EXPERT_MIB"), *keep = getenv("VEYRA_EXPERT_RESERVE_MIB");
-            const uint32_t known = vy_kernels_known();
+            const uint32_t known = q36_gpu_vy_warm(q36_q4_kernels_of(e,opt)) ? UINT32_MAX : vy_kernels_known();
             const uint64_t row = q36_kv_cache_row_bytes(opt->cache_type_k,512) + q36_kv_cache_row_bytes(opt->cache_type_v,512);
             uint64_t largest;
             /* A setting is without the cache, which has 12 rows a token. */
@@ -12287,7 +12302,12 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
             if (!fixed && largest && budget > largest - (16u << 20)) budget = largest - (16u << 20);
             const char *draft = getenv("VEYRA_DRAFT_SLOTS");
             if (e->q4_mtp) vy_experts_alone(e->experts, Q36_N_LAYER, draft ? (uint32_t)atoi(draft) : budget < 6ull << 30 ? 64 : 128);
-            if (!q36_gpu_vy_experts_start(e->experts, Q36_N_LAYER + (e->q4_mtp != NULL), budget, q36_q4_gpu_prefill_cap(e))) {
+            /* The scratch of attention is part of what batches lend. Steps of a few tokens use the first rows of it. */
+            uint32_t score, span;
+            const uint64_t scores = (q36_q4_score_bytes(opt->context_size > 0 ? (uint32_t)opt->context_size : 4096,
+                q36_q4_gpu_prefill_cap(e), true, &score, &span) + 4095) & ~4095ull;
+            if (!q36_gpu_vy_experts_start(e->experts, Q36_N_LAYER + (e->q4_mtp != NULL), budget, q36_q4_gpu_prefill_cap(e),
+                    scores, (VY_LIST_TOKENS + 1) * (uint64_t)(score > span ? score : span))) {
                 q36_engine_close(e);
                 return 1;
             }
@@ -14060,10 +14080,10 @@ static void vy_sure(float *limit, int n) {
 }
 
 /* From how many matched tokens on a copy is taken without asking the draft layer again, and behind its last draft: VEYRA_COPY=ALONE,BEHIND.
- * After 16 the next token was right in 83-88 % of the cases, after 8 in 71-81 (agent output and code, copy_rule.py). 0,0: no copies. */
+ * After 16 the next token was right in 83-88 % of the cases, after 8 in 71-81 (agent output and code, copy_rule.py). The default is 0,0, no copies: on the console no text gained from them. */
 static void vy_copy(int from[2]) {
     const char *set=getenv("VEYRA_COPY");
-    from[0]=16, from[1]=8;
+    from[0]=0, from[1]=0;
     if (set) sscanf(set,"%d,%d",from,from+1);
 }
 
