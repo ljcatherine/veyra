@@ -110,7 +110,7 @@ In the order of what they should bring. "Computed" is not measured.
     numbers. A row costs the same bits alone and in a batch, so drafts are checked as they would be generated. Computed
     from the compiler's output, for the types as the IQ3_XXS file mixes them: 2.9 operations per weight for one row
     where today's kernels need 4.6, and 5.3 for four rows where they need 9.5. One row is then limited by the memory, not
-    by the arithmetic. On the PC the results differ from today's kernels by less than 1e-5 of their size (the order of the
+    by the arithmetic. On the PC the results differ from today's kernels by at most 1.2e-5 of their size (the order of the
     sum). Needs the lab's `kernels -only dense` on the console, which also shows whether the input should be widened in
     the kernel (`2`) or before it (`3`).
 11. **Store of keys and values of Muse** (`VEYRA_MUSE_STORE=1`, with `VEYRA_MUSE_ATTN=1`). `vy_muse_store.comp` looks for the scale of a
