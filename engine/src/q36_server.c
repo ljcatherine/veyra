@@ -4169,8 +4169,11 @@ static bool parse_generated_message_ex(const char *text, bool thinking,
     size_t pos = (size_t)(start - text);
     size_t raw_end = pos;
     while (pos < raw_len && raw_full_lit(text, raw_len, pos, Q36_TOOL_CALLS_START)) {
-        pos += strlen(Q36_TOOL_CALLS_START);
-        pos = raw_skip_ascii_ws(text, raw_len, pos);
+        /* The model stutters at times and opens a call twice. */
+        do {
+            pos += strlen(Q36_TOOL_CALLS_START);
+            pos = raw_skip_ascii_ws(text, raw_len, pos);
+        } while (raw_full_lit(text, raw_len, pos, Q36_TOOL_CALLS_START));
         if (!raw_full_lit(text, raw_len, pos, Q36_INVOKE_START)) return false;
 
         char *tag = NULL;
@@ -4963,6 +4966,10 @@ structural:
                 dt->pos += strlen(dt->syn->invoke_end);
                 continue;
             }
+            if (raw_full_lit(raw, raw_len, dt->pos, dt->syn->tool_calls_start)) {
+                dt->pos += strlen(dt->syn->tool_calls_start);
+                continue;
+            }
             if (raw_full_lit(raw, raw_len, dt->pos, dt->syn->invoke_start)) {
                 const char *tag_end = memchr(raw + dt->pos, '>', raw_len - dt->pos);
                 if (!tag_end) {
@@ -5191,7 +5198,12 @@ static bool openai_tool_stream_update(int fd, server *s, const request *r, const
                 ts->state = OPENAI_TOOL_BETWEEN_CALLS;
                 continue;
             }
-            if (raw_partial_any(raw, raw_len, ts->parse_pos, ts->tool_calls_end, ts->invoke_start)) return true;
+            if (raw_full_lit(raw, raw_len, ts->parse_pos, Q36_TOOL_CALLS_START)) {
+                ts->parse_pos += strlen(Q36_TOOL_CALLS_START);
+                continue;
+            }
+            if (raw_partial_any(raw, raw_len, ts->parse_pos, ts->tool_calls_end, ts->invoke_start) ||
+                raw_partial_lit(raw, raw_len, ts->parse_pos, Q36_TOOL_CALLS_START)) return true;
             if (raw_full_lit(raw, raw_len, ts->parse_pos, ts->invoke_start)) {
                 size_t before_pos = ts->parse_pos;
                 openai_tool_stream_state before_state = ts->state;
@@ -11693,6 +11705,39 @@ static void test_openai_tool_stream_sends_partial_arguments(void) {
     close(sv[1]);
 }
 
+static void test_tool_call_opened_twice(void) {
+    const char *raw =
+        "Both.</think>Now." Q36_TOOL_CALLS_START Q36_TOOL_CALLS_START "\n"
+        Q36_INVOKE_START "write>\n"
+        Q36_PARAM_START "path>\na.py\n" Q36_PARAM_END "\n"
+        Q36_INVOKE_END "\n" Q36_TOOL_CALLS_END Q36_TOOL_CALLS_START "\n"
+        Q36_INVOKE_START "write>\n"
+        Q36_PARAM_START "path>\nb.py\n" Q36_PARAM_END "\n"
+        Q36_INVOKE_END "\n" Q36_TOOL_CALLS_END;
+    char *content = NULL, *reasoning = NULL;
+    tool_calls calls = {0};
+    TEST_ASSERT(parse_generated_message(raw, &content, &reasoning, &calls));
+    TEST_ASSERT(calls.len == 2);
+    if (calls.len == 2) TEST_ASSERT(strstr(calls.v[1].arguments, "b.py") != NULL);
+    TEST_ASSERT(content && !strcmp(content, "Now."));
+    free(content);
+    free(reasoning);
+    tool_calls_free(&calls);
+
+    /* The text comes in pieces of any size. */
+    qwen_tool_decode_tracker t;
+    qwen_tool_decode_tracker_init(&t);
+    bool payload = false;
+    for (size_t n = 1; n <= strlen(raw); n++) {
+        char *part = xstrndup(raw, n);
+        qwen_tool_decode_tracker_update(&t, part, n);
+        payload |= t.decode == QWEN_TOOL_DECODE_PAYLOAD;
+        free(part);
+    }
+    TEST_ASSERT(payload);
+    TEST_ASSERT(t.mode == QWEN_TOOL_TRACK_DONE);
+}
+
 static void test_openai_tool_stream_waits_for_incomplete_tool_tags(void) {
     int sv[2];
     TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
@@ -14907,6 +14952,7 @@ static void q36_server_unit_tests_run(void) {
     test_openai_tool_stream_handles_multiple_calls();
     test_streaming_holds_partial_utf8();
     test_parse_short_qwen_tool_and_canonical_suffix();
+    test_tool_call_opened_twice();
     test_qwen_tool_parser_preserves_multiline_parameters();
     test_tool_arguments_preserve_schema_strings();
     test_tool_parse_failure_returns_recoverable_finish();
