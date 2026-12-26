@@ -10,7 +10,7 @@
 set -euo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-work="${VEYRA_WORK:-$root/build/ps5/work}"
+work="${VEYRA_WORK:-$HOME/veyra-ps5build/work}"
 kit="${VEYRA_UI_KIT:-$work/app/third_party/ps5-homebrew-ui}"
 out="$root/build/app-preview"
 obj="$out/obj"

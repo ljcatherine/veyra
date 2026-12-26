@@ -151,6 +151,10 @@ int main(int argc, char **argv) {
     const char *name = argv[0];
     for (const char *p = argv[0]; *p; p++) if (*p == '/' || *p == '\\') name = p + 1;
     if (!strncmp(name, "veyrad", 6)) return start_engine(&commands[1], argc, argv);
+    if (argc == 3 && !strcmp(argv[1], "help")) { /* the same as COMMAND --help */
+        char option[] = "--help", *swapped[] = {argv[0], argv[2], option, NULL};
+        return main(3, swapped);
+    }
     if (argc < 2 || !strcmp(argv[1], "help") || !strcmp(argv[1], "-h") || !strcmp(argv[1], "--help")) {
         help(argc < 2 ? stderr : stdout);
         return argc < 2 ? 2 : 0;

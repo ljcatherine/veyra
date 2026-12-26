@@ -1,0 +1,84 @@
+# Benchmarks
+
+All on one retail PS5, firmware 14.40, December 2026, one request at a time. "First" is a text the engine has not seen
+since it started, "repeat" the same text again, when more of its experts are already in memory. Tokens per second.
+
+## Qwen4-35B-A3B at 3.25 to 4.25 bits (UD-IQ3_XXS), experts paged from the drive
+
+The file is 16.3 GiB as a pack. A title has 12.2 GiB, so about two thirds of the 13.2 GiB of experts fit.
+
+**Through the API**, as a client sees it: 400 tokens, temperature 0, no thinking, three texts.
+
+| Title | Memory for experts | prose | C++ | agent |
+| --- | ---: | ---: | ---: | ---: |
+| Without a screen (lab) | 8.67 GiB | 54 | 58 | 71 |
+| **The app** | 8.28 GiB | **51** | **53** | **66** |
+| Lab, held to less memory | 7.65 GiB | 47 | 48 | 59.6 |
+
+These are repeats; the first time after loading, the app wrote 47, 51 and 64. First token after 0.8 to 1.1 s. Memory decides: about 7 tokens per second for each GiB. The app's screen buffers cost
+0.4 GiB, which explains its gap.
+
+**The engine alone** (`veyra job bench` in the lab), 1,024 tokens of prompt, 128 written, first / repeat:
+
+| Text | Reading | Writing, no drafts | Writing, drafts up to 4 |
+| --- | ---: | ---: | ---: |
+| agent | 301 / 393 | 53.4 / 55.1 | **73.0 / 82.0** |
+| C++ | 298 / 397 | 52.1 / 55.0 | **72.8 / 83.2** |
+| prose | 319 / 434 | 64.1 / 70.2 | **71.2 / 80.6** |
+| wiki | 315 / 431 | 64.1 / 68.1 | **70.6 / 79.8** |
+
+With drafts, reading is 5 to 10 % slower. Raw: `benchmarks/results/2026-12-26-ps5-lab-qwen4-iq3-paged.jsonl`. The API
+figures above are lower: other texts and longer answers.
+
+With drafts the text is identical. 8 answers with thinking and tool calls took 80.2 s with drafts, 97.7 s without.
+
+## Other models
+
+| Model | Engine | Prompt tokens | Reading | Writing |
+| --- | --- | ---: | ---: | ---: |
+| Qwen4-35B-A3B UD-IQ2_XXS, all in memory | Veyra | 32 | 171 | 60.8 |
+| Spark-X2.6-4B Q8_0, PS5LM Plus 0.8.4, which NexusAI was built on | llama.cpp | 2048 | 530 | 63.8 |
+| Spark-X2.6-4B Q8_0, PS5LM 0.13.0 | llama.cpp | 2048 | 988 | 64.9 |
+| Spark-X2.6-4B Q8_0, in Veyra's app | llama.cpp | short | | 61 |
+
+**There is no llama.cpp number for the 16.3 GiB model**: it does not fit in memory, and llama.cpp cannot page it here. So
+no "x times faster" is claimed.
+
+## The app
+
+| What | Measured |
+| --- | --- |
+| First picture after the start | 214 to 237 ms |
+| Models found and read | 0.8 s (22 s before a change to how headers are read) |
+| Qwen4 ready | 6.7 to 7.2 s after the start |
+| Pictures per second, start animation | 59.2 to 60.0 |
+| Pictures per second, a run with a model load in it | 55.7 on average, longest gap 469 ms |
+| Memory before a model is loaded | 0.4 GiB |
+
+NexusAI's app was not timed in the same way before it was replaced, so there is no before-and-after for the start as a
+whole.
+
+## Quality
+
+Mean loss of the next token over 1,900 tokens of each text, in unmodified llama.cpp on a computer; lower is better:
+
+| File | agent | C++ | prose | wiki |
+| --- | ---: | ---: | ---: | ---: |
+| **UD-IQ3_XXS** | **0.486** | **0.711** | **0.309** | **1.163** |
+| UD-IQ2_XXS | 0.505 | 0.732 | 0.389 | 1.176 |
+| GSQ-RCO-IQ3_XXS | 0.498 | 0.735 | 0.480 | 1.255 |
+
+Veyra on the console agrees with llama.cpp within the noise between builds (2.216 against 2.197 on 256 tokens,
+UD-IQ2_XXS), and repeated runs give the same bits.
+
+## Measure again
+
+```bash
+python ps5/lab/lab.py HOST run bench -m /data/veyra/models/NAME/model.gguf -p TEXT.txt -s 1024 -n 128 -r 2 -mtp 4
+python benchmarks/speed.py --url http://HOST:8081  # the API table above; the key in VEYRA_API_KEY
+python benchmarks/engine_bench.py --help      # servers with /completion (llama.cpp), exact token counts
+python benchmarks/latency.py --help           # time to the first token
+```
+
+More raw results are in `benchmarks/results/`. Compare only runs with the same text, token count and order: a repeat is
+up to 20 % faster than a first run.

@@ -5,8 +5,8 @@ from pathlib import Path
 import threading
 import unittest
 
-MODULE_PATH = Path(__file__).with_name("benchmark-nexusai.py")
-SPEC = importlib.util.spec_from_file_location("benchmark_ps5lm", MODULE_PATH)
+MODULE_PATH = Path(__file__).with_name("latency.py")
+SPEC = importlib.util.spec_from_file_location("latency", MODULE_PATH)
 benchmark = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(benchmark)
 
@@ -45,7 +45,7 @@ class _FixtureHandler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
-class BenchmarkNexusAITests(unittest.TestCase):
+class BenchmarkTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _FixtureHandler)

@@ -1,4 +1,4 @@
-// Model plans for the PS5LM app: what is in a GGUF, and the llama-server
+// Model plans for the app: what is in a GGUF, and the llama-server
 // arguments that fit it on the console's GPU.
 //
 // A plan picks the longest context and the best KV cache type that fit the

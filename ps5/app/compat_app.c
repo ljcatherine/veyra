@@ -248,7 +248,7 @@ int accept4(int s, struct sockaddr *restrict addr, socklen_t *restrict addrlen, 
     const int fd = accept(s, addr, addrlen);
     if (fd < 0) {
         const int saved = errno;
-        fprintf(stderr, "ps5lm-app: accept failed, errno %d\n", saved);
+        fprintf(stderr, "veyra: accept failed, errno %d\n", saved);
         errno = saved;
         return fd;
     }
@@ -261,5 +261,5 @@ int accept4(int s, struct sockaddr *restrict addr, socklen_t *restrict addrlen, 
 }
 
 /* ps5-homebrew-ui's system.cpp calls this before hiding the splash, for apps
- * whose runtime holds the request back; PS5LM's does not. */
+ * whose runtime holds the request back; this app's does not. */
 void hui_release_splash(void) {}

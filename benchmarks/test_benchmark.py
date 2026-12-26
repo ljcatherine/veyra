@@ -33,7 +33,7 @@ class FakeServer(BaseHTTPRequestHandler):
         if self.path == "/health":
             self.send_json({"status": "ok"})
         elif self.path == "/v1/models":
-            self.send_json({"data": [{"id": "/data/PS5LM/models/test-model.gguf"}]})
+            self.send_json({"data": [{"id": "/data/veyra/models/test-model.gguf"}]})
         elif self.path == "/redirect":
             self.send_response(302)
             self.send_header("Location", "http://example.org/")
@@ -85,7 +85,7 @@ class BenchmarkTests(unittest.TestCase):
         output = json.loads(capture.getvalue())
         self.assertEqual(output["mode"], "probe_only")
         self.assertEqual(output["models"][0]["model_filename"], "test-model.gguf")
-        self.assertNotIn("/data/PS5LM", capture.getvalue())
+        self.assertNotIn("/data/veyra", capture.getvalue())
 
     def test_measured_live_request_and_private_report(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -97,7 +97,7 @@ class BenchmarkTests(unittest.TestCase):
                                                  "--output", str(destination)]), 0)
             self.assertEqual(self.server.post_paths, ["/v1/chat/completions"] * 2)
             payload = self.server.last_request
-            self.assertEqual(payload["model"], "/data/PS5LM/models/test-model.gguf")
+            self.assertEqual(payload["model"], "/data/veyra/models/test-model.gguf")
             self.assertEqual(payload["max_tokens"], 48)
             self.assertFalse(payload["stream"])
             self.assertFalse(payload["chat_template_kwargs"]["enable_thinking"])
@@ -110,7 +110,7 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
             self.assertNotIn("secret response", capture.getvalue())
             self.assertNotIn("secret response", destination.read_text())
-            self.assertNotIn("/data/PS5LM", destination.read_text())
+            self.assertNotIn("/data/veyra", destination.read_text())
 
     def test_missing_usage_and_timings_is_unknown_not_estimated(self):
         measurement = benchmark.parse_measurement({"choices": [{"finish_reason": "stop"}]}, 1.2)

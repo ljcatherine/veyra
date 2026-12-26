@@ -1,5 +1,5 @@
-# CMake toolchain for PS5LM's native app: llama.cpp and ggml-vulkan as static
-# libraries for a title that links RADV (scripts/build-app.sh does the link).
+# CMake toolchain for the PS5 app: llama.cpp and ggml-vulkan as static
+# libraries for a title that links RADV (ps5/app/build.sh does the link).
 # The compilers are PS5_Vulkan's title wrapper (tooling/prospero-clang18) over
 # the PS5_PayloadSDK fork; PS5_PAYLOAD_SDK must name that SDK.
 

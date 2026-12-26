@@ -3,13 +3,11 @@
 # The same pinned steps as run.sh (build.sh), with the host tools from
 # conda-forge in a private folder instead of an Arch image. Nothing outside
 # VEYRA_WORK (default ~/veyra-ps5build/work) and this checkout's build/ is
-# written. VEYRA_WORK must end in /work: prepare-test-identity.py only touches
-# generated trees it can recognise. STAGES_ONLY=1 stops before the app.
+# written. STAGES_ONLY=1 stops before the app.
 set -euo pipefail
 root="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
 export VEYRA_WORK=${VEYRA_WORK:-$HOME/veyra-ps5build/work} VEYRA_REPO=$root VEYRA_OUT=$root/build
 export VEYRA_PIN=${1:-/nonexistent}
-[[ $VEYRA_WORK == */work ]] || { echo "VEYRA_WORK must end in /work" >&2; exit 2; }
 mkdir -p "$VEYRA_WORK/bin" "$VEYRA_OUT"
 
 # micromamba 2.10.0-1, one static binary; the environment is versioned by its list.

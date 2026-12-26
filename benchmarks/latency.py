@@ -151,21 +151,21 @@ def _rate(tokens, seconds):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base-url", default=os.environ.get("NEXUSAI_URL"),
-                        help="NexusAI OpenAI-compatible base URL (or set NEXUSAI_URL).")
-    parser.add_argument("--model", default=os.environ.get("NEXUSAI_MODEL"),
-                        help="Exact model ID returned by /v1/models (or set NEXUSAI_MODEL).")
+    parser.add_argument("--base-url", default=os.environ.get("VEYRA_URL"),
+                        help="Veyra OpenAI-compatible base URL (or set VEYRA_URL).")
+    parser.add_argument("--model", default=os.environ.get("VEYRA_MODEL"),
+                        help="Exact model ID returned by /v1/models (or set VEYRA_MODEL).")
     parser.add_argument("--runs", type=int, default=3, help="Measured streaming runs, 1–5 (default: 3).")
     parser.add_argument("--max-tokens", type=int, default=128, help="Output ceiling per run, 32–512 (default: 128).")
     parser.add_argument("--timeout", type=float, default=300, help="Per-request timeout in seconds, 2–1800 (default: 300).")
     args = parser.parse_args()
     if not args.base_url or not args.model:
-        parser.error("provide --base-url and --model, or set NEXUSAI_URL and NEXUSAI_MODEL")
+        parser.error("provide --base-url and --model, or set VEYRA_URL and VEYRA_MODEL")
     if not 1 <= args.runs <= 5 or not 32 <= args.max_tokens <= 512 or not 2 <= args.timeout <= 1_800:
         parser.error("runs must be 1–5, max-tokens 32–512, and timeout 2–1800 seconds")
     try:
         base_url = validate_base_url(args.base_url)
-        api_key = os.environ.get("NEXUSAI_API_KEY", "")
+        api_key = os.environ.get("VEYRA_API_KEY", "")
         models = fetch_model_ids(base_url, api_key, args.timeout)
         if args.model not in models:
             raise RuntimeError("Requested model ID was not present in the provider's current model list.")
@@ -173,7 +173,7 @@ def main() -> int:
         results = [measure_once(base_url, api_key, args.model, prompt, args.max_tokens, args.timeout)
                    for _ in range(args.runs)]
         print(json.dumps({
-            "provider": "OpenAI-compatible NexusAI endpoint",
+            "provider": "OpenAI-compatible Veyra endpoint",
             "model": args.model,
             "runs": results,
             "prompt_and_generated_text_saved": False,
@@ -181,7 +181,7 @@ def main() -> int:
         }, indent=2))
         return 0
     except (ValueError, RuntimeError) as exc:
-        print(f"NexusAI benchmark failed: {exc}", file=sys.stderr)
+        print(f"Veyra benchmark failed: {exc}", file=sys.stderr)
         return 1
 
 

@@ -1,79 +1,78 @@
-# The native engine: state, decisions and measurements
+# State, decisions and what is open
 
-The working record for replacing llama.cpp in NexusAI with an engine made for the PS5. Update it with every change that
-matters. Measured numbers come from a retail PS5 on firmware 14.40 unless a line says otherwise; raw logs are in
-`benchmarks/results/`.
+The working record of Veyra. Update it with every change that matters, failures included. Numbers are from a retail PS5
+with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](BENCHMARKS.md).
 
-Evidence: **VERIFIED** measured or reproduced here, **STRONG** follows from a measurement here, **PROBABLE** from someone
-else's measurement on close hardware, **EXPERIMENTAL** an idea.
+## State (December 2026, 0.1.0)
 
-## State
-
-| Step | Status |
+| Part | State |
 | --- | --- |
-| Toolchain without Docker (`tools/ps5-build/local.sh`) | works |
-| Headless lab title that runs jobs sent over FTP (`engine/lab`) | works on the console |
-| Engine port (`engine/quarkstar`) | builds and links for the PS5; not run on the console yet |
-| Reference logits (unmodified engine, CPU, Linux) | at 32, 128 and 512 tokens; the port's CPU backend gives the same bits |
-| llama.cpp baseline on the same model | open: does not fit the graphical app |
-| Backend interface, server on 8081/8082, default switch | open |
-
-llama.cpp stays the default, and the rollback, until the engine is correct, stable and measurably faster.
+| Engine on the PS5, Qwen4-35B-A3B with experts on the drive | works; the default for packs |
+| Server: OpenAI, Responses, Anthropic, keys, `/health` | works, one generation at a time |
+| PS5 app: screens, chat, library, startup, control API | works; every page checked on the console |
+| `veyra` on Linux and Windows as a client, `veyra claude` | works; Claude Code fixed a bug in a test project with the PS5's model |
+| Engine on Linux, processor | works; the reference |
+| Engine on a PC's graphics card | Windows: loads on an RTX 3070, nothing more was checked. Linux: builds |
+| Releases, packages, website | none |
 
 ## Decisions
 
-1. **Start from Quarkstar, not from nothing.** [Quarkstar](https://github.com/Ninnix/q36) (MIT) is a C and Vulkan engine
-   whose fast path is written for the BC-250, a board with the PS5's GPU generation (GFX1013). It runs a fixed plan per
-   model family instead of a general graph, which is the approach the brief asks for. The pinned commit and every change
-   are in `engine/quarkstar/build.sh` and `ps5.patch`. PolyStrata's own kernels are CUDA and HIP, which the PS5 lacks.
-2. **Never map a model file.** See the first finding.
-3. **One job per process.** The lab restarts its title after every engine job, so no run inherits memory, caches or a
-   lost device from the one before.
-4. **Two references.** The unmodified engine's CPU backend gives logits for the same file; llama.cpp gives an independent
-   check and the speed to beat.
-5. **PS5LM 0.13.0 is the bar, not NexusAI's pinned base.** It is up to twice as fast at prompts (below).
+1. **Start from Quarkstar, not from nothing.** It is a C and Vulkan engine for a board with the PS5's graphics generation
+   (GFX1013), with a fixed plan per model family. Its names (`q36_*`) stay, so its fixes can still be taken over.
+2. **Keep llama.cpp on the PS5** for every GGUF our engine does not run.
+3. **Page experts, do not shrink the model.** At 3 bits and more, Qwen4 loses clearly less than at 2 bits; it does not fit,
+   so what is used least stays on the drive.
+4. **Pack experts into pieces of 512 MiB**, all three parts of one expert together. The console reads such files in
+   parallel, but not one large file.
+5. **Drafts never change the text.** A draft stays only if it is the token the model draws itself.
+6. **A key by default** for other computers. llama.cpp stays open as it was, for existing clients.
+7. **Restart to change models.** It is the only sure way to get graphics memory back.
+8. **A title of its own** (PPSA99748), so that NexusAI and PS5LM stay installed and untouched.
 
-## Findings
+## Findings that shaped it
 
-| Rank | Evidence | Finding | Consequence |
-| --- | --- | --- | --- |
-| CRITICAL | VERIFIED | Mapping a 12 GB GGUF with `mmap` used up the system's memory. The title slept in a page fault that could not be killed, and the shell froze until a restart. | `nx_port.c` reserves addresses and reads what is needed |
-| CRITICAL | VERIFIED | The Vulkan stack (RADV) runs on 14.40: 440 GB/s reads, 10.1 TFLOPS fp32, 20.4 TFLOPS fp16. | A GPU engine is feasible |
-| HIGH | VERIFIED | `vkWaitForFences` notices completion 0.34 to 1.05 ms late (median). Polling the fence takes 34 to 98 µs. | The port polls. Its gain per token is not measured yet |
-| HIGH | VERIFIED | `pread` into memory the GPU has mapped fails (EFAULT), also with `O_DIRECT`. | Staging, unless a second mapping of the same memory works (`window` job) |
-| HIGH | VERIFIED | `pread` speed depends on its size: 0.18 GB/s at 128 KiB, 2.2 GB/s at 16 MiB, 3.2 GB/s with 4 threads of 1 MiB. | Large reads. Small ones probably explain llama.cpp's loads of about 84 MB/s |
-| HIGH | VERIFIED | A headless title gets 12.17 GiB of GPU memory in one block. The 35B MoE (11.24 GiB) fits there, but the graphical app refused it (12.1 GiB needed, 11.8 free). | The dashboard's memory cost counts |
-| HIGH | VERIFIED | The app serves `read_file`, `write_file` and `edit_file` tools on `0.0.0.0:8081` without a key, by upstream's default. NexusAI has no patch for it. | To close before a release |
-| HIGH | VERIFIED | NexusAI's clean build failed: llama.cpp downloaded a web UI newer than the pinned source. | Patch 0010 |
-| MEDIUM | VERIFIED | The storage DMA (`libSceAmpr`) does not find files on `/data` (`sceKernelAprResolveFilepathsToIds` returns -1). PS5LM uses it only for models inside a signed package under `/app0`. | Not usable for ordinary models; our module for it is in commit 2d8b828 |
-| MEDIUM | VERIFIED | Logits depend on the compiler: GCC's fused multiply-adds alone move them by 0.2 on average (KL up to 0.017 after 128 tokens). | The floor for judging GPU against CPU logits |
-| MEDIUM | VERIFIED | The GPU has no accelerated integer dot product and no cooperative matrices. | fp16 kernels |
-| MEDIUM | VERIFIED | A barrier costs about 1.1 µs, a submission 16 µs and its wait at least 10 µs. | Few submissions, fused kernels |
-| MEDIUM | VERIFIED | The CPU reads GPU memory as fast as its own heap (about 50 GB/s with 12 threads). | CPU and GPU can share buffers without copies |
-| MEDIUM | VERIFIED | The app's `ps5-exporter` payload crashes every 60 s on 14.40. | Fix or stop resending |
-| MEDIUM | PROBABLE | On a BC-250 the engine runs Qwen3.6-35B-A3B at 883 t/s for prompts and 90.6 t/s decoding (151 with its draft head), by its authors' numbers. | The expected range here |
+| Finding | Consequence |
+| --- | --- |
+| Mapping a 12 GB file used up the system's memory and froze the console | `vy_port.c` reserves addresses and reads what is needed |
+| `pread` into memory the graphics card has mapped fails | reads go through a buffer |
+| More than about 8 MiB of reads waiting: some sleep for half a second | at most 5 MiB at once, cut at borders of 64 KiB |
+| 8 to 12 threads load fastest (6 to 7 s for 8.9 GiB); 16 and more take twice as long | 12 |
+| `vkWaitForFences` notices the end 0.34 to 1.05 ms late | the fence is polled |
+| A barrier costs about 1 µs, a submission 16 µs plus 10 µs of waiting | few submissions, fused kernels, independent work side by side |
+| No fast integer dot product, no cooperative matrices | fp16 kernels |
+| The driver kept 45 MiB of shader files in memory | they are freed once the pipelines exist |
+| Compiling shaders during the first answer needs memory experts could have | known kernels are made before the budget is set |
+| `libSceRandom` can be linked but sits at address 0; the SDK's `arc4random` starts from the clock | keys come from the processor's `RDRAND`, checked |
+| Payloads linked with the driver's older SDK die on firmware 14.40 | launcher and sensor reader use a current SDK |
+| Seeking in a file empties its read buffer | model headers are read in blocks of 1 MiB: 0.8 s instead of 22 s |
 
-## Measurements
+## Tried, and not used
 
-llama.cpp, Spark-X2.6-4B Q8_0, 128 tokens generated, 3 runs, in the graphical app, tokens per second:
+| Idea | Result |
+| --- | --- |
+| Expert kernels with a lane for every row | 7 to 14 % faster alone, nothing in the model |
+| Asking for the experts of later layers early (`VEYRA_GUESS=1` measures it) | One layer ahead, 75 to 84 % of the experts are guessed right, but only 43 to 48 % of those *missing from memory*, with more wrong reads than right ones. The lead is 0.7 ms, a read takes 0.7 to 1.4. Further ahead the guesses are worse |
+| Dropping drafts the model is less sure of (margin 3) | slower: most dropped drafts were right |
+| Drawing fewer pictures while the model writes | no gain; the screen stays at 60 |
+| Storage DMA (`libSceAmpr`) | does not find files in `/data` |
 
-| Prompt | 0.8.4 prompt | 0.8.4 decode | 0.13.0 prompt | 0.13.0 decode |
-| ---: | ---: | ---: | ---: | ---: |
-| 32 | 319.9 | 66.52 | 346.9 | 69.20 |
-| 512 | 488.1 | 64.81 | 984.6 | 65.99 |
-| 2048 | 530.1 | 63.80 | 987.6 | 64.85 |
-| 8192 | 499.9 | 57.65 | 900.4 | 60.52 |
+## Open
 
-The projected decode ceiling is the memory bandwidth over the bytes read per token: 440 GB/s over about 4.4 GB is about
-100 t/s, so llama.cpp already reaches 60 to 70 % of it. A MoE reads only the experts it picks, which is where a dedicated
-engine should have more to gain.
+In the order of what they should bring. "Computed" is not measured.
 
-Storage, `pread` to ordinary memory on `/data` (one run; repeat, since the system was short of memory at the time):
-128 KiB 0.183 GB/s, 1 MiB 1.105, 4 MiB 1.925, 16 MiB 2.198, 4 threads of 1 MiB 3.194. Runs after that one fell to 0.25 to
-0.31 GB/s.
+1. **Give the app's 0.39 GiB back to the experts.** Its picture buffers are 4K (32 MiB each) although it draws in 1080p.
+   At about 7 tokens per second for each GiB, that is up to 3 more.
+2. **Read an expert once for all rows of a draft block that chose it** (R4). Computed: 0.5 to 2.4 ms of a step of 3 to 4
+   rows. It needs a kernel for 4 rows; lowering the present limit alone does not help.
+3. **The first half of the routed experts in one dispatch.** Computed: 0.3 ms a token.
+4. **Less memory for threads.** Smaller stacks for 27 threads (47 MiB, computed) and fewer heap arenas (up to 80 MiB, a
+   guess). Measure how deep the stacks go first.
+5. **Read each layer's experts once for 1,024 tokens of a long, new prompt.** The drive is 13 to 24 % of the reading time
+   there, which bounds the gain. Nothing for repeated prompts.
+6. **Several answers at once** on the PS5. The server has the code from Quarkstar; nobody measured it with paged experts.
+7. **The engine on PC graphics cards**: check logits against the processor, then speed.
+8. The screen says "Writing" also while the question is still being read.
+9. llama.cpp on the PS5 with a key, once no client needs it open.
 
-## Next
-
-1. `read()` into GPU memory through a second mapping (`window` job), and the storage speeds again (`io` job).
-2. The engine's first run: logits against the reference, then speed at 32, 512, 2048 and 8192 tokens.
-3. llama.cpp on the same model in the lab title.
+A caution about one development computer: a memory test found that its RAM flips a bit now and then. Repeat any result
+from it that is wrong in a single byte. The console's files were compared and are right.

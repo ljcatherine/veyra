@@ -57,6 +57,10 @@ class Cli(Base):
                 self.assertEqual(code, 0, err)
                 self.assertIn("veyra", (out + err).lower())
 
+    def test_help_with_a_command(self):
+        self.assertEqual(self.veyra("help", "connect"), self.veyra("connect", "--help"))
+        self.assertEqual(self.veyra("help", "fly")[0], 2)
+
     def test_unknown_command(self):
         code, _, err = self.veyra("fly")
         self.assertEqual(code, 2)

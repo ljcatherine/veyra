@@ -3,7 +3,7 @@
 # dependency at a pinned commit. Run through ps5/toolchain/run.sh: /work is a
 # persistent volume (toolchain stages leave a marker and are skipped on reruns),
 # /repo the Veyra checkout, /out where the title is copied, and /pin.h the
-# optional private provisioning header. TEST_TITLE_ID installs under a test ID.
+# optional private provisioning header.
 # local.sh runs the same steps without Docker, with those four paths elsewhere.
 set -euo pipefail
 W=${VEYRA_WORK:-/work} REPO=${VEYRA_REPO:-/repo} OUT=${VEYRA_OUT:-/out} PIN=${VEYRA_PIN:-/pin.h}
@@ -64,34 +64,36 @@ if stage vulkan; then
     done_ vulkan
 fi
 
+# For the two payloads, the launcher and the sensor reader: an SDK whose start code knows newer firmware than the driver's.
+if stage payload-sdk; then
+    pin https://github.com/ps5-payload-dev/sdk "$W/src/payload-sdk" dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0
+    LLVM_CONFIG="$llvm21" make -C "$W/src/payload-sdk" DESTDIR="$W/payload-sdk" install
+    done_ payload-sdk
+fi
+
 [[ -z "${STAGES_ONLY:-}" ]] || { echo "== toolchain ready in $W"; exit 0; }
 
-# The app: always from the current checkout.
-T="$W/nexusai"
-rm -rf "$T"
-bash "$REPO/prepare-build.sh" "$T"
-git -C "$T" submodule update --init --depth 1 third_party/llama.cpp
-git -C "$T" submodule update --init third_party/ps5-homebrew-ui
-[[ "$(git -C "$T/third_party/ps5-homebrew-ui" rev-parse HEAD)" == bf44d80384d5b8f8f4f213cf98d748887211328d ]]
-mkdir -p "$T/build"  # build-app.sh logs there before it makes its own folder
-[[ -z "${TEST_TITLE_ID:-}" ]] || python3 "$REPO/prepare-test-identity.py" "$T" --test-title-id "$TEST_TITLE_ID"
-pin_copy=$(mktemp -d)/nexus-pin.h
-trap 'rm -rf "$(dirname "$pin_copy")"' EXIT
-if [[ -f "$PIN" ]]; then  # build-app.sh requires an owner-only header owned by the builder
+# What the app is built from beside this repository: llama.cpp for ordinary GGUF files, and the interface kit.
+D="$W/app/third_party"
+mkdir -p "$D"
+[[ -e "$D/llama.cpp/.git" ]] || git init -q "$D/llama.cpp"
+if [[ "$(git -C "$D/llama.cpp" rev-parse -q --verify HEAD)" != 620d2225cc436ab0b001e3200e590e3b286ef9ab ]]; then
+    git -C "$D/llama.cpp" fetch -q --depth 1 https://github.com/ggml-org/llama.cpp 620d2225cc436ab0b001e3200e590e3b286ef9ab
+    git -C "$D/llama.cpp" checkout -q --detach --force FETCH_HEAD
+fi
+pin https://github.com/abhi245y/ps5-homebrew-ui "$D/ps5-homebrew-ui" bf44d80384d5b8f8f4f213cf98d748887211328d
+
+if [[ -f "$PIN" ]]; then # the build wants a header that only its owner can read
+    pin_copy=$(mktemp -d)/pin.h
+    trap 'rm -rf "$(dirname "$pin_copy")"' EXIT
     install -m 600 "$PIN" "$pin_copy"
-    export NEXUS_PS5_CONTROL_PIN_HEADER=$pin_copy
-else
-    echo "warning: no pin header; the control API on :8082 will not start on the console" >&2
+    export VEYRA_CONTROL_PIN=$pin_copy
 fi
-sdk=$(find "$W/ps5-opengl/build/sdk" -name libPS5OpenGL.a -path '*/lib/*' | head -1)
-[[ -n "$sdk" ]] || { echo "no libPS5OpenGL.a in the built SDK" >&2; exit 1; }
-if [[ -n "${VEYRA_HOST_INCLUDE:-}" ]]; then # headers build-app.sh would copy from /usr/include
-    h="$T/.deps/ps5-vk-headers"
-    mkdir -p "$h/include" "$h/cmake"
-    cp -r "$VEYRA_HOST_INCLUDE"/{vulkan,vk_video,spirv} "$h/include/"
-    printf 'add_library(SPIRV-Headers::SPIRV-Headers INTERFACE IMPORTED)\nset_target_properties(SPIRV-Headers::SPIRV-Headers PROPERTIES\n    INTERFACE_INCLUDE_DIRECTORIES "%s")\nset(SPIRV-Headers_FOUND TRUE)\n' \
-        "$h/include" > "$h/cmake/SPIRV-HeadersConfig.cmake"
-fi
-(cd "$T" && PS5_VULKAN_ROOT="$VK" PS5_OPENGL_SDK="$(dirname "$(dirname "$sdk")")" bash scripts/build-app.sh)
+# /repo is read-only in the container, and the build writes into its tree.
+T="$W/veyra"
+mkdir -p "$T"
+rsync -a --delete --exclude=/build --exclude=.git "$REPO/" "$T/"
+bash "$T/ps5/app/build.sh"
 rm -rf "$OUT/title" && cp -r "$T/build/app-ps5/title" "$OUT/title"
+cp "$T/build/app-ps5/launch.elf" "$OUT/"
 ls -la "$OUT/title"

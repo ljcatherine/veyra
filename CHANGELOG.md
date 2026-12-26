@@ -1,0 +1,36 @@
+# Changelog
+
+Veyra follows [semantic versioning](https://semver.org). Before 1.0.0, a minor version may break things and says so here.
+
+## 0.1.0 (unreleased)
+
+The first version under this name. Coming from NexusAI, read [docs/MIGRATION.md](docs/MIGRATION.md).
+
+### Added
+
+- An inference engine of its own, from Quarkstar q36, with experts read from the drive: Qwen4-35B-A3B at 3 bits and more
+  runs on a PS5 with 12 GiB.
+- Drafts that leave the text as it is, also with a temperature, thinking and tools.
+- `veyra` for Linux and Windows: `run`, `serve`, `claude`, `connect`, `status`, `models`, `doctor`, `bench`. `veyrad` is
+  the server.
+- OpenAI, Responses and Anthropic APIs with a key, and `/health`.
+- `veyra claude`: Claude Code on a model of your own.
+- PS5 app: new screens and startup animation, chat with history, model packs, a key made on the console.
+- `ps5/tools/veyra_ps5.py`: deploy, start and test from a computer.
+
+### Changed
+
+- **Breaking:** the PS5 app is a new title (PPSA99748) with its data in `/data/veyra`.
+- **Breaking:** Veyra's engine answers other computers only with the key.
+- The control API is `/v1/control`. `/v1/nexus` still answers.
+
+### Fixed
+
+- Reading the headers of all models takes 0.8 s instead of 22 s.
+- The launcher and the sensor reader crashed on firmware 14.40.
+
+### Removed
+
+- Everything that served the Nexus installation: preflight, provenance checks, test-title tools, artwork.
+
+Earlier: [NexusAI](docs/history/CHANGELOG-NexusAI.md), [PS5LM Plus](docs/history/CHANGELOG-PS5LM-Plus.md).

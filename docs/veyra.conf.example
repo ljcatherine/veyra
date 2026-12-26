@@ -1,0 +1,26 @@
+# Veyra's settings. Copy this file to
+#   Linux:   ~/.config/veyra/veyra.conf
+#   Windows: %APPDATA%\Veyra\veyra.conf
+# or name another place in VEYRA_CONFIG. "veyra help" prints the path in use.
+#
+# A line is the long name of an option and its value; "on" for an option without one. Anything
+# "veyra serve --help" or "veyra run --help" lists can be here. The environment wins over this
+# file, and the command line over both. A mistake is reported with its line.
+
+# For run and serve:
+# model = Qwen4-35B-A3B
+# ctx = 32768
+
+[serve]
+# host = 127.0.0.1
+# port = 8081
+# Another address than 127.0.0.1 needs a key. The file holds it in its first line (at least 16 characters).
+# api-key-file = /home/me/.config/veyra/api-key
+
+[run]
+# tokens = 2048
+
+# The server that "veyra status" and "veyra claude" talk to. "veyra connect ADDRESS" writes this for you.
+[client]
+# url = http://192.168.1.20:8081
+# key-file = /home/me/.config/veyra/api-key

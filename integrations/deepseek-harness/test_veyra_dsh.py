@@ -9,15 +9,15 @@ import threading
 import unittest
 from unittest import mock
 
-MODULE_PATH = Path(__file__).with_name("nexusai-dsh.py")
-SPEC = importlib.util.spec_from_file_location("nexusai_dsh", MODULE_PATH)
+MODULE_PATH = Path(__file__).with_name("veyra-dsh.py")
+SPEC = importlib.util.spec_from_file_location("veyra_dsh", MODULE_PATH)
 dsh = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(dsh)
 
 LISTING = {
     "object": "list",
     "data": [
-        {"id": "/data/PS5LM/models/Example-27B-Q2_0.gguf", "meta": {"n_ctx": 65536}},
+        {"id": "/data/veyra/models/Example-27B-Q2_0.gguf", "meta": {"n_ctx": 65536}},
         {"id": "small", "meta": {}},
     ],
 }
@@ -67,12 +67,12 @@ class PatchTest(unittest.TestCase):
     def test_patch_declares_route_and_default_model(self):
         text = dsh.patch_yaml("http://10.0.0.5:8081/v1", dsh.models_from_listing(LISTING))
         self.assertIn("- id: llm-pi-ai", text)
-        self.assertIn("      nexusai:", text)
-        self.assertIn("        apiKeyEnv: NEXUSAI_API_KEY", text)
+        self.assertIn("      veyra:", text)
+        self.assertIn("        apiKeyEnv: VEYRA_API_KEY", text)
         self.assertIn("        api: openai-completions", text)
         self.assertIn('        baseURL: "http://10.0.0.5:8081/v1"', text)
         self.assertIn("- id: agent-default-model", text)
-        self.assertIn('    model: "/data/PS5LM/models/Example-27B-Q2_0.gguf"', text)
+        self.assertIn('    model: "/data/veyra/models/Example-27B-Q2_0.gguf"', text)
         self.assertNotIn(dsh.API_KEY_PLACEHOLDER, text)
         self.assertIn("- id: session-title-llm\n  disabled: true\n", text)
 
@@ -99,7 +99,7 @@ class EndToEndTest(unittest.TestCase):
 
     def test_writes_owner_only_overlay_from_live_listing(self):
         with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "sub" / "nexusai.patch.yml"
+            out = Path(tmp) / "sub" / "veyra.patch.yml"
             self.assertEqual(dsh.main(["--base-url", self.base, "--out", str(out), "--model", "small"]), 0)
             self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
             self.assertEqual(stat.S_IMODE(out.parent.stat().st_mode), 0o700)
@@ -111,11 +111,11 @@ class EndToEndTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp) / "dsh"
             fake.write_text("#!/bin/sh\n"
-                            "test \"$NEXUSAI_API_KEY\" = nexusai-no-auth || exit 3\n"
+                            "test \"$VEYRA_API_KEY\" = veyra-no-auth || exit 3\n"
                             "echo '{\"type\":\"session\",\"sessionId\":\"s\"}'\n"
                             "echo '{\"type\":\"final\",\"reason\":{\"kind\":\"completed\"},\"text\":\"OK\"}'\n")
             fake.chmod(0o700)
-            env = {k: v for k, v in os.environ.items() if k != "NEXUSAI_API_KEY"}
+            env = {k: v for k, v in os.environ.items() if k != "VEYRA_API_KEY"}
             with mock.patch.dict(os.environ, env, clear=True):
                 self.assertEqual(dsh.smoke(str(fake), Path(tmp) / "p.yml", 30), "OK")
 

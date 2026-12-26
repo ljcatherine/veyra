@@ -1,4 +1,4 @@
-// Copied from PS5_Vulkan tooling/native/app_cpp_runtime.cpp; changed for PS5LM
+// Copied from PS5_Vulkan tooling/native/app_cpp_runtime.cpp; changed for PS5LM, where this comes from
 // where marked.
 /*
  * ps5-native-app-boilerplate - Minimal target C++ allocation runtime.
@@ -36,7 +36,7 @@ namespace
     return posix_memalign(&address, alignment, size == 0 ? 1 : size) == 0 ? address : nullptr;
 }
 
-// PS5LM: a failed allocation throws, as the standard says, so llama-server
+// A failed allocation throws, as the standard says, so llama-server
 // turns a request that does not fit into an error reply instead of the
 // process ending on a trap (a prompt checkpoint did, at 64k context).
 [[noreturn]] void allocation_failure()

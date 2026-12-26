@@ -24,6 +24,7 @@ if [[ -d $W/mamba/envs/ps5 ]]; then
     export PATH=$W/shim:$W/mamba/envs/ps5/bin:/usr/bin:/bin LD_LIBRARY_PATH=$W/mamba/envs/ps5/lib
 fi
 export PS5_PAYLOAD_SDK=$sdk PS5_VULKAN_ROOT=$vk
+[[ -n ${VEYRA_PAYLOAD_SDK:-} || ! -d $W/payload-sdk/bin ]] || VEYRA_PAYLOAD_SDK=$W/payload-sdk
 for f in "$archive" "$tool" "$vk/runtime/libc.prx" "$sdk/bin/prospero-lld" "$glsdk/lib/libPS5OpenGL.a" "$llama/CMakeLists.txt" "$kit/src"; do
     [[ -e $f ]] || { echo "ps5/app: missing $f: run ps5/toolchain/local.sh" >&2; exit 2; }
 done

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded, opt-in NexusAI chat completion benchmark (Python stdlib only).
+"""Bounded, opt-in Veyra chat completion benchmark (Python stdlib only).
 
 Read-only health and model discovery are the default. An inference POST requires
 --run-live. Neither mode can change the active model or server configuration.
@@ -68,7 +68,7 @@ class HTTPClient:
 
     def request(self, path: str, payload: dict | None = None) -> dict:
         headers = {"Accept": "application/json"}
-        token = os.environ.get("NEXUSAI_BENCH_BEARER_TOKEN")
+        token = os.environ.get("VEYRA_BENCH_BEARER_TOKEN")
         if token:
             headers["Authorization"] = f"Bearer {token}"
         data = None
