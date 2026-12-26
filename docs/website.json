@@ -40,6 +40,7 @@
       "pages": [
         ["benchmarks", "Benchmarks", "docs/BENCHMARKS.md", "Every speed, with the text and settings behind it"],
         ["architecture", "Architecture", "docs/ARCHITECTURE.md", "How the parts fit together"],
+        ["roadmap", "Roadmap", "docs/ROADMAP.md", "What comes next, in which order, and why"],
         ["engine", "State and decisions", "docs/ENGINE.md", "Why it is built this way, what failed, what is open"],
         ["security", "Security", "SECURITY.md", "Who can reach what, and what to know first"]
       ]

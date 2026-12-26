@@ -101,7 +101,7 @@ VPN, and never forward its ports to the internet. More in [SECURITY.md](SECURITY
 
 [Models](docs/MODELS.md) · [Commands](docs/COMMANDS.md) · [API](docs/API.md) · [When something does not work](docs/TROUBLESHOOTING.md) ·
 [Benchmarks](docs/BENCHMARKS.md) · [Architecture](docs/ARCHITECTURE.md) · [Development](docs/DEVELOPMENT.md) ·
-[State, decisions and what is open](docs/ENGINE.md) · [Coming from NexusAI](docs/MIGRATION.md) ·
+[Roadmap](docs/ROADMAP.md) · [State, decisions and what is open](docs/ENGINE.md) · [Coming from NexusAI](docs/MIGRATION.md) ·
 [Third-party work](THIRD_PARTY.md) · [For agents](AGENTS.md)
 
 ## Origins and licence

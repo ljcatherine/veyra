@@ -98,7 +98,8 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
 
 ## Open
 
-In the order of what they should bring. "Computed" is not measured.
+In the order of what they should bring. "Computed" is not measured. [ROADMAP.md](ROADMAP.md) says which version should
+bring what.
 
 1. **Take the memory of a long context back earlier.** It shrinks when a new text needs less than half.
 2. **Read an expert once for all rows of a draft block that chose it** (R4). Computed: 0.5 to 2.4 ms of a step of 3 to 4

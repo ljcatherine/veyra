@@ -72,6 +72,7 @@ experiments: `VEYRA_EXPERT_MIB` (memory for experts), `VEYRA_EXPERT_THREADS`, `V
 **The website follows by itself**, within about ten minutes. veyra.liamjc.dev reads `SHA256SUMS` of the newest release: the
 file names in it give the version and the downloads. At that version's tag it reads `CHANGELOG.md`, `docs/website.json` and
 the documents named there, and shows them under `/docs`. A pre-release, or a release without `SHA256SUMS`, changes nothing.
+The site's own code is only on https://git.liamjc.dev/veyra-site/, not on GitHub.
 
 ## Commits
 
