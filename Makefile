@@ -6,6 +6,8 @@
 #   make test        all tests that need no model and no graphics card
 #   make install     into PREFIX (/usr/local); DESTDIR for packages
 #   make dist        build/veyra-VERSION-PLATFORM.tar.gz (or .zip) for this version
+#   make ps5-dist    build/veyra-VERSION-ps5.zip with both titles, after ps5/app/build.sh
+#   make sums        build/SHA256SUMS of the three downloads
 #   make ps5-lab     the engine as a headless PS5 title (see ps5/README.md)
 #
 # Needs a C compiler, GNU make, the Vulkan headers and glslc (from shaderc). ARCH=x86-64-v3 builds for other computers than this one.
@@ -50,7 +52,7 @@ endif
 OBJECTS := $(ENGINE:%=$(B)/%.o) $(PROGRAMS:%=$(B)/%.o) $(CLI:%=$(B)/cli_%.o)
 WARN := -Wall -Wextra
 
-.PHONY: all cpu windows kernels test install dist clean ps5-lab
+.PHONY: all cpu windows kernels test install dist ps5-dist sums clean ps5-lab
 all: $(B)/veyra$(EXE) $(B)/veyrad$(EXE) $(if $(VULKAN),$(B)/vulkan/.made)
 
 cpu windows:
@@ -136,6 +138,19 @@ dist: all
 	cp engine/src/third_party/iris/LICENSE build/veyra-$(VERSION)-$(PLATFORM)/licenses/iris.txt
 	for f in rax linenoise; do sed '/\*\//q' $(S)/$$f.c > build/veyra-$(VERSION)-$(PLATFORM)/licenses/$$f.txt; done
 	cd build && $(if $(EXE),python3 -m zipfile -c veyra-$(VERSION)-$(PLATFORM).zip veyra-$(VERSION)-$(PLATFORM)/,tar czf veyra-$(VERSION)-$(PLATFORM).tar.gz veyra-$(VERSION)-$(PLATFORM))
+
+# The titles that ps5/app/build.sh has made, their launchers, and the tool that installs them.
+P := veyra-$(VERSION)-ps5
+TITLES := PPSA99748 PPSA99749
+ps5-dist: $(TITLES:%=build/app-ps5/title/%/eboot.bin) $(TITLES:%=build/app-ps5/launch-%.elf)
+	grep -aqF "$(VERSION)" build/app-ps5/title/PPSA99748/eboot.bin
+	rm -rf build/$(P) build/$(P).zip && mkdir -p build/$(P)/title
+	cp -r $(TITLES:%=build/app-ps5/title/%) build/$(P)/title/
+	cp $(TITLES:%=build/app-ps5/launch-%.elf) ps5/tools/veyra_ps5.py ps5/README.md LICENSE THIRD_PARTY.md build/$(P)/
+	cd build && python3 -m zipfile -c $(P).zip $(P)/
+
+sums:
+	cd build && sha256sum veyra-$(VERSION)-ps5.zip veyra-$(VERSION)-windows.zip veyra-$(VERSION)-linux.tar.gz > SHA256SUMS
 
 ps5-lab:
 	bash ps5/lab/build-engine.sh title

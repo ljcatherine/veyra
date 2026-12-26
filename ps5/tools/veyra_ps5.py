@@ -7,6 +7,7 @@
   press BUTTON      up down left right cross circle triangle square l1 r1 l2 r2; several are pressed one after the other
   screenshot FILE   what the television shows, as a BMP
   say TEXT          send a message in the app's chat
+  copy PATH ...     copy models, files or folders, to /data/veyra/models; what is already there in full is skipped
   load PATH         restart with this model; "unload" restarts without one
   log [NAME]        app.log, or engine.log
   key FILE          save the server's key in a file here: veyra connect HOST --key-file FILE
@@ -91,6 +92,39 @@ def deploy(console, folder):
     print(f"{title.name}: {len(files)} files, {sum(p.stat().st_size for p in files) / 1e6:.0f} MB, every byte compared")
 
 
+def copy(console, paths):
+    """Models into the app's folder. A file gets its name when it is complete, so that the app never lists half of one."""
+    for path in map(pathlib.Path, paths):
+        path = path.resolve()
+        # model.gguf last: it makes a folder of pieces a model.
+        files = sorted((p for p in path.rglob("*") if p.is_file()), key=lambda p: (p.name == "model.gguf", p)) if path.is_dir() else [path]
+        if not files or not files[0].is_file():
+            sys.exit(f"nothing to copy in {path}")
+        for file in files:
+            name, size = f"{HOME}/models/{file.relative_to(path.parent).as_posix()}", file.stat().st_size
+            for folder in reversed(pathlib.PurePosixPath(name).parents[:-2]):
+                try:
+                    console.ftp.mkd(str(folder))
+                except ftplib.error_perm:
+                    pass  # it is there
+            try:
+                there = console.ftp.size(name)
+            except ftplib.error_perm:
+                there = None
+            if there != size:
+                start = time.time()
+                with open(file, "rb") as f:
+                    console.ftp.storbinary("STOR " + name + ".part", f, 1 << 20)
+                if (sent := console.ftp.size(name + ".part")) != size:
+                    sys.exit(f"{name}: {sent} of {size} bytes arrived. Is the drive full?")
+                if there is not None:
+                    console.ftp.delete(name)
+                console.ftp.rename(name + ".part", name)
+                print(f"{name}: {size / 1e6:.0f} MB, {size / 1e6 / max(time.time() - start, 0.001):.0f} MB/s", flush=True)
+            else:
+                print(f"{name}: already there", flush=True)
+
+
 def wait_for_title(console, title, wait=60.0):
     """A title that is new on this console starts only once its scanner has registered it in /user/app."""
     end = time.time() + wait
@@ -126,17 +160,19 @@ def end(console):
 
 def main():
     args = sys.argv[1:]
-    known = "deploy launch quit cycle press screenshot say load unload log key report pace search".split()
+    known = "deploy copy launch quit cycle press screenshot say load unload log key report pace search".split()
     if args and args[0] in known and os.environ.get("PS5_HOST"):
         args.insert(0, os.environ["PS5_HOST"])
     if len(args) < 2 or args[1] not in known:
         sys.exit(__doc__)
     console, command, rest = Console(args[0]), args[1], args[2:]
-    if command in ("deploy", "launch", "cycle", "press", "screenshot", "say", "load", "key", "search") and not rest:
+    if command in ("deploy", "copy", "launch", "cycle", "press", "screenshot", "say", "load", "key", "search") and not rest:
         sys.exit(__doc__)
     taken = True
     if command == "deploy":
         deploy(console, rest[0])
+    elif command == "copy":
+        copy(console, rest)
     elif command == "launch":
         launch(console, rest[0])
     elif command == "quit":

@@ -1,5 +1,7 @@
 # Veyra on a PS5
 
+The same step by step, with less to read: https://veyra.liamjc.dev/setup
+
 | Folder | What it holds |
 | --- | --- |
 | `app/` | The app: screen, chat, model library, servers, control API. `app/build.sh` makes the title |
@@ -65,12 +67,16 @@ veyra ps5 models                                         # veyra ps5 --help: loa
 
 Copy them to `/data/veyra/models`, or to `veyra/models` on a USB drive.
 
-- **A Veyra pack** runs on Veyra's engine. It is a folder with `model.gguf` and the experts in pieces, made once on a
-  computer: `veyra job pack -m MODEL.gguf -o NAME`. Experts that do not fit in memory are read from the drive while the
-  model works. This is for Qwen4 mixture-of-experts files.
+- **Qwen4 35B A3B** is larger than the memory. Its file is taken apart once on a computer, with `veyra job pack`, and
+  its experts are then read from the drive while the model works.
+- **Muse Glimmer 1.5 30B** runs on Veyra's engine as it is, with a context of up to 512k.
 - **Any other GGUF** runs on llama.cpp, if it fits in memory. The library says which do.
-- **Muse Glimmer 1.5 30B** runs on Veyra's engine, with a context of up to 512k. Put its drafter in the same folder, with
-  `dflash`, `draft` or `assistant` in the name. `"muse_on_veyra": false` in `settings.json` takes llama.cpp.
+
+```bash
+python veyra_ps5.py 192.168.1.20 copy FOLDER_OR_FILE ...
+```
+
+[docs/MODELS.md](../docs/MODELS.md) says which files to take, and has every step.
 
 ## Files on the console
 

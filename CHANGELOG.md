@@ -2,7 +2,9 @@
 
 Veyra follows [semantic versioning](https://semver.org). Breaking changes are marked.
 
-## Unreleased
+## 1.1.0 (2026-12-27)
+
+A second PS5 title without a screen, Muse on Veyra's engine, and a full context of 512k read to its end.
 
 ### Added
 
@@ -20,12 +22,18 @@ Veyra follows [semantic versioning](https://semver.org). Breaking changes are ma
   switch and downloads work as in the app. It installs beside it and shares its folder.
 - `veyra ps5`: models, downloads, settings and logs of a PS5 from a computer.
 - The control API also changes settings, searches and downloads models, reads the models again and ends Veyra.
-- `ps5/tools/veyra_ps5.py key FILE` saves the server's key on the computer.
+- `ps5/tools/veyra_ps5.py key FILE` saves the server's key on the computer, and `copy PATH` copies models to the console.
+- `veyra job pack -table FILE` cuts Qwen4's n-gram table into the pieces the PS5 needs. Until now nothing said how to make
+  them. Packing was tried on Windows too.
+- Documents for users: [models](docs/MODELS.md), [commands](docs/COMMANDS.md), [API](docs/API.md) and
+  [troubleshooting](docs/TROUBLESHOOTING.md). They are also on https://veyra.liamjc.dev/docs, next to a
+  [setup guide](https://veyra.liamjc.dev/setup).
 
 ### Changed
 
 - The disk cache saves a growing Muse text every 32,768 tokens instead of every 10,240, because each file holds the whole
   text. `--kv-cache-continued-interval-tokens` still sets another distance.
+- The PS5 download holds both titles, Veyra and Veyra Engine.
 - The build makes `launch-PPSA99748.elf` and `launch-PPSA99749.elf` instead of `launch.elf`.
 
 ### Fixed
@@ -37,6 +45,8 @@ Veyra follows [semantic versioning](https://semver.org). Breaking changes are ma
 - PS5: a model that llama.cpp was still loading was called ready. The screen and `veyra ps5` now wait for the server.
 - The engine's log says why a prompt failed.
 - `ps5/tools/veyra_ps5.py`: the app could read a request before it was written.
+- `veyra connect --key-file FILE` remembers the whole path of the file. Before, `veyra claude` found the key only in the
+  folder where you had connected.
 
 ## 1.0.0 (2026-12-26)
 

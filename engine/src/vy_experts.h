@@ -46,6 +46,10 @@ struct vy_expert_header { /* the start of the first piece */
  * numbers a layer, or NULL. Returns 0, or prints what is wrong. */
 int vy_experts_pack(const char *model, const char *counts, const char *folder);
 
+/* Copies the GGUF with Qwen4's n-grams into a folder of pieces, which the PS5
+ * reads many times faster than one file (vy_table.h). Returns as above. */
+int vy_table_pack(const char *table, const char *folder);
+
 /* Bytes of a block of 256 weights, 0 for types the paged kernels do not read. */
 uint32_t vy_expert_block(uint32_t type);
 

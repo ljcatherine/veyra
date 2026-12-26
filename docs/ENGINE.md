@@ -3,7 +3,7 @@
 The working record of Veyra. Update it with every change that matters, failures included. Numbers are from a retail PS5
 with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](BENCHMARKS.md).
 
-## State (December 2026, 1.0.0)
+## State (December 2026, 1.1.0)
 
 | Part | State |
 | --- | --- |
@@ -13,7 +13,9 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
 | `veyra` on Linux and Windows as a client, `veyra claude` | works; Claude Code fixed two bugs in a test project with the PS5's model in 30 s, without asking |
 | Engine on Linux, processor | works; the reference |
 | Engine on a PC's graphics card | Windows: loads on an RTX 3070, nothing more was checked. Linux: builds |
-| Releases, website | 1.0.0 on GitHub: PS5 title, Windows and Linux programs; https://veyra.liamjc.dev |
+| Muse Glimmer 1.5 30B on Veyra's engine | works in the app, 512k of context; the longest real text had 29,000 tokens |
+| Veyra Engine, the title without a screen | works, worked from a computer |
+| Releases, website | 1.1.0 on GitHub: both PS5 titles, Windows and Linux programs; https://veyra.liamjc.dev follows the newest release ([how](DEVELOPMENT.md#release)) |
 
 ## Decisions
 

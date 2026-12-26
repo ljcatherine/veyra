@@ -354,3 +354,25 @@ int vy_experts_pack(const char *model, const char *counts, const char *folder) {
     if (o.ok) printf("%s: %.2f GiB in %d pieces\n", folder, o.at / 1073741824.0, (int)((o.at + VY_EXPERT_PIECE - 1) / VY_EXPERT_PIECE));
     return o.ok ? 0 : 1;
 }
+
+int vy_table_pack(const char *table, const char *folder) {
+    enum { CHUNK = 16 << 20 };
+    static const char name[] = "per_layer_token_embd.weight";
+    FILE *f = fopen(table, "rb");
+    if (!f) { printf("FAIL opening %s\n", table); return 1; }
+    uint8_t *chunk = malloc(CHUNK);
+    size_t n = chunk ? fread(chunk, 1, CHUNK, f) : 0;
+    bool found = false;
+    if (n > sizeof name && !memcmp(chunk, "GGUF", 4))
+        for (size_t i = 0; !found && i + sizeof name <= n; i++) found = !memcmp(chunk + i, name, sizeof name - 1);
+    struct output o = {.folder = folder, .fd = -1, .ok = found};
+    if (!found) printf("FAIL %s is not a GGUF with n-grams\n", table);
+    else if (mkdir(folder, 0755) && errno != EEXIST) { printf("FAIL making %s\n", folder); o.ok = false; }
+    for (; o.ok && n; n = fread(chunk, 1, CHUNK, f)) put(&o, chunk, n);
+    if (ferror(f)) { printf("FAIL reading %s\n", table); o.ok = false; }
+    if (o.fd >= 0 && close(o.fd)) o.ok = false;
+    fclose(f);
+    free(chunk);
+    if (o.ok) printf("%s: %.2f GiB in %d pieces\n", folder, o.at / 1073741824.0, (int)((o.at + VY_EXPERT_PIECE - 1) / VY_EXPERT_PIECE));
+    return o.ok ? 0 : 1;
+}

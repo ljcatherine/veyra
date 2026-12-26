@@ -14,7 +14,7 @@ import unittest
 import gguf
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-VEYRA = os.environ.get("VEYRA", str(ROOT / "build" / "cpu" / "veyra"))
+VEYRA = os.path.abspath(os.environ.get("VEYRA", ROOT / "build" / "cpu" / "veyra"))
 COMMANDS = ["run", "serve", "claude", "connect", "ps5", "status", "models", "doctor", "bench", "job"]
 
 
@@ -99,6 +99,16 @@ class Cli(Base):
         self.assertRegex(out, r"Small-ngram-Q8_0 .*n-gram table")
         self.assertRegex(out, r"Packed-A3B .*experts from the drive")
         self.assertNotIn("broken", out)
+
+    def test_pack_cuts_an_n_gram_table(self):
+        table = gguf.write(self.home / "engram.gguf_file", tensor="per_layer_token_embd.weight")
+        code, out, _ = self.veyra("job", "pack", "-table", str(table), "-o", str(self.home / "Model"))
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.home / "Model-ngram" / "part-000").read_bytes(), table.read_bytes())
+        code, out, _ = self.veyra("job", "pack", "-table", str(gguf.write(self.home / "m.gguf")), "-o", str(self.home / "Other"))
+        self.assertEqual(code, 1)
+        self.assertIn("not a GGUF with n-grams", out)
+        self.assertFalse((self.home / "Other-ngram").exists())
 
     def test_an_unclear_name_asks_which(self):
         gguf.write(self.models / "Qwen4-A.gguf")
@@ -330,6 +340,18 @@ class Client(Base):
             self.assertEqual(key.stat().st_mode & 0o77, 0)
         self.assertEqual(conf.read_text().replace("\\", "/"), f"ctx = 8192\n[client]\nurl = {url}\nkey-file = {key}\n# mine\n[serve]\nport = 9000".replace("\\", "/"))
         self.assertEqual(self.veyra("status", **env)[0], 0)
+
+    def test_connect_remembers_a_key_file_from_any_folder(self):
+        url, env = self.serve(key="abcd-efgh-2345-6789-wxyz"), dict(VEYRA_CONFIG=str(self.home / "veyra.conf"))
+        (self.home / "key.txt").write_text("abcd-efgh-2345-6789-wxyz\n")
+        here = os.getcwd()
+        os.chdir(self.home)
+        try:
+            self.assertEqual(self.veyra("connect", url, "--key-file", "key.txt", **env)[0], 0)
+        finally:
+            os.chdir(here)
+        code, _, err = self.veyra("status", **env)
+        self.assertEqual(code, 0, err)
 
     def test_connect_without_a_key_or_a_server(self):
         env = dict(VEYRA_HOME=str(self.home / "h"))

@@ -9,7 +9,7 @@
 
 A standalone AI engine that runs large language models on hardware you own, with a server for the APIs your tools speak.
 
-[Start](#start) · [Claude Code](#claude-code) · [PS5](ps5/README.md) · [Architecture](docs/ARCHITECTURE.md) · [Benchmarks](docs/BENCHMARKS.md) · [Development](docs/DEVELOPMENT.md) · [Changelog](CHANGELOG.md) · [Website](https://veyra.liamjc.dev)
+[Setup guide](https://veyra.liamjc.dev/setup) · [Claude Code](#claude-code) · [PS5](ps5/README.md) · [Models](docs/MODELS.md) · [API](docs/API.md) · [Benchmarks](docs/BENCHMARKS.md) · [Changelog](CHANGELOG.md) · [Website](https://veyra.liamjc.dev)
 
 </div>
 
@@ -34,7 +34,7 @@ A standalone AI engine that runs large language models on hardware you own, with
 | | State |
 | --- | --- |
 | PS5 app: engine, server, screen, chat, model library | Works, tested on firmware 14.40 |
-| Veyra Engine on the PS5: the same without a screen, worked from a computer | New |
+| Veyra Engine on the PS5: the same without a screen, worked from a computer | Works, tested on firmware 14.40 |
 | `veyra` on Windows and Linux as a client: `connect`, `status`, `claude`, `ps5` | Works |
 | Engine on Linux, processor | Works; the reference for correct results |
 | Engine on Linux with a Vulkan card | Builds; not tested on a card by us. Quarkstar's authors use theirs on a BC-250 |
@@ -44,7 +44,8 @@ A standalone AI engine that runs large language models on hardware you own, with
 | Qwen3.6, Inkling | Inherited from Quarkstar, tested less |
 | Any other GGUF | On the PS5, through llama.cpp |
 
-Downloads for the PS5, Windows and Linux are in the [releases](https://github.com/ljcatherine/veyra/releases).
+Downloads for the PS5, Windows and Linux are in the [releases](https://github.com/ljcatherine/veyra/releases). The PS5 download
+holds both titles, with and without a screen.
 
 ## Start
 
@@ -64,7 +65,7 @@ curl http://127.0.0.1:8081/v1/chat/completions -H "Content-Type: application/jso
   -d '{"model":"any","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-**On a PS5** that already runs homebrew: [ps5/README.md](ps5/README.md).
+**On a PS5** that already runs homebrew: the [setup guide](https://veyra.liamjc.dev/setup), or [ps5/README.md](ps5/README.md).
 
 `veyra help` lists the commands, `veyra help COMMAND` their options. Settings can live in a file:
 [docs/veyra.conf.example](docs/veyra.conf.example).
@@ -98,7 +99,8 @@ VPN, and never forward its ports to the internet. More in [SECURITY.md](SECURITY
 
 ## Documents
 
-[Architecture](docs/ARCHITECTURE.md) · [Development](docs/DEVELOPMENT.md) · [Benchmarks](docs/BENCHMARKS.md) ·
+[Models](docs/MODELS.md) · [Commands](docs/COMMANDS.md) · [API](docs/API.md) · [When something does not work](docs/TROUBLESHOOTING.md) ·
+[Benchmarks](docs/BENCHMARKS.md) · [Architecture](docs/ARCHITECTURE.md) · [Development](docs/DEVELOPMENT.md) ·
 [State, decisions and what is open](docs/ENGINE.md) · [Coming from NexusAI](docs/MIGRATION.md) ·
 [Third-party work](THIRD_PARTY.md) · [For agents](AGENTS.md)
 

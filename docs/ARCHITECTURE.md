@@ -39,13 +39,7 @@ and tests are on Qwen4-35B-A3B; the other families were inherited and are checke
 
 `veyrad`, or `veyra serve`. One worker generates; other requests wait.
 
-| Path | What it is |
-| --- | --- |
-| `GET /health` | loaded, busy, context, speed. The only path that needs no key |
-| `GET /v1/models` | the loaded model |
-| `POST /v1/chat/completions`, `/v1/completions` | OpenAI |
-| `POST /v1/responses` | OpenAI Responses |
-| `POST /v1/messages`, `/v1/messages/count_tokens` | Anthropic; what Claude Code uses |
+[API.md](API.md) has the paths.
 
 It listens on 127.0.0.1:8081. Another address needs a key, or an explicit `--no-api-key`.
 
@@ -76,29 +70,7 @@ that shows three names, so it cannot collide with llama.cpp.
 no OpenGL, controller or sound; servers, planner, model switch and downloads are the same code. The control API is then
 the only way to work it. At its start it loads the default model, else the last one, else the largest that fits, packs first.
 
-### Control API, port 8082
-
-Bearer token: the server's key, or the token whose hash is in `control.token`. It answers only the console itself unless
-`control.lan` exists; in Veyra Engine it always answers other computers too. It cannot name paths or run commands, and
-writes only models from Hugging Face into the models folder and the settings listed here. Values go into the address, never
-into a body.
-
-| Request | Result |
-| --- | --- |
-| `GET /v1/control/status` | state, model, context, speeds, memory |
-| `GET /v1/control/models` | installed models: id, name, size, architecture, whether each fits |
-| `POST /v1/control/models/{id}/load`, `/v1/control/models/unload` | 202, and the app restarts |
-| `POST /v1/control/models/rescan` | looks for models again |
-| `GET /v1/control/logs/app`, `/logs/llama`, with `?after=` | new log lines since a cursor |
-| `GET /v1/control/settings`, `POST` with `?NAME=VALUE&…` | `longest_context`, `kv_type`, `drafts`, `tools`, `scratch_limit_gib`, `auto_load`, `default_model` (an id). All or nothing; for the next load |
-| `GET /v1/control/market?search=WORDS`, `?repo=OWNER/NAME` | repositories, or the GGUF files of one |
-| `GET /v1/control/downloads`, `POST` with `?repo=…&file=…` | the queue, or one more in it. Only a file that the repository lists |
-| `POST /v1/control/downloads/{number}/pause`, `/resume`, `/remove` | 202 |
-| `POST /v1/control/quit` | 202, and Veyra ends |
-
-`veyra ps5` on a computer uses these.
-
-`/v1/nexus/…` still answers as another name for `/v1/control/…`.
+The control API on port 8082 is described in [API.md](API.md#control-api).
 
 ## File formats
 

@@ -18,7 +18,10 @@
 static int cmd_job(int argc, char **argv) {
     if (argc > 1 && argv[1][0] != '-') return vy_engine_job(argc - 1, argv + 1);
     puts("Usage: veyra job bench -m MODEL -p TEXT.txt [-s 32,512,2048] [-n TOKENS] [-r RUNS] [-c CTX] [-mtp DRAFT] [-logits DIR] [-cpu]\n"
-         "       veyra job pack -m MODEL -o FOLDER [-counts FILE]\n\nengine/src/vy_engine.c describes them.");
+         "       veyra job pack [-m MODEL] [-table FILE] -o FOLDER [-counts FILE]\n\n"
+         "pack prepares a Qwen4 mixture-of-experts GGUF for the PS5, once: its experts in pieces, which the console reads from\n"
+         "the drive when they do not all fit in memory. -table does the same for the file with its n-grams, into FOLDER-ngram.\n"
+         "The PS5 needs both folders. engine/src/vy_engine.c describes the other options.");
     return argc > 1 ? 0 : 2;
 }
 

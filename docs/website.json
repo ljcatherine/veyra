@@ -1,0 +1,57 @@
+{
+  "about": "What veyra.liamjc.dev shows of this version. DEVELOPMENT.md, under Release, says how it gets there.",
+  "facts": [
+    ["Model", "35B", "parameters, 3.25 to 4.25 bits"],
+    ["File", "16.3", "GiB on the drive"],
+    ["Memory", "12.2", "GiB for a PS5 title"],
+    ["Writes", "69", "tokens per second at best, in the app"]
+  ],
+  "speeds": {
+    "texts": ["Agent work", "C++", "Prose"],
+    "start": 1,
+    "runs": [
+      { "name": "Less memory", "note": "7.65 GiB for experts", "values": [59.6, 48, 47] },
+      { "name": "Veyra", "note": "with a screen", "values": [69, 56, 53] },
+      { "name": "Veyra Engine", "note": "no screen", "values": [71, 58, 54] }
+    ]
+  },
+  "status": [
+    ["Veyra on the PS5", "Engine, server, chat and model library. Tested on firmware 14.40.", "Works"],
+    ["Veyra Engine on the PS5", "The same without a screen, worked from a computer.", "Works"],
+    ["Windows and Linux as a client", "Connect to a console, run Claude Code on its model.", "Works"],
+    ["Muse Glimmer 1.5 30B", "On Veyra's engine. The longest real text so far had 29,000 tokens.", "Works"],
+    ["Other GGUF models on PS5", "Run through llama.cpp.", "Works"],
+    ["Engine on Linux, processor", "The reference for correct results.", "Works"],
+    ["Engine on a PC's graphics card", "Loads a model on an RTX 3070, not tested further.", "Early"]
+  ],
+  "docs": [
+    {
+      "name": "Use it",
+      "pages": [
+        ["models", "Models", "docs/MODELS.md", "Which ones run, which files they take, and how to prepare them"],
+        ["commands", "Commands", "docs/COMMANDS.md", "Everything veyra does on a computer"],
+        ["api", "API", "docs/API.md", "Use the model from your own programs"],
+        ["ps5", "On the PS5", "ps5/README.md", "Both titles, their files, and building them"],
+        ["troubleshooting", "Troubleshooting", "docs/TROUBLESHOOTING.md", "What a message means and what to do"]
+      ]
+    },
+    {
+      "name": "Understand it",
+      "pages": [
+        ["benchmarks", "Benchmarks", "docs/BENCHMARKS.md", "Every speed, with the text and settings behind it"],
+        ["architecture", "Architecture", "docs/ARCHITECTURE.md", "How the parts fit together"],
+        ["engine", "State and decisions", "docs/ENGINE.md", "Why it is built this way, what failed, what is open"],
+        ["security", "Security", "SECURITY.md", "Who can reach what, and what to know first"]
+      ]
+    },
+    {
+      "name": "Work on it",
+      "pages": [
+        ["development", "Development", "docs/DEVELOPMENT.md", "Build, test, change the engine, release"],
+        ["from-nexusai", "From NexusAI", "docs/MIGRATION.md", "What moved, for the console, clients and builders"],
+        ["third-party", "Third-party work", "THIRD_PARTY.md", "What Veyra is built on, with licences"],
+        ["changelog", "Changelog", "CHANGELOG.md", "What each version changed"]
+      ]
+    }
+  ]
+}

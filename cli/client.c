@@ -15,6 +15,10 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#ifdef _WIN32
+#define realpath(path, out) _fullpath(out, path, 0)
+#endif
+
 #define DEFAULT_URL "http://127.0.0.1:8081"
 
 struct server { char url[256], host[200], port[8], key[256]; };
@@ -291,7 +295,7 @@ int cmd_connect(int argc, char **argv) {
              "  --key-file  Take the key from this file instead, and remember the file");
         return argc < 2 ? 2 : 0;
     }
-    char url[300], file[PATH_ROOM] = "", where[PATH_ROOM];
+    char url[300], file[PATH_ROOM] = "", where[PATH_ROOM], *full;
     struct server s = {0};
     snprintf(url, sizeof url, "%s%s", strstr(argv[1], "://") ? "" : "http://", argv[1]);
     if (argc == 4 && !strcmp(argv[2], "--key-file")) snprintf(file, sizeof file, "%s", argv[3]);
@@ -326,6 +330,7 @@ int cmd_connect(int argc, char **argv) {
         if (!model) fprintf(stderr, "veyra: %s does not accept the key\n", s.url);
         return 1;
     }
+    if (file[0] && (full = realpath(file, NULL))) snprintf(file, sizeof file, "%s", full), free(full); /* it has to be found from any folder */
     if (s.key[0] && !file[0]) {
         home_path(file, "api-key");
         FILE *f = create_private(file);

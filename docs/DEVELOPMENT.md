@@ -10,6 +10,7 @@ make cpu              # without Vulkan: the reference for correct results
 make windows          # veyra.exe, on Linux with llvm-mingw (WINDOWS_CC names the compiler)
 make install          # PREFIX=/usr/local
 make dist             # build/veyra-VERSION-PLATFORM.tar.gz or .zip
+make ps5-dist         # the PS5 download, both titles, after ps5/app/build.sh
 ```
 
 `ARCH=x86-64-v3` builds for other computers than this one. The version is in `engine/src/veyra_version.h`; the PS5
@@ -48,6 +49,29 @@ Useful variables: `VEYRA_CONFIG`, `VEYRA_MODELS`, `VEYRA_HOME`, `VEYRA_URL`, `VE
 experiments: `VEYRA_EXPERT_MIB` (memory for experts), `VEYRA_EXPERT_THREADS`, `VEYRA_PROF` (time per kernel),
 `VEYRA_TIMELINE`, `VEYRA_ROUTE_TRACE`, `VEYRA_DRAFTS`, `VEYRA_MUSE_ATTN`,
 `VEYRA_MUSE_MM`, `VEYRA_MUSE_STORE`, `VEYRA_MUSE_SUBMIT`.
+
+## Release
+
+1. Set the version in `engine/src/veyra_version.h`. Give its section in [CHANGELOG.md](../CHANGELOG.md) the heading
+   `## X.Y.Z (YYYY-MM-DD)`. Go through [website.json](website.json): numbers, what works, and the list of documents.
+2. Run the tests, then build all three downloads:
+
+   ```bash
+   make dist ARCH=x86-64-v3 && make dist PLATFORM=windows
+   bash ps5/app/build.sh && make ps5-dist && make sums
+   ```
+
+3. Install both titles from the finished zip on a console, and connect with the finished program.
+4. Push, tag `vX.Y.Z`, and publish the three files together with `SHA256SUMS`:
+
+   ```bash
+   gh release create vX.Y.Z --verify-tag --notes-file NOTES.md build/veyra-X.Y.Z-ps5.zip build/veyra-X.Y.Z-windows.zip \
+     build/veyra-X.Y.Z-linux.tar.gz build/SHA256SUMS
+   ```
+
+**The website follows by itself**, within about ten minutes. veyra.liamjc.dev reads `SHA256SUMS` of the newest release: the
+file names in it give the version and the downloads. At that version's tag it reads `CHANGELOG.md`, `docs/website.json` and
+the documents named there, and shows them under `/docs`. A pre-release, or a release without `SHA256SUMS`, changes nothing.
 
 ## Commits
 

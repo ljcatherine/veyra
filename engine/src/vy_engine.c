@@ -6,8 +6,10 @@
  *         [-logits DIR] [-warm] [-cpu] [-draft DRAFT.gguf] [-margin M] [-nll]
  *         [-empty] [-file FILE]
  *   q36-bench ...      Quarkstar's own benchmark, with its options
- *   pack -m MODEL -o FOLDER [-counts FILE]   on Linux: a folder of the model's
- *         experts, which the engine reads when they do not all fit in memory
+ *   pack [-m MODEL] [-table FILE] -o FOLDER [-counts FILE]   on a computer: a
+ *         folder of the model's experts, which the engine reads when they do not
+ *         all fit in memory. -table does the same for the GGUF with a Qwen4's
+ *         n-grams, into FOLDER-ngram, the name by which the PS5 app finds it
  *
  * bench prints one JSON object per line. Each size is a fresh prompt of
  * exactly that many tokens, then exactly TOKENS greedy tokens without EOS.
@@ -404,15 +406,19 @@ static int bench(int argc, char **argv) {
 
 #ifndef __PROSPERO__
 static int pack(int argc, char **argv) {
-    const char *model = NULL, *folder = NULL, *counts = NULL;
+    const char *model = NULL, *folder = NULL, *counts = NULL, *table = NULL;
     for (int i = 1; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "-m")) model = argv[i + 1];
         else if (!strcmp(argv[i], "-o")) folder = argv[i + 1];
         else if (!strcmp(argv[i], "-counts")) counts = argv[i + 1];
+        else if (!strcmp(argv[i], "-table")) table = argv[i + 1];
         else { printf("FAIL unknown option %s\n", argv[i]); return 2; }
     }
-    if (!model || !folder) { printf("FAIL pack needs -m MODEL and -o FOLDER\n"); return 2; }
-    return vy_experts_pack(model, counts, folder);
+    char ngrams[1024];
+    if (!(model || table) || !folder) { printf("FAIL pack needs -o FOLDER, and -m MODEL or -table FILE\n"); return 2; }
+    if (snprintf(ngrams, sizeof ngrams, "%s-ngram", folder) >= (int)sizeof ngrams) { printf("FAIL the name is too long\n"); return 2; }
+    const int rc = model ? vy_experts_pack(model, counts, folder) : 0;
+    return rc || !table ? rc : vy_table_pack(table, ngrams);
 }
 #endif
 
