@@ -9308,6 +9308,8 @@ static void generate_job(server *s, server_slot *slot, job *j) {
             return;
         }
         trace_event(s, trace_id, "prefill failed: %s", err);
+        server_log(Q36_LOG_PREFILL, "veyrad: %s ctx=%s prefill failed at %d: %s",
+                   j->req.kind == REQ_CHAT ? "chat" : "completion", ctx_span, q36_session_pos(slot->session), err);
         if (j->req.stream) sse_error(j->fd, &j->req, err);
         else http_error(j->fd, 500, err);
         return;

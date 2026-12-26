@@ -129,10 +129,10 @@ static bool q36_q4_paged_fits(q36_engine *e, uint32_t cap) {
 
 /* Memory is given out from the lowest address. This takes bytes there in pieces, for what comes next to lie above. */
 enum { Q36_Q4_FILL = 256 };
-static uint32_t q36_q4_fill(q36_gpu_tensor **fill, uint64_t bytes, uint64_t piece) {
+static uint32_t q36_q4_fill(q36_gpu_tensor **fill, uint64_t bytes, uint64_t piece, uint32_t most) {
     uint32_t n=0;
     for (; piece>=4u<<20; piece/=4)
-        for (; n<Q36_Q4_FILL && piece<=bytes && (fill[n]=q36_gpu_tensor_alloc_uninitialized(piece)); n++) bytes-=piece;
+        for (; n<most && piece<=bytes && (fill[n]=q36_gpu_tensor_alloc_uninitialized(piece)); n++) bytes-=piece;
     return n;
 }
 
@@ -144,8 +144,14 @@ static bool q36_q4_paged_start(q36_engine *e, uint32_t cap, uint64_t less) {
     /* What the experts leave stays free at the lowest addresses. The buffers of a batch and all small ones settle there,
      * and never between two pools, where they would split the memory the next change of the context needs whole. */
     q36_gpu_tensor *fill[Q36_Q4_FILL];
-    const uint64_t have=vy_free_memory(NULL), rest=budget+(32u<<20); /* without less, or trying again would not help */
-    uint32_t filled=have>rest ? q36_q4_fill(fill,have-rest,4u<<20) : 0;
+    const uint64_t rest=budget+(32u<<20); /* without less, or trying again would not help */
+    uint32_t filled=0;
+    /* Counted in the one large hole: what is free in small ones is of no use to the experts. */
+    for (uint32_t more=1; more && filled<Q36_Q4_FILL; filled+=more) {
+        uint64_t largest;
+        vy_free_memory(&largest);
+        more=largest>rest ? q36_q4_fill(fill+filled,largest-rest,4u<<20,Q36_Q4_FILL-filled) : 0;
+    }
     const bool started=q36_gpu_vy_experts_start(e->experts,Q36_N_LAYER+(e->q4_mtp!=NULL),budget-less,q36_q4_paged_rows(e,cap),scores,kept);
     while (filled) q36_gpu_tensor_free(fill[--filled]);
     if (!started) return false;
@@ -1022,6 +1028,23 @@ static bool q36_q4_gpu_caches(q36_q4_gpu *g, uint32_t cap, uint32_t rows) {
     return true;
 }
 
+/* Caches of cap tokens in what is free outside the one large hole, as many as fit. The first small cache of a session
+ * lay there, and experts cannot use it. */
+static void q36_q4_gpu_caches_aside(q36_q4_gpu *g, uint32_t layers, uint32_t cap) {
+    uint64_t bytes[3], largest, now;
+    q36_gpu_tensor **arrays[3];
+    uint64_t aside=vy_free_memory(&largest);
+    aside-=largest;
+    for (uint32_t j=0; j<3; j++) for (uint32_t i=0; i<layers; i++) {
+        q36_q4_gpu_cache_of(g,i,arrays,cap,bytes);
+        const uint64_t large=q36_q4_large(bytes[j]);
+        if (large>aside || !(*arrays[j]=q36_gpu_tensor_alloc_uninitialized(large))) break;
+        vy_free_memory(&now);
+        if (now<largest) { q36_gpu_tensor_free(*arrays[j]), *arrays[j]=NULL; break; } /* it was split up */
+        aside-=large;
+    }
+}
+
 /* The same while the experts are out of memory, but the new caches lie where the old ones were, at the end of the one
  * large hole. Anywhere else they would leave two holes, and experts need large pieces. The system gives memory out from
  * its start, so the rest of the hole is taken for a moment. If it is too small, the old size stays. */
@@ -1045,24 +1068,31 @@ static bool q36_q4_gpu_caches_move(q36_q4_gpu *g, uint32_t cap, uint32_t rows) {
         q36_q4_gpu_cache_of(g,i,arrays,cap,bytes);
         for (uint32_t j=0; j<3; j++) q36_gpu_tensor_free(*arrays[j]), *arrays[j]=NULL;
     }
+    if (ok) q36_q4_gpu_caches_aside(g,layers,cap);
+    uint64_t aside=0; /* these stay where they are */
+    for (uint32_t i=0; ok && i<layers; i++) {
+        q36_q4_gpu_cache_of(g,i,arrays,cap,bytes);
+        for (uint32_t j=0; j<3; j++) if (*arrays[j]) aside|=1ull<<(3*i+j), total-=q36_q4_large(bytes[j]);
+    }
     /* To the highest addresses: what is free lies below then, in one piece for the experts. */
     q36_gpu_tensor *fill[Q36_Q4_FILL];
     const uint64_t have=vy_free_memory(NULL);
-    uint32_t filled=ok && have>total ? q36_q4_fill(fill,have-total,64u<<20) : 0;
+    uint32_t filled=ok && have>total ? q36_q4_fill(fill,have-total,64u<<20,Q36_Q4_FILL) : 0;
     bool there=false;
     for (int again=0; ok && !there && again<2; ) {
         there=true;
         for (uint32_t i=0; there && i<layers; i++) {
             q36_q4_gpu_cache_of(g,i,arrays,again ? old : cap,bytes);
-            for (uint32_t j=0; there && j<3; j++) there=(*arrays[j]=q36_gpu_tensor_alloc_uninitialized(q36_q4_large(bytes[j])))!=NULL;
+            for (uint32_t j=0; there && j<3; j++)
+                there=*arrays[j] || (*arrays[j]=q36_gpu_tensor_alloc_uninitialized(q36_q4_large(bytes[j])))!=NULL;
         }
         if (there) { g->cap=again ? old : cap; break; }
+        if (!filled) again++, aside=0;
         for (uint32_t i=0; i<layers; i++) {
             q36_q4_gpu_cache_of(g,i,arrays,cap,bytes);
-            for (uint32_t j=0; j<3; j++) q36_gpu_tensor_free(*arrays[j]), *arrays[j]=NULL;
+            for (uint32_t j=0; j<3; j++) if (!(aside>>(3*i+j)&1)) q36_gpu_tensor_free(*arrays[j]), *arrays[j]=NULL;
         }
         if (filled) q36_gpu_tensor_free(fill[--filled]);
-        else again++;
     }
     while (filled) q36_gpu_tensor_free(fill[--filled]);
     for (uint32_t i=0; ok && there && i<layers; i++) if (kept[i]) {

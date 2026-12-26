@@ -156,8 +156,9 @@ std::string http_get(int port, const char * path, int timeout_s) {
         }
     }
     close(fd);
+    // "HTTP/1.1 200 OK": llama-server answers 503 while it loads, which is not an answer.
     const size_t body = out.find("\r\n\r\n");
-    return body == std::string::npos ? std::string() : out.substr(body + 4);
+    return body == std::string::npos || out.compare(8, 5, " 200 ") != 0 ? std::string() : out.substr(body + 4);
 }
 
 double metric(const std::string & text, const char * name) {
