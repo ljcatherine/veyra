@@ -34,7 +34,14 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
    know what was said; the server never changes what another client sends and answers `context_length_exceeded`. The request
    for the summary starts with the text the server has already read. Tested against small servers on a computer, not yet on
    the console.
-10. **A title of its own** (PPSA99748), so that NexusAI and PS5LM stay installed and untouched.
+10. **Muse's cache can grow where it is** (`VEYRA_MUSE_CACHE=pieces`, off by default). Its 13 global layers take 5.3 KiB a
+    token (K q8_0, V q4_0), its 39 window layers a fixed 34 MiB. The addresses of the whole context are taken at the start
+    and memory is bound behind them as the text grows, `VEYRA_MUSE_PIECE` tokens at a time (32768). Nothing is copied, and
+    kernels see one buffer that never moves. `VEYRA_MUSE_KEEP_MIB` (128) stay free. Where a text no longer fits beside the
+    drafter, the drafter's memory goes to the text, and it returns with the next new text that leaves room. `whole` takes
+    all of the context at the start; `copy` is what Quarkstar does. Tested on a computer with a software driver, where all
+    three give the same bits; **not yet on the console**, where the speed of memory bound this way has to be measured.
+11. **A title of its own** (PPSA99748), so that NexusAI and PS5LM stay installed and untouched.
 
 ## Findings that shaped it
 
@@ -81,7 +88,9 @@ In the order of what they should bring. "Computed" is not measured.
 6. **Several answers at once** on the PS5. The server has the code from Quarkstar; nobody measured it with paged experts.
 7. **The engine on PC graphics cards**: check logits against the processor, then speed.
 8. The screen says "Writing" also while the question is still being read.
-9. llama.cpp on the PS5 with a key, once no client needs it open.
+9. **Muse on the console with 128k tokens and more**: the speed with `VEYRA_MUSE_CACHE=pieces`, the memory left at 256k and
+   512k with and without the drafter, and what K in q4_0 costs this model.
+10. llama.cpp on the PS5 with a key, once no client needs it open.
 
 A caution about one development computer: a memory test found that its RAM flips a bit now and then. Repeat any result
 from it that is wrong in a single byte. The console's files were compared and are right.

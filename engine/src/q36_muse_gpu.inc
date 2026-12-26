@@ -4,7 +4,7 @@ typedef struct {
     q36_gpu_tensor *x, *norm, *tmp, *q, *key, *value, *gate, *up, *mid;
     q36_gpu_tensor *rope, *packed, *partials, *logits;
     struct muse_draft *draft;
-    unsigned kb, vb, cap, ring, batch, written;
+    unsigned kb, vb, cap, ring, batch, written, kind;
     unsigned prompt, saved_written;
     unsigned char *saved;
 } muse_gpu;
@@ -34,6 +34,112 @@ static void muse_gpu_free(muse_gpu *g) {
     free(g);
 }
 
+/* Where the rows of the thirteen global layers live (VEYRA_MUSE_CACHE).
+ * copy: a larger cache is made beside the old one and the rows are copied. whole: all of the context is taken when the
+ * session is made. pieces: the addresses of all of it are taken then, and memory as the text grows, without a copy. */
+enum { MUSE_COPY, MUSE_WHOLE, MUSE_PIECES };
+
+static unsigned muse_cache_kind(void) {
+    const char *kind=getenv("VEYRA_MUSE_CACHE");
+    if (!kind || !*kind || !strcmp(kind,"copy")) return MUSE_COPY;
+    if (!strcmp(kind,"pieces")) {
+        if (q36_gpu_can_grow()) return MUSE_PIECES;
+        fprintf(stderr,"veyra: this driver cannot add memory to a buffer, so the whole context is taken at once\n");
+    } else if (strcmp(kind,"whole")) {
+        fprintf(stderr,"veyra: VEYRA_MUSE_CACHE is copy, whole or pieces, not %s\n",kind);
+        return MUSE_COPY;
+    }
+    return MUSE_WHOLE;
+}
+
+static unsigned muse_setting(const char *name,unsigned normal) {
+    const char *text=getenv(name);
+    const long value=text ? atol(text) : 0;
+    return value>0 && value<=Q36_CONTEXT_MAX ? value : normal;
+}
+
+/* A kernel reads whole tiles, up to 64 rows past the last one written. */
+enum { MUSE_BEYOND=64, MUSE_STEP=2048 };
+
+static unsigned muse_rows_round(unsigned need,unsigned step,unsigned ctx) {
+    const uint64_t rows=((uint64_t)need+MUSE_BEYOND+step-1)/step*step;
+    return rows<ctx ? rows : ctx;
+}
+
+/* The global layers' tensors, and their bytes for this many rows. */
+static unsigned muse_rows_list(const muse_gpu *g,unsigned rows,q36_gpu_tensor **t,uint64_t *bytes) {
+    unsigned n=0;
+    for (unsigned i=0;i<MUSE_LAYERS;i++) {
+        if (muse_sliding(i)) continue;
+        t[n]=g->k[i], bytes[n++]=(uint64_t)rows*g->kb;
+        t[n]=g->v[i], bytes[n++]=(uint64_t)rows*g->vb;
+    }
+    return n;
+}
+
+static void muse_rows_count(muse_gpu *g,unsigned ctx) {
+    q36_gpu_tensor *t[2*MUSE_LAYERS];
+    uint64_t bytes[2*MUSE_LAYERS],rows=ctx;
+    const unsigned n=muse_rows_list(g,1,t,bytes);
+    for (unsigned i=0;i<n;i++) {
+        const uint64_t have=q36_gpu_tensor_held(t[i])/bytes[i];
+        if (have<rows) rows=have;
+    }
+    g->cap=rows>=ctx ? ctx : rows>MUSE_BEYOND ? rows-MUSE_BEYOND : 0;
+}
+
+static uint64_t muse_rows_more(const muse_gpu *g,unsigned rows) {
+    q36_gpu_tensor *t[2*MUSE_LAYERS];
+    uint64_t bytes[2*MUSE_LAYERS],more=0;
+    const unsigned n=muse_rows_list(g,rows,t,bytes);
+    for (unsigned i=0;i<n;i++) more+=q36_gpu_tensor_more(t[i],bytes[i]);
+    return more;
+}
+
+/* Some memory stays free: the driver and the system take theirs while the model runs. */
+static bool muse_room(uint64_t bytes) {
+    const uint64_t have=vy_free_memory(NULL); /* 0 if nobody can say */
+    return !have || have>=bytes+((uint64_t)muse_setting("VEYRA_MUSE_KEEP_MIB",128)<<20);
+}
+
+static bool muse_rows_take(muse_gpu *g,unsigned rows,unsigned ctx) {
+    q36_gpu_tensor *t[2*MUSE_LAYERS];
+    uint64_t bytes[2*MUSE_LAYERS];
+    const unsigned n=muse_rows_list(g,rows,t,bytes);
+    if (!muse_room(muse_rows_more(g,rows)) || !q36_gpu_tensors_grow(t,bytes,n)) return false;
+    muse_rows_count(g,ctx);
+    return true;
+}
+
+/* A round piece, or else no more than the text needs. */
+static bool muse_rows_grow(muse_gpu *g,unsigned need,unsigned ctx) {
+    return muse_rows_take(g,muse_rows_round(need,muse_setting("VEYRA_MUSE_PIECE",32768),ctx),ctx) ||
+           muse_rows_take(g,muse_rows_round(need,MUSE_STEP,ctx),ctx);
+}
+
+static bool muse_rows_give(muse_gpu *g,unsigned rows,unsigned ctx) {
+    q36_gpu_tensor *t[2*MUSE_LAYERS];
+    uint64_t bytes[2*MUSE_LAYERS];
+    const unsigned n=muse_rows_list(g,rows,t,bytes);
+    const bool ok=q36_gpu_tensors_shrink(t,bytes,n);
+    muse_rows_count(g,ctx);
+    return ok;
+}
+
+/* The window layers never grow past their ring, so they get it at once unless a cache is copied into a larger one. */
+static bool muse_cache_create(muse_gpu *g,unsigned ctx) {
+    g->kind=muse_cache_kind();
+    if (g->kind==MUSE_COPY) return true;
+    for (unsigned i=0;i<MUSE_LAYERS;i++) {
+        const uint64_t rows=muse_sliding(i) && ctx>g->ring ? g->ring : ctx;
+        q36_gpu_tensor *(*take)(uint64_t)=g->kind==MUSE_PIECES && !muse_sliding(i) ? q36_gpu_tensor_alloc_growing :
+                                                                                q36_gpu_tensor_alloc_uninitialized;
+        if (!(g->k[i]=take(rows*g->kb)) || !(g->v[i]=take(rows*g->vb))) return false;
+    }
+    g->cap=ctx;
+    return g->kind==MUSE_WHOLE || muse_rows_grow(g,0,ctx);
+}
+
 static muse_gpu *muse_gpu_create(const q36_engine *e,unsigned ctx) {
     muse_gpu *g=xcalloc(1,sizeof(*g));
     unsigned n=muse_batch(e->prefill_cap_override,ctx);
@@ -60,6 +166,7 @@ static muse_gpu *muse_gpu_create(const q36_engine *e,unsigned ctx) {
     if (width>n) width=n;
     ALLOC(logits,4*MUSE_VOCAB*width);
     if (width>1 && !(g->draft=df_create(e,n,width))) goto fail;
+    if (!muse_cache_create(g,ctx)) goto fail;
 #undef ALLOC
     return g;
 fail:
@@ -80,9 +187,53 @@ static bool muse_gpu_grow(q36_gpu_tensor **slot,uint64_t bytes,unsigned live) {
     return true;
 }
 
+/* The drafter's weights, rows and scratch have the size of a long text. Where that text no longer fits beside them it
+ * goes on without drafts: the answer is the same, and a draft gains least where every step reads a long cache. */
+static bool muse_draft_drop(q36_session *s) {
+    muse_gpu *g=s->runtime;
+    q36_engine *e=s->engine;
+    if (!g->draft || e->live_sessions>1 || !q36_gpu_synchronize()) return false;
+    df_free(g->draft);
+    g->draft=NULL;
+    if (g->saved) { /* the drafter's rows are the last of the saved ones */
+        unsigned char *less=realloc(g->saved,muse_prompt_bytes(g->ring,g->kb+g->vb,false));
+        if (less) g->saved=less;
+    }
+    if (!q36_gpu_forget_weights(e->mtp_model.map,e->mtp_model.size)) return false;
+    fprintf(stderr,"veyra: this text needs the drafter's memory and goes on without drafts\n");
+    return true;
+}
+
+/* A new text begins: what the last one needed is given back, and the drafter returns if both fit. */
+static void muse_draft_return(q36_session *s,unsigned need) {
+    muse_gpu *g=s->runtime;
+    q36_engine *e=s->engine;
+    if (g->kind!=MUSE_PIECES || g->draft || !e->dflash || e->live_sessions>1) return;
+    const unsigned width=(unsigned)e->mtp_draft_tokens<g->batch ? (unsigned)e->mtp_draft_tokens : g->batch;
+    const unsigned rows=muse_rows_round(need,MUSE_STEP,s->ctx_size);
+    uint64_t sizes[81];
+    unsigned count;
+    if (width<2 || !muse_rows_give(g,rows,s->ctx_size)) return;
+    const uint64_t bytes=df_sizes(e,sizes,&count)+4ull*(DF_L*((uint64_t)(DF_RING+g->batch-1)*DF_K+g->batch*MUSE_D)+
+                                                       width*(DF_SCORE+DF_CONV+DF_RANK));
+    if (!muse_room(bytes+muse_rows_more(g,rows))) return;
+    if (df_stage(e) && (g->draft=df_create(e,g->batch,width))) {
+        free(g->saved); /* made without room for the drafter's rows, and the text it was for is gone */
+        g->saved=NULL;
+        fprintf(stderr,"veyra: drafts are back\n");
+    } else q36_gpu_forget_weights(e->mtp_model.map,e->mtp_model.size);
+}
+
+static bool muse_rows_reserve(q36_session *s,unsigned need) {
+    do if (muse_rows_grow(s->runtime,need,s->ctx_size)) return true;
+    while (muse_draft_drop(s));
+    return false;
+}
+
 static bool muse_gpu_reserve(q36_session *s,unsigned need,unsigned live) {
     muse_gpu *g=s->runtime;
     if (g->cap>=need) return true;
+    if (g->kind==MUSE_PIECES) return muse_rows_reserve(s,need);
     unsigned cap=(need+2047u)&~2047u;
     if (cap>(unsigned)s->ctx_size) cap=s->ctx_size;
     for (unsigned i=0;i<MUSE_LAYERS;i++) {

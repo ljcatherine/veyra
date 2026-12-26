@@ -12817,7 +12817,7 @@ int q36_engine_debug_tensor_row_packed(q36_engine *e, const char *tensor_name, u
 int q36_session_create(q36_session **out, q36_engine *e, int ctx_size) {
     q36_session *s;
     if (!out || !e || ctx_size <= 0 || ctx_size > Q36_CONTEXT_ALLOC_MAX) return 1;
-    if (ctx_size > Q36_CONTEXT_TRAIN + 1 && !q36_variant_is_qwen4(e->variant)) {
+    if (ctx_size > Q36_CONTEXT_TRAIN + 1 && !q36_variant_is_qwen4(e->variant) && e->variant != Q36_VARIANT_MUSE) {
         fprintf(stderr, "veyra: this model was made for %d tokens at most\n", Q36_CONTEXT_TRAIN);
         return 1;
     }
@@ -13093,6 +13093,7 @@ static int q36_session_prefill_range(q36_session *s, const q36_tokens *prompt, i
     muse_gpu *muse=s->engine->variant==Q36_VARIANT_MUSE &&
         s->engine->backend==Q36_BACKEND_VULKAN ? s->runtime : NULL;
     if (muse) muse->prompt=muse->saved_written=0;
+    if (muse && !start) muse_draft_return(s,prompt->len);
     q36_q4_gpu *ple=s->engine->variant==Q36_VARIANT_QWEN4_35B &&
         s->engine->backend==Q36_BACKEND_VULKAN && !s->engine->ssd_streaming ?
         ((q36_q4_state *)s->runtime)->gpu : NULL;
@@ -14269,6 +14270,7 @@ static int muse_dflash_step(q36_session *s,int first,int budget,int eos,int excl
     int ids[DF_MAX]={first},top[2*DF_MAX];
     float margins[DF_MAX]={0};
     if (!muse_gpu_reserve(s,pos+n,pos)) goto fail;
+    if (!g->draft) goto single; /* the text took its memory */
     uint32_t previous=q36_gpu_submit_limit(128);
     q36_gpu_set_micro_batch(true);
     bool ok=df_propose(s,ids,n,excluded,margins);
@@ -14878,7 +14880,7 @@ uint64_t q36_session_kv_bytes(const q36_session *s) {
         if (s->engine->backend==Q36_BACKEND_VULKAN) {
             const muse_gpu *g=s->runtime;
             for (int i=0;i<MUSE_LAYERS;i++)
-                bytes+=q36_gpu_tensor_bytes(g->k[i])+q36_gpu_tensor_bytes(g->v[i]);
+                bytes+=q36_gpu_tensor_held(g->k[i])+q36_gpu_tensor_held(g->v[i]);
             if (g->draft) for (int i=0;i<DF_L;i++)
                 bytes+=q36_gpu_tensor_bytes(g->draft->kv[i]);
             if (g->saved) bytes+=muse_prompt_bytes(g->ring,g->kb+g->vb,g->draft!=NULL);

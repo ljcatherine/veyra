@@ -18,7 +18,7 @@
     X(GetPhysicalDeviceMemoryProperties2) X(EnumerateDeviceExtensionProperties) X(GetDeviceProcAddr)
 
 #define VY_VK_DEVICE(X) \
-    X(DestroyDevice) X(GetDeviceQueue) X(DeviceWaitIdle) X(QueueSubmit) X(QueueWaitIdle) \
+    X(DestroyDevice) X(GetDeviceQueue) X(DeviceWaitIdle) X(QueueSubmit) X(QueueBindSparse) X(QueueWaitIdle) \
     X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(AllocateMemory) X(FreeMemory) \
     X(BindBufferMemory) X(MapMemory) X(UnmapMemory) X(FlushMappedMemoryRanges) \
     X(InvalidateMappedMemoryRanges) X(CreateShaderModule) X(DestroyShaderModule) \

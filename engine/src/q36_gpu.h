@@ -167,6 +167,16 @@ q36_gpu_tensor *q36_gpu_tensor_alloc_uninitialized(uint64_t bytes);
 /* Output-only scratch. Contents are undefined until a GPU command writes it. */
 q36_gpu_tensor *q36_gpu_tensor_alloc_scratch(uint64_t bytes);
 q36_gpu_tensor *q36_gpu_tensor_view(const q36_gpu_tensor *base, uint64_t offset, uint64_t bytes);
+/* A tensor whose memory comes later, in pieces, without a copy and without moving (vy_grow_vk.inc). It has no contents
+ * pointer: read, write, copy and kernels work up to the bytes it holds. Only where the driver can, and it was asked for. */
+bool q36_gpu_can_grow(void);
+q36_gpu_tensor *q36_gpu_tensor_alloc_growing(uint64_t bytes);
+int q36_gpu_tensors_grow(q36_gpu_tensor *const *tensors, const uint64_t *bytes, unsigned n);
+int q36_gpu_tensors_shrink(q36_gpu_tensor *const *tensors, const uint64_t *bytes, unsigned n);
+/* The bytes it has memory for, and how many more a growth to this size would take. */
+uint64_t q36_gpu_tensor_held(const q36_gpu_tensor *tensor);
+uint64_t q36_gpu_tensor_more(const q36_gpu_tensor *tensor, uint64_t bytes);
+int q36_gpu_forget_weights(const void *map, uint64_t size);
 void q36_gpu_tensor_free(q36_gpu_tensor *tensor);
 uint64_t q36_gpu_tensor_bytes(const q36_gpu_tensor *tensor);
 void *q36_gpu_tensor_contents(q36_gpu_tensor *tensor);
