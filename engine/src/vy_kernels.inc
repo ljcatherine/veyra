@@ -1203,7 +1203,7 @@ static bool vyk_dense(void) {
     for (unsigned t = 0; ok && t < VY_DENSE_TYPES; t++) for (unsigned s = 0; ok && s < sizeof shape / sizeof *shape; s++) {
         const uint32_t type = vy_dense_types[t].type, width = shape[s][0], rows = vyk.runs == 1 ? 256 : shape[s][1], blocks = width / 256;
         struct vyk_dense d = {map, out, x, (uint64_t)vy_dense_types[t].bytes * blocks * rows, type, width, rows, 1, NULL};
-        /* One run is for a PC, which needs long for each: every width once, and fewer numbers of rows. */
+        /* One run is for a PC, which needs long for each: every width once. */
         if (d.bytes > vyk.pool || (vyk.runs == 1 && (s == 2 || s == 4)) || (vyk.only[5] == '_' && strcmp(vyk.only + 6, names[type]))) continue;
         vyk_dense_fill(map, type, vy_dense_types[t].bytes, blocks, rows);
         pthread_mutex_lock(&q36_vk_mu);
@@ -1241,9 +1241,9 @@ static bool vyk_dense(void) {
             double took[5] = {0};
             bool same = true;
             d.n = together[i];
-            if (vyk.runs == 1 && (d.n == 2 || d.n == 3)) continue;
             q36_vk_micro_batch = d.n > 1;
             for (unsigned form = 0; ok && form < 5; form++) {
+                if (!form && vyk.runs == 1 && d.n > 1) continue;   /* the PC needs gigabytes to build some of these, and its times say nothing */
                 d.form = form ? form % 2 ? "2" : "3" : NULL, vy_dense_sets = form < 3;
                 ok = vyk_dense_call(&d) && q36_gpu_tensor_read(out, 0, got, (uint64_t)d.n * rows * 4) && vyk_calls(vyk_dense_call, &d, times, &took[form]);
                 if (form && form < 3 && memcmp(got, alone, (uint64_t)d.n * rows * 4)) same = false;
