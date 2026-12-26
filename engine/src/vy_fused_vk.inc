@@ -80,9 +80,16 @@ static void vy_fused_free(void) {
     for (unsigned i = 0; i < VY_DENSE_TYPES * 4 * VY_DENSE_TOGETHER; i++) q36_vk_kernel_destroy(&vy_dense[0][0][0][i]);
 }
 
+/* Q2_K, Q3_K, IQ1_S, IQ1_M: no slower than before for 1, 2, 3, 4 and 8 rows on the PS5, except where a matrix has only
+ * 256 rows. The types with a grid of 8 weights need 1.4 to 1.8 times as long for one row. */
+static bool vy_dense_gains(uint32_t type) { return type == 10 || type == 11 || type == 19 || type == 29; }
+
 /* VEYRA_MUSE_MM=1: matrices of the types above with vy_dense.comp, for the rows of a generated or a checked step. A
  * row has the same bits in any number of them. Off by default. The input is made 16 bits wide in the kernel for one
  * row, and before it for more; 2 does the first always, 3 the second. Neither changes a bit.
+ * 4 is for the PS5 as measured: like 2, but only for the types that are faster than today's kernels for any number of
+ * rows. 5 also takes the others for three rows and more, where most of them are faster: these rows then have other last
+ * bits than one by itself.
  * Gives 0 if it is switched off or does not know the matrix, and for a few rows of a prompt: these must have the bits
  * they would have in a longer piece of it. */
 int q36_gpu_vy_dense(q36_gpu_tensor *out, const void *map, uint64_t size, uint64_t offset, uint32_t type, uint32_t width, uint32_t rows,
@@ -91,7 +98,7 @@ int q36_gpu_vy_dense(q36_gpu_tensor *out, const void *map, uint64_t size, uint64
     const int set = on ? atoi(on) : 0;
     unsigned t = 0;
     while (t < VY_DENSE_TYPES && vy_dense_types[t].type != type) t++;
-    if (set < 1 || set > 3 || t == VY_DENSE_TYPES || !n || (n > 1 && !q36_vk_micro_batch) || !width || width % 256 || !rows || rows % 16 ||
+    if (set < 1 || set > 5 || t == VY_DENSE_TYPES || (set > 3 && !vy_dense_gains(type) && (set == 4 || n < 3 || type == 21)) || !n || (n > 1 && !q36_vk_micro_batch) || !width || width % 256 || !rows || rows % 16 ||
         rows / 16 > q36_vk.props.limits.maxComputeWorkGroupCount[0]) return 0;
     if (q36_vk.subgroup_size != 64 || !q36_vk.subgroup_arithmetic || !q36_vk.have_storage16 || !q36_vk.have_int16 || !q36_vk.have_f16) return 0;
     const uint32_t blocks = width / 256, row_bytes = blocks * vy_dense_types[t].bytes;
