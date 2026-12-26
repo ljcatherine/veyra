@@ -208,6 +208,19 @@ static int run(struct pipe *p, uint32_t groups, uint32_t loops, uint32_t count, 
 
 /* -------------------------------------------------------------------- jobs */
 
+/* The system functions the title was linked against and did not get: a call of one jumps to address 0. */
+struct vy_import { const char *name; const void *volatile at; };
+extern const struct vy_import vy_imports[] __attribute__((weak));
+
+static int job_imports(void) {
+    int all = 0, missing = 0;
+    if (!vy_imports) { printf("FAIL this title has no list of its imports\n"); return -1; }
+    for (const struct vy_import *i = vy_imports; i->name; i++, all++)
+        if (!i->at) { printf("missing: %s\n", i->name); missing++; }
+    printf("%d imports, %d missing\n", all, missing);
+    return missing ? -1 : 0;
+}
+
 static int job_caps(void) {
     size_t pool = sceKernelGetDirectMemorySize(), avail = 0;
     int64_t at = 0;
@@ -1322,6 +1335,7 @@ static int engine_job(int argc, char **argv) {
 }
 
 static int job(int argc, char **argv) {
+    if (!strcmp(argv[0], "imports")) return job_imports();
     if (!strcmp(argv[0], "caps")) return job_caps();
     if (!strcmp(argv[0], "gpu")) return job_gpu();
     if (!strcmp(argv[0], "sync")) return job_sync();
@@ -1363,6 +1377,7 @@ int main(void) {
     sceSystemServiceHideSplashScreen();
     setenv("radv_enable_unified_heap_on_apu", "true", 1);
     setenv("HOME", DIR_LAB, 0);
+    setenv("TMPDIR", DIR_LAB, 0);
     setenv("MESA_SHADER_CACHE_DIR", DIR_LAB "/shader-cache", 0);
     pthread_t quit;
     pthread_create(&quit, NULL, quit_main, NULL);

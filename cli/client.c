@@ -314,7 +314,8 @@ int cmd_claude(int argc, char **argv) {
     char *command[64] = {"claude"};
     int n = 1;
     if (!full) {
-        command[n++] = "--tools", command[n++] = "Bash,Read,Edit,Write,Glob,Grep";
+        /* Claude Code has PowerShell in place of Bash on some Windows computers, and passes over a tool it does not have. */
+        command[n++] = "--tools", command[n++] = "Bash,PowerShell,Read,Edit,Write,Glob,Grep";
         command[n++] = "--strict-mcp-config";
         command[n++] = "--disable-slash-commands";
         command[n++] = "--system-prompt";

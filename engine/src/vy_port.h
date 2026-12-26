@@ -101,6 +101,7 @@ int vy_mprotect(void *p, size_t bytes, int protection);
 #define mprotect vy_mprotect
 #ifdef __PROSPERO__
 #include <fcntl.h>
+#include <unistd.h>
 /* The console has no posix_fadvise: these are hints, nothing depends on them. */
 #define posix_fadvise(fd, offset, bytes, advice) ((void)(fd), (void)(offset), (void)(bytes), 0)
 #ifndef POSIX_FADV_DONTNEED
@@ -111,6 +112,10 @@ int vy_mprotect(void *p, size_t bytes, int protection);
 #define POSIX_FADV_DONTNEED 4
 #endif
 #define exit vy_exit
+/* The SDK names these, the console leaves them at address 0 (the lab's job "imports" lists such functions). */
+#define isatty(fd) ((void)(fd), 0)
+#define mkstemp vy_mkstemp
+int vy_mkstemp(char *path);
 #endif
 #endif
 

@@ -79,10 +79,21 @@ if [[ -n $extra ]]; then # llama.cpp's support objects bring their own getaddrin
     for f in "${radv_link_flags[@]}"; do case $f in --defsym=getaddrinfo=*|--defsym=freeaddrinfo=*) ;; *) kept+=("$f") ;; esac; done
     radv_link_flags=("${kept[@]}")
 fi
-"$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" \
+link() { "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" \
     --version-script "$native/app-symbols.map" --exclude-libs=ALL -e _start -o "$out/pie.elf" \
-    "$out/obj/app_crt.o" "$out/obj/app_cpp_runtime.o" "$out/obj/vy_lab.o" "$out/obj/vy_vk.o" --start-group "${engine[@]}" --end-group \
-    "$out/stubs/libSceAgc.so" "$out/stubs/libSceAgcDriver.so" "$out/stubs/libSceAmpr.so" "${radv_link_inputs[@]}" --as-needed "$sdk"/target/lib/*.so
+    "$out/obj/app_crt.o" "$out/obj/app_cpp_runtime.o" "$out/obj/vy_lab.o" "$out/obj/vy_vk.o" "$@" --start-group "${engine[@]}" --end-group \
+    "$out/stubs/libSceAgc.so" "$out/stubs/libSceAgcDriver.so" "$out/stubs/libSceAmpr.so" "${radv_link_inputs[@]}" --as-needed "$sdk"/target/lib/*.so; }
+# Linked twice: the second time with a list of what the first one imports, for the job "imports". The SDK names functions
+# that a console leaves at address 0, and neither the linker nor a run that does not reach them says so.
+link
+{ echo 'struct vy_import { const char *name; const void *at; };'
+  names=$(readelf --dyn-syms -W "$out/pie.elf" | awk '$7 == "UND" && $4 == "FUNC" || $7 == "UND" && $4 == "NOTYPE" && $8 { sub(/@.*/, "", $8); print $8 }' | sort -u)
+  for name in $names; do echo "extern const char import_$name[] __asm__(\"$name\");"; done
+  echo 'const struct vy_import vy_imports[] = {'
+  for name in $names; do echo "    {\"$name\", import_$name},"; done
+  echo '    {0, 0}};'; } > "$out/obj/imports.c"
+cc -std=gnu11 -O1 -c "$out/obj/imports.c" -o "$out/obj/imports.o"
+link "$out/obj/imports.o"
 "$tool" link --in "$out/pie.elf" --out "$out/eboot.elf" --stub-dir "$sdk/target/lib" --stub "$out/stubs/libSceAgc.so" \
     --stub "$out/stubs/libSceAgcDriver.so" --stub "$out/stubs/libSceAmpr.so" --module-sdk 0x02000009 --companion-sdk 0x08050001 --file-name eboot.elf
 

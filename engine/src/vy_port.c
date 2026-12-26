@@ -3,6 +3,7 @@
 #include "vy_port.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -176,6 +177,22 @@ int vy_munmap(void *p, size_t bytes) {
     vy_model_release(p);
     return 0;
 }
+
+#ifdef __PROSPERO__
+int vy_mkstemp(char *path) {
+    static unsigned count;
+    const size_t n = strlen(path);
+    if (n < 6 || strcmp(path + n - 6, "XXXXXX")) { errno = EINVAL; return -1; }
+    for (int tries = 0; tries < 1000; tries++) {
+        char end[7];
+        snprintf(end, sizeof end, "%06x", (__atomic_add_fetch(&count, 1, __ATOMIC_RELAXED) * 7919u ^ (unsigned)getpid() << 4) & 0xffffff);
+        memcpy(path + n - 6, end, 6);
+        const int fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0600);
+        if (fd >= 0 || errno != EEXIST) return fd;
+    }
+    return -1;
+}
+#endif
 
 bool vy_model_need(const void *p, uint64_t bytes) {
     struct model *m = model_of(p);
