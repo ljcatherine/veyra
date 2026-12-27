@@ -558,7 +558,7 @@ std::string find_table(const std::vector<std::string> & dirs, const std::string 
 // What was measured on the console (docs/BENCHMARKS.md): the time for a token depends on the share of the experts that is not
 // in memory, and hardly on the types of the weights. The mean of four kinds of text, so a real one may be 15 % off.
 static double pack_speed(double in_memory, bool drafts) {
-    const double ms = 12 + 74 * std::pow(1 - std::clamp(in_memory, 0.0, 1.0), 2.6);
+    const double missing = 1 - std::clamp(in_memory, 0.0, 1.0), ms = 9.6 + 16 * missing + 81 * std::pow(missing, 3.8);
     return 1000 / (drafts ? ms : ms * 1.34);
 }
 

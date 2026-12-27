@@ -3,7 +3,7 @@
 
   VEYRA_API_KEY=... python benchmarks/speed.py [--url http://HOST:8081] [--rounds 3]
 
-The time runs from the first to the last piece of text. This is where the API figures of docs/BENCHMARKS.md come from.
+The time runs from the first to the last piece of text, thinking included. This is where the API figures of docs/BENCHMARKS.md come from.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
 import argparse
@@ -37,7 +37,8 @@ def ask(url, key, prompt, tokens):
                 continue
             piece = json.loads(line[6:])
             usage = piece.get("usage") or usage
-            if piece.get("choices") and piece["choices"][0]["delta"].get("content"):
+            said = piece["choices"][0]["delta"] if piece.get("choices") else {}
+            if said.get("content") or said.get("reasoning_content"):  # some models think whatever they are asked
                 last = time.perf_counter()
                 first = first or last
     if not first or last == first or not usage:

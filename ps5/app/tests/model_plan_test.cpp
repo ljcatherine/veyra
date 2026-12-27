@@ -84,14 +84,14 @@ static void test_packs() {
     assert(plain.ctx == 8192 && std::count(plain.args.begin(), plain.args.end(), "f16") == 2 && !std::count(plain.args.begin(), plain.args.end(), "--mtp"));
     assert(!veyra::plan_pack(m, 4.5, 65536, nullptr, true, table).fits);  // no room for experts
     assert(!veyra::plan_pack(m, 11.4, 65536, nullptr, true, "").fits);    // no table
-    // Two that were measured with 32k tokens of room: 59 and 68 tokens a second, the mean of prose, code and tool calls.
+    // Three that were measured with 32k tokens of room: 59, 68 and 101 tokens a second, the mean of prose, code and tool calls.
     const auto speed = [&](uint64_t rest, uint64_t embeddings, double experts, bool drafts) {
         m.resident_bytes = rest, m.embedding_bytes = embeddings, m.file_bytes = rest + embeddings + (uint64_t) (experts * (1 << 30));
         return veyra::plan_pack(m, 12.04, 65536, nullptr, drafts, table).speed;
     };
     const double ud = speed(2585235456, 286064640, 13.63, true), gsq = speed(2975977472, 1017118720, 11.70, true);
     assert(ud > 59 * 0.9 && ud < 59 * 1.1 && gsq > 68 * 0.9 && gsq < 68 * 1.1);
-    assert(speed(2585235456, 286064640, 13.63, false) < ud * 0.8 && speed(2585235456, 286064640, 5, true) > 80);
+    assert(speed(2585235456, 286064640, 13.63, false) < ud * 0.8 && speed(2145386496, 286064640, 9.09, true) > 101 * 0.9);
     m.arch = "llama";
     assert(!veyra::plan_pack(m, 11.4, 65536, nullptr, true, table).fits && veyra::plan_pack(m, 11.4, 65536, nullptr, true, table).speed == 0);
     fs::remove_all(dir);
