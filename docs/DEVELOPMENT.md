@@ -21,12 +21,17 @@ title has its own numbers in `ps5/app/sce_sys/param.json`. The PS5 build is in [
 
 | Command | Needs | Covers |
 | --- | --- | --- |
-| `make test` | nothing | files, table, pager, sampling, drafts, prompt parsing, tool calls, API, command line |
-| `bash ps5/app/tests/run.sh` | C++20 compiler | the app's planner, chat, control API, JSON on a PS5 locale |
+| `make test` | nothing | files, table, pager, packer, sampling, drafts, prompt parsing, tool calls, API, command line |
+| `make layouts` | Vulkan headers | opens and calculates every published kind of Qwen4 file on a driver that computes nothing, and compares the GPU programs asked for with `engine/src/vy_kernels.txt`. `WRITE=1` makes that list again |
+| `bash ps5/app/tests/run.sh` | C++20 compiler, llama.cpp and Mbed TLS | the app's planner, library, downloads, chat, control API, JSON on a PS5 locale |
+| `make windows-tests` | llvm-mingw | the packer's and the command line's tests as Windows programs |
 | `python3 -m unittest` in `benchmarks/` and in `integrations/deepseek-harness/` | Linux | the tools there. Some check file modes, which Windows does not have |
 | [engine/tests/README.md](../engine/tests/README.md) | a model | logits against a reference |
 
-There is no hosted CI. Run the first two before a commit.
+[`.github/workflows/tests.yml`](../.github/workflows/tests.yml) runs all of them but the last on every push, on Linux and
+Windows. Run `make test` and the app's tests before a commit all the same: it is faster. The app's tests find their sources
+in `VEYRA_WORK`; without the PS5 toolchain, `ps5/toolchain/sources.sh FOLDER` fetches them, and `VEYRA_LLAMA` and
+`VEYRA_MBEDTLS` say where they are. What needs a model or a console stays manual.
 
 ## Change the engine
 
@@ -50,6 +55,9 @@ Useful variables: `VEYRA_CONFIG`, `VEYRA_MODELS`, `VEYRA_HOME`, `VEYRA_URL`, `VE
 experiments: `VEYRA_EXPERT_MIB` (memory for experts), `VEYRA_EXPERT_THREADS`, `VEYRA_PROF` (time per kernel),
 `VEYRA_TIMELINE`, `VEYRA_ROUTE_TRACE`, `VEYRA_DRAFTS`, `VEYRA_MUSE_ATTN`,
 `VEYRA_MUSE_MM`, `VEYRA_MUSE_STORE`, `VEYRA_MUSE_SUBMIT`.
+
+A new GPU program, or a new combination of its constants, belongs in `engine/src/vy_kernels.txt`: `make layouts` fails until
+it is there. The console makes everything on that list before a model is loaded.
 
 ## Release
 

@@ -20,10 +20,14 @@ ask it to end.
 
 | What you see | What to do |
 | --- | --- |
-| "needs its n-gram table" | Qwen4 needs a second folder with `ngram` in its name: [Models](MODELS.md#qwen4-35b-a3b), step 2 with `-table` |
+| "needs its n-gram table" | Qwen4 needs a second folder with `ngram` in its name. A Qwen4 from Discover brings it. If its download was removed, download any Qwen4 again |
+| "Veyra has to take it apart first" | The Qwen4 is there in one file. Press X on it, or `veyra ps5 pack NAME` |
+| A download starts at 60 MB/s and falls to 2 | The console holds back what a title writes. Veyra writes through a small helper instead, which needs the ELF loader (port 9021). Start the loader, then Veyra again |
+| A download runs at 8 MB/s | A model is loaded, and the download leaves it the console. Unload it, and the rest comes at full speed |
 | A model is not in the list | It was copied while Veyra ran: `veyra ps5 rescan`, or start Veyra again. Of a model in several files, all parts have to be there |
 | "too big" | It does not fit in 12.2 GiB with its context. Take fewer bits, or a smaller `longest_context` |
-| "has experts of type …, which the paged kernels do not read" | This quantization cannot be taken apart. [Models](MODELS.md#qwen4-35b-a3b) lists those that can |
+| "Its experts are of type …" | This quantization cannot be taken apart. [Models](MODELS.md#which-variant) lists what runs |
+| "… programs for the GPU are ready" | This happens once after an installation or an update, and takes about half a minute |
 | The first answer is slower than the next ones | The experts it needs come from the drive once. From the second text on most of them are in memory |
 
 ## Connecting from a computer
@@ -35,6 +39,7 @@ ask it to end.
 | "no control API at …" | With a screen, Veyra answers `veyra ps5` only if the empty file `/data/veyra/control.lan` exists. Create it over FTP and start Veyra again |
 | "is still loading its model" | Qwen4 takes about 7 seconds, a model on llama.cpp up to a minute |
 | "Claude Code needs … or more" | The model's context is too short. Raise `longest_context`, or leave `--full` away |
+| "no graphics card here that the engine can use" | `veyra run` and `veyra serve` run a model on this computer. For the one on the PS5, use `veyra connect` and `veyra claude` |
 | Windows warns about `veyra.exe` | The program is not signed. Compare it with `SHA256SUMS` of the release |
 
 ## It is slower than on this page

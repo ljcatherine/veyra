@@ -12,6 +12,7 @@
 | [`veyra run`, `veyra serve`](#run-and-serve) | runs a model on this computer |
 | `veyra models`, `veyra doctor` | lists the models here; says what this computer can run |
 | `veyra bench`, [`veyra job`](#job) | measures; prepares models |
+| `veyra version` | the version. At a terminal it asks once whether it may look for a newer one, and looks up nothing without a yes |
 
 ## Install
 
@@ -65,21 +66,23 @@ Works Veyra on the console from a computer. Veyra Engine always answers. Veyra w
 
 | Command | What it does |
 | --- | --- |
-| `veyra ps5 status` | model, speed, free memory |
-| `veyra ps5 models` | the models there, `*` for the loaded one |
+| `veyra ps5 status` | model, speed, free memory; how much of a long question is read and how long the rest takes |
+| `veyra ps5 models` | the models there, `*` for the loaded one, and the speed to expect of a Qwen4 |
 | `veyra ps5 load NAME` | loads another model; a part of its name is enough |
 | `veyra ps5 unload` | frees the memory |
 | `veyra ps5 rescan` | looks for models again |
 | `veyra ps5 search WORDS` | finds GGUF models on Hugging Face |
-| `veyra ps5 files OWNER/NAME` | what a repository has |
-| `veyra ps5 download OWNER/NAME FILE` | fetches one onto the console |
+| `veyra ps5 files OWNER/NAME` | what a repository has. Of a Qwen4 it reads every header, up to 20 seconds, and says how fast each file should write |
+| `veyra ps5 download OWNER/NAME FILE` | fetches one onto the console. A Qwen4 is taken apart as it arrives, and the first one brings its table of n-grams |
+| `veyra ps5 pack NAME` | takes a Qwen4 apart that is on the console in one file. The file stays |
+| `veyra ps5 delete NAME` | deletes a model there, after a question (`--yes` skips it). Only models in Veyra's own folder |
 | `veyra ps5 downloads` | the queue. With `pause`, `resume` or `remove` and a number, changes it |
 | `veyra ps5 settings` | shows the settings. With `NAME=VALUE`, changes them for the next load |
 | `veyra ps5 log`, `log engine` | the last lines of a log |
 | `veyra ps5 close` | ends Veyra on the console |
 
 The settings are `longest_context`, `kv_type` (`auto`, `f16`, `q8_0`, `q4_0`), `drafts`, `tools`, `scratch_limit_gib`,
-`auto_load` and `default_model`.
+`auto_load`, `default_model` and `updates` (look for a newer version once a day).
 
 ## run and serve
 
@@ -101,7 +104,7 @@ veyra job pack -m MODEL.gguf -table ENGRAM.gguf_file -o NAME   # a Qwen4 file fo
 veyra job bench -m MODEL.gguf -p TEXT.txt                      # exact token counts, for comparing builds
 ```
 
-[Models](MODELS.md#qwen4-35b-a3b) has the whole way from the download to the console.
+The console does the first one itself; [Models](MODELS.md#by-hand-with-a-computer) says when a computer helps.
 
 ## Settings on a computer
 

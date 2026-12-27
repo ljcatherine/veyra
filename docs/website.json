@@ -2,21 +2,22 @@
   "about": "What veyra.liamjc.dev shows of this version. DEVELOPMENT.md, under Release, says how it gets there.",
   "facts": [
     ["Model", "35B", "parameters, 3.25 to 4.25 bits"],
-    ["File", "16.3", "GiB on the drive"],
+    ["File", "11 to 16", "GiB on the drive"],
     ["Memory", "12.2", "GiB for a PS5 title"],
-    ["Writes", "69", "tokens per second at best, in the app"]
+    ["Writes", "121", "tokens per second at best, in the app"]
   ],
   "speeds": {
     "texts": ["Agent work", "C++", "Prose"],
-    "start": 1,
+    "start": 0,
     "runs": [
-      { "name": "Less memory", "note": "7.65 GiB for experts", "values": [59.6, 48, 47] },
-      { "name": "Veyra", "note": "with a screen", "values": [69, 56, 53] },
-      { "name": "Veyra Engine", "note": "no screen", "values": [71, 58, 54] }
+      { "name": "3 bits", "note": "UD-IQ3_XXS, 16.0 GiB, the best answers", "values": [65, 54, 51] },
+      { "name": "Abliterated", "note": "Huihui GSQ-RCO-IQ3_XXS, 14.5 GiB", "values": [73, 71, 62] },
+      { "name": "2 bits", "note": "UD-IQ2_XXS, 11.1 GiB, the fastest", "values": [100, 121, 88] }
     ]
   },
   "status": [
     ["Veyra on the PS5", "Engine, server, chat and model library. Tested on firmware 14.40.", "Works"],
+    ["Qwen4 and its variants", "Downloaded and prepared by the console itself. Seven files from five makers were run.", "Works"],
     ["Veyra Engine on the PS5", "The same without a screen, worked from a computer.", "Works"],
     ["Windows and Linux as a client", "Connect to a console, run Claude Code on its model.", "Works"],
     ["Muse Glimmer 1.5 30B", "On Veyra's engine. The longest real text so far had 29,000 tokens.", "Works"],
@@ -32,7 +33,8 @@
         ["commands", "Commands", "docs/COMMANDS.md", "Everything veyra does on a computer"],
         ["api", "API", "docs/API.md", "Use the model from your own programs"],
         ["ps5", "On the PS5", "ps5/README.md", "Both titles, their files, and building them"],
-        ["troubleshooting", "Troubleshooting", "docs/TROUBLESHOOTING.md", "What a message means and what to do"]
+        ["troubleshooting", "Troubleshooting", "docs/TROUBLESHOOTING.md", "What a message means and what to do"],
+        ["consoles", "Consoles", "docs/CONSOLES.md", "Where it was run, and how to add yours"]
       ]
     },
     {

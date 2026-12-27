@@ -4,48 +4,67 @@ What runs on a PS5, which files it takes, and how they get there. Models are not
 
 | Model | Engine | On the drive | Tokens per second | Context |
 | --- | --- | ---: | ---: | --- |
-| [Qwen4 35B A3B](#qwen4-35b-a3b), 3 bits | Veyra, experts from the drive | 36.6 GiB | 53 to 69 | up to 512k |
-| [Muse Glimmer 1.5 30B](#muse-glimmer-15-30b), 3 bits | Veyra, all in memory | 11.8 GiB | 26 to 33 | up to 512k |
+| [Qwen4 35B A3B](#qwen4-35b-a3b), 3 bits | Veyra, experts from the drive | 36.6 GiB | 51 to 65 | up to 512k |
+| The same at 2 bits | Veyra | 31.6 GiB | 88 to 121 | up to 512k |
+| [Muse Glimmer 1.5 30B](#muse-glimmer-15-30b), 3 bits | Veyra, all in memory | 11.8 GiB | 26 to 32 | up to 512k |
 | [Any other GGUF](#any-other-gguf) | llama.cpp, all in memory | what fits | 61 with a 4B model at 8 bits | what fits |
 
 The speeds are from the app; [Benchmarks](BENCHMARKS.md) says how they were measured. A title has 12.2 GiB of memory.
 
 ## Qwen4 35B A3B
 
-The model is larger than the memory. Veyra keeps the experts in use there and reads the others from the drive. For that
-its file is taken apart once, on a computer with Windows or Linux. That needs 37 GiB of free space and about a minute.
+The model is larger than the memory. Veyra keeps the experts in use there and reads the others from the drive. For that a
+file is taken apart while it arrives; the console does it, and no computer is needed.
 
-**1. Download two files** from [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main):
+**On the television:** Models > Discover, choose "Qwen4", then a repository and a file. Every file shows how fast it should
+write on your console. The first Qwen4 also brings its table of n-grams (20.3 GiB), so it needs about 37 GiB of free space.
+Every further variant is only its own 11 to 16 GiB. At 65 MB/s, 16 GiB take about 4 minutes and the table 6.
 
-| File | Size | What it is |
-| --- | ---: | --- |
-| `UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf` | 16.0 GiB | the model |
-| `engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file` | 20.3 GiB | its table of n-grams, in 8 bits |
+**From a computer:**
 
-The second half of the model, `…-00002-of-00002.gguf`, is the same table in 4 bits (10.7 GiB). The engine can read that one
-too, but it was not tested on the console.
+```bash
+veyra ps5 files unsloth/Qwen4-35B-A3B-GGUF      # what there is, and the speed to expect
+veyra ps5 download unsloth/Qwen4-35B-A3B-GGUF UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf
+veyra ps5 downloads
+```
 
-**2. Take them apart:**
+Without a file from that list, `veyra ps5 pack NAME` takes a Qwen4 apart that is on the console already.
+
+### Which variant
+
+| File | On the drive | prose | C++ | agent | Loss: prose | C++ | agent | wiki |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [**UD-IQ3_XXS**](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), recommended | 16.0 GiB | 51 | 54 | 65 | 0.34 | 0.72 | 0.50 | 1.16 |
+| UD-Q2_K_XL, same repository | 15.1 GiB | 58 | 57 | 68 | 0.35 | 0.73 | 0.49 | 1.17 |
+| **UD-IQ2_XXS**, same repository, the fastest | 11.1 GiB | **88** | **121** | **100** | 0.41 | 0.75 | 0.51 | 1.17 |
+| [GSQ-RCO-IQ3_XXS](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) | 14.5 GiB | 62 | 73 | 74 | 0.51 | 0.75 | 0.51 | 1.25 |
+| [Huihui, abliterated](https://huggingface.co/huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF), GSQ-RCO-IQ3_XXS | 14.5 GiB | 62 | 71 | 73 | 0.55 | 0.76 | 0.53 | 1.26 |
+| [Heretic v3, uncensored](https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF), GSQ-RCO-IQ3_XXS | 14.5 GiB | 67 | 73 | 72 | 0.51 | 0.79 | 0.54 | 1.31 |
+| [Swift, fine-tuned](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF), GSQ-RCO-IQ3_XXS | 14.5 GiB | 61 | 75 | 76 | 0.50 | 0.74 | 0.51 | 1.25 |
+
+Speeds are tokens per second through the API of the app. The loss is what the model gives away at the next word of a text,
+lower is better: 1,900 tokens of each kind, measured on the console. That is little text, so a difference of 0.02 says
+nothing, and none of it says how a variant answers. The two abliterated ones lose a little more than the GSQ file they are
+made from.
+
+**Memory decides the speed**, not the maker: UD-IQ2_XXS is the fastest because nearly all of its experts fit. With more than
+16 GiB it gets slow: 44 tokens per second are expected at 4 bits (IQ4_XS), 27 at 6.
+
+**What runs:** experts and other weights in every type that 94 of 96 published files use, among them Q2_K to Q6_K, IQ1_S to
+IQ4_XS and Q4_0. NVFP4 and Q1_0 do not run, nor do files whose experts are in BF16 or Q8_0. The
+8-bit table of n-grams was the same in all seven repositories checked, so it is stored once.
+
+### By hand, with a computer
+
+`veyra job pack` does the same on Windows and Linux, with the file and its table downloaded there:
 
 ```bash
 veyra job pack -m Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf -table Qwen4-35B-A3B-engram-Q8_0.gguf_file -o Qwen4-35B-A3B-UD-IQ3_XXS
-```
-
-This makes two folders, `Qwen4-35B-A3B-UD-IQ3_XXS` and `Qwen4-35B-A3B-UD-IQ3_XXS-ngram`. Both hold pieces of 512 MiB,
-because the console reads those many times faster than one large file.
-
-**3. Copy both to the console**, with `veyra_ps5.py` from the PS5 download:
-
-```bash
 python veyra_ps5.py 192.168.1.20 copy Qwen4-35B-A3B-UD-IQ3_XXS Qwen4-35B-A3B-UD-IQ3_XXS-ngram
 ```
 
-A copy that was interrupted goes on with the next file when you run it again. Any FTP program works too: the folders belong
-in `/data/veyra/models`. The two folders on the computer can go afterwards.
-
-Other quantizations of Qwen4 35B A3B can be taken apart in the same way if their experts have one of these types: IQ1_M,
-IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS, Q4_K, Q5_K, Q6_K. The more bits, the fewer experts fit in memory, and the
-slower it writes.
+The table is `engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file` in unsloth's repository. Any FTP program works too: both folders
+belong in `/data/veyra/models`.
 
 ## Muse Glimmer 1.5 30B
 
@@ -70,7 +89,7 @@ which do.
 
 ```bash
 veyra ps5 search gemma            # GGUF models on Hugging Face
-veyra ps5 files OWNER/NAME        # what a repository has, and what is too big
+veyra ps5 files OWNER/NAME        # what a repository has, how fast, and what is too big
 veyra ps5 download OWNER/NAME FILE
 ```
 
@@ -87,7 +106,7 @@ If Veyra runs while you copy a model, start it again afterwards, or run `veyra p
 ## How much context
 
 Veyra gives each model the longest context that fits, up to 524,288 tokens. Its memory grows with the text, so a short
-conversation keeps its speed and a long one writes slower: Qwen4 writes 53 to 69 tokens per second at first, and 15 to 20
+conversation keeps its speed and a long one writes slower: Qwen4 at 3 bits writes 51 to 65 tokens per second at first, and 15 to 20
 after half a million tokens. `longest_context` in the settings sets a lower limit.
 
 The chat on the television and `veyra claude` sum a conversation up when it fills 80 % of the context, and go on with the

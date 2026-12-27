@@ -68,6 +68,7 @@ Clients that send the whole conversation each time get this without doing anythi
 | --- | --- |
 | 400, `context_length_exceeded` | the text is longer than the context. The answer says how long both are |
 | 401 | the key is missing or wrong |
+| 500 | the engine could not finish the answer; a stream ends with an `error` event. If memory runs short, it reads the text again with more room first, and only then gives up |
 | 503 | the model is still loading |
 
 ## Control API
@@ -81,13 +82,14 @@ address, never into a body.
 
 | Request | Result |
 | --- | --- |
-| `GET /v1/control/status` | state, model, context, speeds, memory |
-| `GET /v1/control/models` | installed models: id, name, size, architecture, whether each fits |
+| `GET /v1/control/status` | state, model, context, speeds, memory. `reading_tokens` of `reading_total` and `reading_seconds_left` while a question is read, `kernels_made` of `kernels_total` during a first start, `newer_version` if there is one |
+| `GET /v1/control/models` | installed models: id, name, size, architecture, whether each fits, `tokens_per_second` to expect |
 | `POST /v1/control/models/{id}/load`, `/v1/control/models/unload` | 202, and Veyra restarts |
+| `POST /v1/control/models/{id}/pack`, `/delete` | 202. Takes a Qwen4 in one file apart, or deletes a model in Veyra's folder |
 | `POST /v1/control/models/rescan` | looks for models again |
 | `GET /v1/control/logs/app`, `/logs/llama`, with `?after=` | new log lines since a cursor |
-| `GET /v1/control/settings`, `POST` with `?NAME=VALUE&…` | `longest_context`, `kv_type`, `drafts`, `tools`, `scratch_limit_gib`, `auto_load`, `default_model` (an id). All or nothing; for the next load |
-| `GET /v1/control/market?search=WORDS`, `?repo=OWNER/NAME` | repositories, or the GGUF files of one |
+| `GET /v1/control/settings`, `POST` with `?NAME=VALUE&…` | `longest_context`, `kv_type`, `drafts`, `tools`, `scratch_limit_gib`, `auto_load`, `default_model` (an id), `updates`. All or nothing; for the next load |
+| `GET /v1/control/market?search=WORDS`, `?repo=OWNER/NAME` | repositories, or the GGUF files of one. A Qwen4's have `tokens_per_second`, or a `note` that says why not. That takes up to 45 seconds |
 | `GET /v1/control/downloads`, `POST` with `?repo=…&file=…` | the queue, or one more in it. Only a file that the repository lists |
 | `POST /v1/control/downloads/{number}/pause`, `/resume`, `/remove` | 202 |
 | `POST /v1/control/quit` | 202, and Veyra ends |

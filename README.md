@@ -21,7 +21,9 @@ A standalone AI engine that runs large language models on hardware you own, with
 
 - **Runs models larger than memory.** Of a mixture-of-experts model, the experts in use stay in memory and the others are
   read from the drive when needed. Qwen4-35B-A3B at 3 bits and more, 16.3 GiB, runs on a PS5 with 12 GiB.
-- **Is fast there.** 53 to 69 tokens per second through the API in the app, up to 83 in the engine's own benchmark.
+- **Fetches and prepares models itself.** Discover on the television lists the original Qwen4 and its variants, abliterated and
+  fine-tuned ones too, with the speed to expect. The console takes a file apart while it arrives.
+- **Is fast there.** 51 to 65 tokens per second at 3 bits and 88 to 121 at 2, through the API in the app.
   [How that was measured](docs/BENCHMARKS.md).
 - **Holds long texts.** Up to 524,288 tokens of context with Qwen4 and Muse. The memory for it grows with the text; long
   ones write slower. Qwen4 read 522,246 tokens on the PS5 in 72 minutes, found a fact hidden in them, and answered the next
@@ -33,13 +35,13 @@ A standalone AI engine that runs large language models on hardware you own, with
 
 | | State |
 | --- | --- |
-| PS5 app: engine, server, screen, chat, model library | Works, tested on firmware 14.40 |
+| PS5 app: engine, server, screen, chat, model library | Works, tested on [firmware 14.40](docs/CONSOLES.md) |
 | Veyra Engine on the PS5: the same without a screen, worked from a computer | Works, tested on firmware 14.40 |
 | `veyra` on Windows and Linux as a client: `connect`, `status`, `claude`, `ps5` | Works |
 | Engine on Linux, processor | Works; the reference for correct results |
 | Engine on Linux with a Vulkan card | Builds; not tested on a card by us. Quarkstar's authors use theirs on a BC-250 |
 | Engine on Windows with a Vulkan card | Loads a model on an RTX 3070; not tested further |
-| Qwen4 mixture-of-experts files | Main target, tested |
+| Qwen4 35B A3B and its variants | Main target; [seven files from five makers](docs/MODELS.md#which-variant) were run |
 | Muse Glimmer 1.5 30B with its drafter | On the PS5 with Veyra's engine, room for 512k of context; the longest real text so far had 29,000 tokens |
 | Qwen3.6, Inkling | Inherited from Quarkstar, tested less |
 | Any other GGUF | On the PS5, through llama.cpp |
@@ -102,7 +104,7 @@ VPN, and never forward its ports to the internet. More in [SECURITY.md](SECURITY
 [Models](docs/MODELS.md) · [Commands](docs/COMMANDS.md) · [API](docs/API.md) · [When something does not work](docs/TROUBLESHOOTING.md) ·
 [Benchmarks](docs/BENCHMARKS.md) · [Architecture](docs/ARCHITECTURE.md) · [Development](docs/DEVELOPMENT.md) ·
 [Roadmap](docs/ROADMAP.md) · [State, decisions and what is open](docs/ENGINE.md) · [Coming from NexusAI](docs/MIGRATION.md) ·
-[Third-party work](THIRD_PARTY.md) · [For agents](AGENTS.md)
+[Consoles it ran on](docs/CONSOLES.md) · [Third-party work](THIRD_PARTY.md) · [For agents](AGENTS.md)
 
 ## Origins and licence
 

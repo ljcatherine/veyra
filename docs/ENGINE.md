@@ -3,11 +3,12 @@
 The working record of Veyra. Update it with every change that matters, failures included. Numbers are from a retail PS5
 with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](BENCHMARKS.md).
 
-## State (December 2026, 1.1.0)
+## State (December 2026, 1.2.0)
 
 | Part | State |
 | --- | --- |
-| Engine on the PS5, Qwen4-35B-A3B with experts on the drive | works; the default for packs |
+| Engine on the PS5, Qwen4-35B-A3B with experts on the drive | works; seven variants from five makers were run, one of them all but in memory |
+| Qwen4 straight onto the console | works: fetched and taken apart in one go. The table of n-grams was fetched in parts only, since 20.3 GiB more did not fit on the test console |
 | Server: OpenAI, Responses, Anthropic, keys, `/health` | works, one generation at a time |
 | PS5 app: screens, chat, library, startup, control API | works; checked on the console |
 | `veyra` on Linux and Windows as a client, `veyra claude` | works; Claude Code fixed two bugs in a test project with the PS5's model in 30 s, without asking |
@@ -15,7 +16,8 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
 | Engine on a PC's graphics card | Windows: loads on an RTX 3070, nothing more was checked. Linux: builds |
 | Muse Glimmer 1.5 30B on Veyra's engine | works in the app, 512k of context; the longest real text had 29,000 tokens |
 | Veyra Engine, the title without a screen | works, worked from a computer |
-| Releases, website | 1.1.0 on GitHub: both PS5 titles, Windows and Linux programs; https://veyra.liamjc.dev follows the newest release ([how](DEVELOPMENT.md#release)) |
+| Tests | `make test`, the app's tests, and [on every push](DEVELOPMENT.md#test) on Linux and Windows |
+| Releases, website | 1.2.0 on GitHub: both PS5 titles, Windows and Linux programs; https://veyra.liamjc.dev follows the newest release ([how](DEVELOPMENT.md#release)) |
 
 ## Decisions
 
@@ -65,6 +67,23 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
     generated. It knows nine small types, but on the console it wins only for Q2_K, Q3_K, IQ1_S and IQ1_M, so `4` takes it
     for those. `vy_muse_store.comp` stores keys and values in one dispatch, without 64-bit arithmetic. All three together
     change the loss from 1.8633 to 1.8656. Texts saved to the drive with these kernels cannot be read without them.
+14. **A model is taken apart while it arrives.** `vy_pack.c` takes a GGUF's bytes in order, in pieces of any size, and writes
+    each to its last place, so a variant needs its own size on the drive and not twice that. It notes what is done and goes on
+    there after an end of the program. Types without a kernel are changed on the way into ones that have one: IQ1_S exactly,
+    Q4_0 outside of the experts exactly, and in a draft layer within 0.5 %. The same code runs in `veyra job pack`.
+15. **Expert types are free to differ** from layer to layer and part to part, since makers choose them so. Which layouts are
+    published was read from the headers of 96 files; `make layouts` opens and calculates each kind on a driver that computes
+    nothing, and compares what would be sent to the graphics card.
+16. **One list of GPU programs**, `engine/src/vy_kernels.txt` with 477 entries. The first start makes them before the weights
+    are loaded: 34.7 seconds, and 0.7 at every later start. Until 1.1.0 some were made during the first answers, in memory
+    that experts could have had. `ps5/driver/give-back.patch` lets the driver give the compiler's memory back afterwards.
+17. **A shortage is not an end.** Beside the experts, 120 MiB are counted for threads, heap and small buffers, and 128 stay free,
+    which a download beside the model needs. A step that finds no memory takes some from the experts and is calculated again from its start; the text is the same.
+18. **Writing goes through a helper.** The system slows down a title that writes much (below), so the app starts
+    `ps5/tools/writer.c` through the console's ELF loader and hands it the bytes. Without a loader the title writes itself.
+19. **Before a download, its speed.** From the header, the app computes how much of the experts will not fit, x, and expects
+    `9.6 + 16·x + 81·x^3.8` milliseconds a token, a third more without a draft layer. That fits seven measured points, from
+    101 to 27 tokens per second, within 4 %.
 
 ## Findings that shaped it
 
@@ -83,6 +102,10 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
 | The display library set aside 320 MiB for modes up to 4K | built for 1080p60 only: 36 MiB |
 | `libSceRandom` can be linked but sits at address 0; the SDK's `arc4random` starts from the clock | keys come from the processor's `RDRAND`, checked |
 | Payloads linked with the driver's older SDK die on firmware 14.40 | launcher and sensor reader use a current SDK |
+| A title's own writes slow down: 240 MB/s for the first 1.3 GB, then 25, 8 and at last 2 | a helper outside of the title writes: 264 MB/s without an end |
+| With llama.cpp, a title's small writes slow down after two minutes of answers, from 0.7 ms to as much as 920 ms. Its log queue holds 512 lines and makes the caller wait when it is full, so answers stood still for up to 17 s | the log is written once a second in one piece, a full queue drops lines, and the display driver's messages stop after eight. 63 answers in 7 minutes: 6.6 to 6.8 s each. Why the writes slow down is not known: the same number of them, at the end of a file or in turns at two places, stays at 0.7 ms without a model and beside Veyra's engine |
+| The system's HTTP library brought 3 to 10 MB/s from a server 98 ms away | our own client (Mbed TLS) with up to 32 connections: 65 MB/s |
+| Compilers leave the heap full of holes: a few bytes kept between freed blocks hold their pages | what lives longer is allocated in one piece |
 | Seeking in a file empties its read buffer | model headers are read in blocks of 1 MiB: 0.8 s instead of 22 s |
 
 ## Tried, and not used
@@ -94,7 +117,8 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
 | Dropping drafts the model is less sure of (margin 3) | slower: most dropped drafts were right |
 | K cache in q4_0 instead of q8_0, to halve it | 0.8 to 2.3 % more loss on code. Not worth it while q8_0 fits |
 | Drawing fewer pictures while the model writes | no gain; the screen stays at 60 |
-| Storage DMA (`libSceAmpr`) | does not find files in `/data` |
+| Storage DMA (`libSceAmpr`) | does not find files in `/data`; by what others published, it does find those inside an installed package |
+| Keeping the graphics driver from sleeping while it waits, against the pauses with llama.cpp | no change: 43.6 tokens per second in the mean and 15 at worst. The log was the cause (above) |
 
 ## Open
 
@@ -111,11 +135,10 @@ bring what.
    there, which bounds the gain. Nothing for repeated prompts.
 6. **Several answers at once** on the PS5. The server has the code from Quarkstar; nobody measured it with paged experts.
 7. **The engine on PC graphics cards**: check logits against the processor, then speed.
-8. The screen says "Writing" also while the question is still being read.
-9. llama.cpp on the PS5 with a key, once no client needs it open.
-10. **Fewer drafts for Muse where few are taken.** Prose is written at 24.4 tokens per second with the drafter and 26.5
+8. llama.cpp on the PS5 with a key, once no client needs it open.
+9. **Fewer drafts for Muse where few are taken.** Prose is written at 24.4 tokens per second with the drafter and 26.5
     without; a story at 37.6 with it.
-11. **Faster loading with llama.cpp on the PS5.** A model of 4.1 GiB took 45 to 52 seconds; Veyra's engine reads 2 GiB of
+10. **Faster loading with llama.cpp on the PS5.** A model of 4.1 GiB took 45 to 52 seconds; Veyra's engine reads 2 GiB of
     weights in 1.5.
 
 A caution about one development computer: a memory test found that its RAM flips a bit now and then. Repeat any result

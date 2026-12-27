@@ -1,6 +1,8 @@
 # Engine tests
 
-`make test` runs everything here that needs no model and no graphics card.
+`make test` runs everything here that needs no model and no graphics card. `make layouts` does the same for the graphics side:
+`layouts/` builds small models with the types of every published Qwen4 file, runs them on a Vulkan driver of its own that
+computes nothing, and compares the GPU programs they ask for with `layouts/layouts.txt` and `../src/vy_kernels.txt`.
 
 ## With a model
 

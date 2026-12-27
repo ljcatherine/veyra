@@ -1,0 +1,73 @@
+name: Result from a PS5
+description: Veyra on your console, whether it worked or not. Results go into docs/CONSOLES.md.
+title: "Console: firmware "
+labels: [console]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Every result helps, most of all from a firmware that is not in [the table](https://github.com/ljcatherine/veyra/blob/main/docs/CONSOLES.md) yet.
+        Leave out your API key, your address in the network and your PSN name.
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware
+      placeholder: "14.40"
+    validations:
+      required: true
+  - type: dropdown
+    id: console
+    attributes:
+      label: Console
+      options: [PS5, PS5 Slim, PS5 Pro, I do not know]
+    validations:
+      required: true
+  - type: input
+    id: loader
+    attributes:
+      label: What starts homebrew on it
+      description: The loader or menu, with its version, and what mounts the titles.
+      placeholder: "etaHEN, ShadowMountPlus"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of Veyra
+      placeholder: "1.2.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: title
+    attributes:
+      label: Title
+      options: [Veyra (PPSA99748), "Veyra Engine, without a screen (PPSA99749)"]
+    validations:
+      required: true
+  - type: dropdown
+    id: far
+    attributes:
+      label: How far did it get?
+      options:
+        - It answers questions
+        - It starts, but a model does not load
+        - It starts, but answers are wrong or stop
+        - It does not start
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: The name in the library, and where it came from.
+      placeholder: "Qwen4-35B-A3B-UD-IQ2_XXS, downloaded in Discover"
+  - type: input
+    id: speed
+    attributes:
+      label: Tokens per second
+      description: From the chat page, "veyra ps5 status", or benchmarks/speed.py.
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: What you saw, and the end of the log ("veyra ps5 log app"), if something went wrong.

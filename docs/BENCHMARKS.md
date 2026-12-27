@@ -5,20 +5,21 @@ since it started, "repeat" the same text again, when more of its experts are alr
 
 ## Qwen4-35B-A3B at 3.25 to 4.25 bits (UD-IQ3_XXS), experts paged from the drive
 
-The file is 16.3 GiB as a pack. A title has 12.2 GiB, so about two thirds of the 13.2 GiB of experts fit.
+The file is 16.3 GiB as a pack. A title has 12.2 GiB, so less than two thirds of the 13.6 GiB of experts fit.
 
 **Through the API**, as a client sees it: 400 tokens, temperature 0, no thinking, three texts.
 
 | Title | Memory for experts | prose | C++ | agent |
 | --- | ---: | ---: | ---: | ---: |
+| **The app, 1.2.0** | 8.38 GiB | **51** | **54** | **65** |
+| The app, 1.1.0 | 8.57 GiB | 53 | 56 | 69 |
+| Veyra Engine, 1.1.0 | 8.57 GiB | 54 | 58 | 71 |
 | Without a screen (lab) | 8.67 GiB | 54 | 58 | 71 |
-| **Veyra Engine** | 8.57 GiB | **54** | **58** | **71** |
-| **The app** | 8.57 GiB | **53** | **56** | **69** |
 | Lab, held to less memory | 7.65 GiB | 47 | 48 | 59.6 |
 
-These are repeats; the first time after loading, the app wrote 49, 53 and 66. First token after 0.8 to 1.1 s.
-Memory decides: about 7 tokens per second for each GiB. The app is 1 to 2 tokens per second behind Veyra Engine, which has
-no screen.
+The first row is the mean of three rounds from the first answer on, the others are repeats; 1.1.0 wrote its first round at 49,
+53 and 66. First token after 0.8 to 1.1 s. Memory decides: about 7 tokens per second for each GiB. 1.2.0 keeps more of it
+free, so that a download or a new GPU program does not end an answer.
 
 **Long contexts.** The cache takes memory from the experts, so writing gets slower as the text grows:
 
@@ -50,6 +51,24 @@ figures above are lower: other texts and longer answers.
 
 With drafts the text is identical. 8 answers with thinking and tool calls took 80.2 s with drafts, 97.7 s without.
 
+## Other files of Qwen4-35B-A3B
+
+In the app, 1.2.0, through the API as above; the mean of three rounds from the first answer on. [Models](MODELS.md#which-variant)
+says where the files are from, and what each one loses.
+
+| File | Experts | of them in memory | prose | C++ | agent |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| UD-IQ3_XXS | 13.6 GiB | 8.4 GiB | 51 | 54 | 65 |
+| UD-Q2_K_XL | 12.8 GiB | 8.6 GiB | 58 | 57 | 68 |
+| GSQ-RCO-IQ3_XXS | 11.7 GiB | 8.8 GiB | 62 | 73 | 74 |
+| the same from Huihui, abliterated | 11.7 GiB | 8.8 GiB | 62 | 71 | 73 |
+| the same from Swift, fine-tuned | 11.7 GiB | 8.8 GiB | 61 | 75 | 76 |
+| the same from Heretic v3, uncensored | 11.7 GiB | 8.8 GiB | 67 | 73 | 72 |
+| **UD-IQ2_XXS** | 9.1 GiB | 8.9 GiB | **88** | **121** | **100** |
+
+The app expects a speed before a download, from the header alone (the formula is in [ENGINE.md](ENGINE.md#decisions)): within
+4 % of seven measured points.
+
 ## Muse-Glimmer-1.5-30B at 3 bits (GSQ-RCO-IQ3_XXS), all in memory
 
 In the lab, tokens per second. "Before" are the kernels taken over from Quarkstar, "now" those of this version.
@@ -75,7 +94,7 @@ Without the drafter every text is written at 26.5 (after 512 tokens). So where f
 drafter costs a little.
 Reading: 164 to 174, before 145 to 166. The loss is 1.8656 against 1.8633 before.
 
-In the app, through the API, 400 tokens with the drafter, thinking counted: prose 26, C++ 33, agent 28. The app gives it
+In the app, through the API, 400 tokens with the drafter, thinking counted: prose 26, C++ 32, agent 28 (1.2.0). The app gives it
 512k of context; llama.cpp has no room for this file on the console.
 
 ## Other models
@@ -97,6 +116,9 @@ no "x times faster" is claimed.
 | First picture after the start | 214 to 237 ms |
 | Models found and read | 0.8 s (22 s before a change to how headers are read) |
 | Qwen4 ready | 6.7 to 7.2 s after the start |
+| All GPU programs made, once after an update | 34.7 s; at every later start 0.7 s |
+| Downloads | 64 to 70 MB/s, 7.5 beside a loaded model |
+| A file of 11.1 GiB on the console taken apart | 181 s |
 | Pictures per second, start animation | 59.2 to 60.0 |
 | Pictures per second, a run with a model load in it | 55.7 on average, longest gap 469 ms |
 | Memory in use before a model is loaded | 0.15 GiB (0.4 GiB before the screen was set to 1080p only) |

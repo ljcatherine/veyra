@@ -3,6 +3,6 @@
 #ifndef VEYRA_VERSION_H
 #define VEYRA_VERSION_H
 
-#define VEYRA_VERSION "1.1.0"
+#define VEYRA_VERSION "1.2.0"
 
 #endif

@@ -2,6 +2,45 @@
 
 Veyra follows [semantic versioning](https://semver.org). Breaking changes are marked.
 
+## 1.2.0 (2026-12-27)
+
+Qwen4 and its variants go straight onto the console: no computer, no preparation.
+
+### Added
+
+- **Qwen4 35B A3B from the console itself.** Discover downloads a variant and takes it apart while it arrives, with the
+  controller or with `veyra ps5 download`. The table of n-grams comes along once and serves every variant.
+- **Any published variant.** Abliterated and fine-tuned files run as fast as the original with the same types. 94 of the 96
+  files whose headers were read use only types that Veyra runs, from IQ1_S to Q6_K. [Models](docs/MODELS.md#which-variant)
+  has speeds and losses of seven, measured on a PS5.
+- Every file in Discover and in `veyra ps5 files` shows how fast it should write on this console, or why it cannot run.
+- The screen and `veyra ps5 status` say how much of a question is read and how long the rest takes, with both engines.
+- A notice when a new version is out, on the television and in `veyra version`. The app asks once, and looks only after a yes.
+- `veyra ps5 pack NAME` takes a Qwen4 apart that is on the console already. `veyra ps5 delete NAME` removes a model.
+- Tests on every push, on Linux and Windows.
+- A [form](https://github.com/ljcatherine/veyra/issues/new/choose) for results from other consoles, and
+  [a table](docs/CONSOLES.md) of them.
+
+### Changed
+
+- Downloads use up to 32 connections: 65 MB/s instead of 3 to 10. They go on where they stopped, also after the app was closed.
+  A download that 1.1 left unfinished starts again.
+- The first start after an update makes all GPU programs at once, in about 35 seconds, and says so. Later starts take under a
+  second for them. Before, some were made in the middle of an answer.
+- More memory stays free while the model writes, so Qwen4 at 3 bits (UD-IQ3_XXS) writes 3 to 6 % slower than with 1.1.0: 51, 54
+  and 65 tokens per second. The faster variants more than make up for it.
+- `benchmarks/speed.py` counts thinking as text. It gave too high a speed for models that think.
+
+### Fixed
+
+- PS5: with llama.cpp, answers stood still for up to 17 seconds, again and again, from the second or third minute on. The
+  console had slowed down the log's writes, and the answer waited for them. 1.1.0 had this too. Now 63 answers in a row over
+  7 minutes ran at the same speed.
+- A step that finds no memory gives the experts less and goes on, instead of ending the answer.
+- An answer that fails is an error for the client. It could be an empty answer.
+- `veyra run` and `veyra serve` say it when there is no graphics card they can use. They ended without a word.
+- A value of the wrong kind in `settings.json` or `downloads.json` no longer ends the app at the start.
+
 ## 1.1.0 (2026-12-27)
 
 A second PS5 title without a screen, Muse on Veyra's engine, and a full context of 512k read to its end.

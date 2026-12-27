@@ -17,7 +17,14 @@ the commit. Problems in llama.cpp or another part listed in [THIRD_PARTY.md](THI
 - The PS5 makes a random key of its own at the first start and shows it under System > Connect when asked.
 - `veyra connect` keeps the key in a file that only you can read, and sends it to that server only.
 - The control API loads and unloads installed models, reads two logs, changes a few settings, downloads GGUF files that a
-  Hugging Face repository lists, and ends Veyra. It takes no paths and runs nothing.
+  Hugging Face repository lists, takes a Qwen4 apart, deletes models in Veyra's own folders, and ends Veyra. It takes no
+  paths and runs nothing.
+- The app itself talks to Hugging Face, when you search or download, and to GitHub at the start and once a day for a newer
+  version, if you said yes to that. Certificates are checked against Mozilla's list, and a finished file against the checksum that Hugging
+  Face gives.
+- Large files are written by a small program that the app hands to the console's ELF loader. It connects back to the app
+  within the console, proves itself with a random secret, writes only below `/data` and `/mnt`, listens nowhere, and ends
+  with the download.
 
 ## Know this before you use it
 
