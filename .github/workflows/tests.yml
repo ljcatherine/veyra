@@ -1,0 +1,80 @@
+# Every push: the tests that need no model, no graphics card and no console, on Linux and on Windows.
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  ARCH: x86-64-v3
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update -q && sudo apt-get install -qy libvulkan-dev glslc
+      - name: The engine and the command line
+        run: make -j"$(nproc)" && make -j"$(nproc)" test
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/sources
+          key: sources-${{ hashFiles('ps5/toolchain/sources.sh') }}
+      - name: The app for the PS5
+        run: bash ps5/toolchain/sources.sh ~/sources && VEYRA_LLAMA=~/sources/llama.cpp VEYRA_MBEDTLS=~/sources/mbedtls bash ps5/app/tests/run.sh
+      - name: The tools
+        run: for t in benchmarks integrations/deepseek-harness; do (cd "$t" && python3 -m unittest); done
+
+  layouts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update -q && sudo apt-get install -qy libvulkan-dev glslc
+      - name: Models with every kind of weight, on a driver that computes nothing
+        run: make -j"$(nproc)" layouts
+
+  windows-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      LLVM_MINGW: https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz
+      LLVM_MINGW_SHA256: 7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update -q && sudo apt-get install -qy libvulkan-dev glslc
+      - name: The compiler
+        run: |
+          curl -fsSL -o ~/mingw.tar.xz "$LLVM_MINGW"
+          echo "$LLVM_MINGW_SHA256  $HOME/mingw.tar.xz" | sha256sum --check --strict
+          mkdir ~/mingw && tar -xJf ~/mingw.tar.xz -C ~/mingw --strip-components=1
+          mkdir ~/headers && cp -r /usr/include/vulkan /usr/include/vk_video ~/headers/
+      - run: make -j"$(nproc)" windows windows-tests WINDOWS_CC="$HOME/mingw/bin/x86_64-w64-mingw32-clang" CFLAGS="-I$HOME/headers"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: |
+            build/windows/veyra.exe
+            build/windows/tests
+          retention-days: 3
+
+  windows:
+    needs: windows-build
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+          path: build/windows
+      - run: build\windows\tests\pack.exe
+      - run: python -m unittest discover -s tests -p "test_*.py"
+        env:
+          VEYRA: build/windows/veyra.exe
+          VEYRA_TEST_BUILD: build/windows/tests
