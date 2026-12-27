@@ -3,7 +3,7 @@
 ## Build
 
 Linux needs a C compiler, GNU make, the Vulkan headers and `glslc` (from shaderc). The `glslc` of Ubuntu 24.04 is too old
-for two of the GPU programs; the one of Ubuntu 26.04 works, and shaderc 2026.5.
+for two of the GPU programs. Releases and the hosted tests use shaderc 2026.5 from conda-forge.
 
 ```bash
 make                  # build/linux/veyra, veyrad

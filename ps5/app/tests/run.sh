@@ -41,7 +41,8 @@ mapfile -t tls < <(bash "$app/tls/build.sh" "$mbedtls")
 python3 "$here/fetch_server.py" "$out/fetch"
 
 control() {
-    "$cxx" "${flags[@]}" "$@" "$app/control.cpp" "$app/model_plan.cpp" "$here/control_test.cpp" "$out/sha256.o" \
+    # The test puts itself in the place of read(). Where the compiler hardens calls on its own, they go to __read_chk().
+    "$cxx" "${flags[@]}" -U_FORTIFY_SOURCE "$@" "$app/control.cpp" "$app/model_plan.cpp" "$here/control_test.cpp" "$out/sha256.o" \
         -Wl,--wrap=geteuid -Wl,--wrap=fstat -Wl,--wrap=read -o "$out/control"
     "$out/control"
 }

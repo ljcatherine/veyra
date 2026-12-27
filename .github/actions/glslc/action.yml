@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: The compiler for GPU programs
+description: glslc from shaderc 2026.5, which the releases are built with, and the Vulkan headers
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: kept
+      with:
+        path: ~/glslc
+        key: shaderc-2026.5
+    - if: steps.kept.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        curl -fsSL -o ~/micromamba https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-1/micromamba-linux-64
+        echo "73ffc9f5294c552c6abf3c647a014e3076a19e6dccd01286302e923a1cba9d1d  $HOME/micromamba" | sha256sum --check --strict
+        chmod +x ~/micromamba
+        ~/micromamba create -y -q -r ~/mamba -p ~/glslc --override-channels -c conda-forge shaderc=2026.5
+    - shell: bash
+      run: |
+        sudo apt-get update -q && sudo apt-get install -qy libvulkan-dev
+        echo "$HOME/glslc/bin" >> "$GITHUB_PATH"
+        "$HOME/glslc/bin/glslc" --version
