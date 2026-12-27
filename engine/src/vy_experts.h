@@ -66,6 +66,7 @@ struct vy_experts;
 struct vy_experts *vy_experts_open(const char *folder, uint64_t model_bytes);
 void vy_experts_close(struct vy_experts *);
 const struct vy_expert_header *vy_experts_header(const struct vy_experts *);
+uint64_t vy_experts_mark(const struct vy_experts *); /* differs from that of other experts: a sample of every layer */
 
 /* A layer that only ever runs for one token at a time, as a draft layer does,
  * gets so many slots and needs no spare room. Call it before the next two. */

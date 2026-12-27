@@ -7628,7 +7628,7 @@ static void test_kv_cache_save_restore(void) {
         fclose(oversized);
     }
 
-    if (q36_session_enable_inkling_disk_cache(session) || q36_session_enable_muse_disk_cache(session))
+    if (q36_session_enable_inkling_disk_cache(session))
         test_vk_cache_roundtrip(session, engine, &prompt);
     q36_session_snapshot_free(&snap);
     q36_session_free(session);

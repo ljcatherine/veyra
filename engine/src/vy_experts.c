@@ -4,6 +4,7 @@
 #endif
 #include "vy_experts.h"
 #include "vy_port.h"
+#include "vy_sha256.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -288,6 +289,26 @@ void vy_experts_close(struct vy_experts *x) {
 }
 
 const struct vy_expert_header *vy_experts_header(const struct vy_experts *x) { return x->head; }
+
+uint64_t vy_experts_mark(const struct vy_experts *x) {
+    enum { SAMPLE = 1024 };
+    uint8_t sample[SAMPLE] = {0}, all[32];
+    uint64_t mark;
+    void *buffer = NULL;
+    struct vy_sha256 s;
+    vy_sha256_init(&s);
+    vy_sha256_add(&s, x->head, sizeof *x->head);
+    if (posix_memalign(&buffer, 1 << 14, SAMPLE + 2 * BLOCK)) return 0;
+    for (uint32_t l = 0; l < x->head->layers; l++) {
+        const struct vy_expert_layer *e = &x->head->layer[l];
+        const struct part p = {.at = e->offset + (uint64_t)VY_EXPERTS / 2 * e->record, .to = sample, .bytes = SAMPLE};
+        if (read_file(x, buffer, &p)) vy_sha256_add(&s, sample, SAMPLE);
+    }
+    vy_free_aligned(buffer);
+    vy_sha256_end(s, all);
+    memcpy(&mark, all, sizeof mark);
+    return mark;
+}
 
 /* Where experts are. */
 

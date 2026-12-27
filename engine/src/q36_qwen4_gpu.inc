@@ -41,6 +41,7 @@ typedef struct {
     struct q36_q4_ple_reader *ple_reader;
     q36_q4_mtp_gpu *mtp;
     q36_q4_verify_gpu verify;
+    struct { q36_gpu_tensor *copy; uint32_t count; int ple_prev[3]; } kept; /* the state at a place of the text, see q36_session_keep() */
     uint32_t cap, first, last, row_cap, tokens, batch_cap, score_stride, span_stride;
     q36_q4_cache cache;
     bool qwen4, resident, input_q8, batch, cache_index, radix_select, refine_hc, prompt_kv, drafts;
@@ -1244,6 +1245,7 @@ static void q36_q4_gpu_free(q36_q4_gpu *g) {
         q36_gpu_tensor_free(g->verify.hist[i]);
     }
     q36_gpu_tensor_free(g->verify.ple_hist);
+    q36_gpu_tensor_free(g->kept.copy);
     q36_gpu_tensor_free(g->verify.index);
     free(g->verify.input);
     if (g->mtp) {
@@ -1323,6 +1325,7 @@ static bool q36_q4_gpu_reset(q36_q4_state *st) {
     if (!g) return false;
     q36_gpu_tensor_free(g->rope_positions);
     g->rope_positions=NULL;
+    g->kept.count=0;
     g->tokens=1; g->batch=false; g->input_q8=false; g->verify.mode=Q4_VERIFY_OFF; g->verify.block=false;
     if (g->mtp) { g->mtp->cached=0; memset(&g->mtp->worth,0,sizeof(g->mtp->worth)); }
     q36_q4_gpu_row(g,0);

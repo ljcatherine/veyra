@@ -92,12 +92,13 @@ std::optional<Settings> Manage::take_settings() {
 }
 bool Manage::take_rescan() { std::lock_guard<std::mutex> lock(mutex_); return std::exchange(rescan_, false); }
 bool Manage::take_quit() { std::lock_guard<std::mutex> lock(mutex_); return std::exchange(quit_, false); }
+bool Manage::take_forget() { std::lock_guard<std::mutex> lock(mutex_); return std::exchange(forget_, false); }
 std::string Manage::take_delete() { std::lock_guard<std::mutex> lock(mutex_); return std::exchange(delete_, {}); }
 
 std::string Manage::settings_json() const {
     const Settings & s = wanted_ ? *wanted_ : settings_;
     return text_of({ { "longest_context", s.ctx_cap }, { "kv_type", s.kv_type }, { "drafts", s.drafts }, { "tools", s.tools },
-                     { "scratch_limit_gib", s.scratch_limit_gib }, { "auto_load", s.auto_load },
+                     { "scratch_limit_gib", s.scratch_limit_gib }, { "kept_texts_gib", s.kept_texts_gib }, { "auto_load", s.auto_load },
                      { "default_model", s.default_model.empty() ? std::string() : Control::model_id(s.default_model) } });
 }
 
@@ -108,6 +109,7 @@ Manage::Reply Manage::change_settings(const std::map<std::string, std::string> &
         bool ok = true;
         if (name == "longest_context") ok = number(value, 4096, 524288, &s.ctx_cap);
         else if (name == "scratch_limit_gib") ok = number(value, 1, 1024, &s.scratch_limit_gib);
+        else if (name == "kept_texts_gib") ok = number(value, 0, 1024, &s.kept_texts_gib);
         else if (name == "drafts") ok = on_off(value, &s.drafts);
         else if (name == "tools") ok = on_off(value, &s.tools);
         else if (name == "auto_load") ok = on_off(value, &s.auto_load);
@@ -142,6 +144,11 @@ std::optional<Manage::Reply> Manage::handle(const std::string & method, const st
         std::lock_guard<std::mutex> lock(mutex_);
         quit_ = true;
         return Reply{ 202, "{\"status\":\"closing\"}" };
+    }
+    if (what == "texts/delete" && method == "POST") {
+        std::lock_guard<std::mutex> lock(mutex_);
+        forget_ = true;
+        return Reply{ 202, "{\"status\":\"deleting\"}" };
     }
     if (what == "models/rescan" && method == "POST") {
         std::lock_guard<std::mutex> lock(mutex_);

@@ -39,6 +39,7 @@
 
 #include "vy_table.h"
 #include "vy_experts.h"
+#include "vy_texts.h"
 #include "q36.h"
 #include "q36_distributed.h"
 #include "q36_mtp.h"
@@ -707,7 +708,8 @@ struct q36_session {
     bool checkpoint_valid;
     bool vision_state;
     bool ink_disk_cache;
-    uint64_t muse_disk_key, muse_draft_key;
+    uint64_t text_key, muse_draft_key; /* vy_texts_state.inc */
+    struct text_io *text;
     q36_vision_span *vision_spans;
     size_t vision_count;
     int32_t rope_delta;
@@ -909,8 +911,7 @@ enum {
     Q36_PAYLOAD_VERSION_INK_BATCHES = 5,
     Q36_PAYLOAD_VERSION_INK_VULKAN = 6,
     Q36_PAYLOAD_VERSION_INK_STATE = 7,
-    Q36_PAYLOAD_VERSION_MUSE = 8,
-    Q36_PAYLOAD_VERSION_MUSE_DRAFT = 9, /* and the rows of its drafter */
+    /* 8 and 9 were Muse's: vy_texts_state.inc */
     Q36_PAYLOAD_U32_FIELDS = 14,
     Q36_PAYLOAD_U32_FIELDS_TYPED_KV = 16,
 };
@@ -5761,6 +5762,7 @@ static uint64_t q36_model_fingerprint(const q36_model *m, bool skip_draft) {
     for (uint64_t i = 0; i < m->n_tensors; i++) {
         const q36_tensor *t = &m->tensors[i];
         if (t->bytes < 32 || (skip_draft && q36_tensor_in_draft_layer(t))) continue;
+        if (t->bytes > m->size || t->abs_offset > m->size - t->bytes) continue; /* an expert, which has files of its own */
         uint8_t sample[2][32];
         vy_model_copy(sample[0], m->map + t->abs_offset, 32);
         vy_model_copy(sample[1], m->map + t->abs_offset + t->bytes - 32, 32);
@@ -11979,6 +11981,7 @@ static uint64_t q36_q4_paged_reserve(const q36_engine *e, const q36_engine_optio
     uint64_t bytes = m.raw_bytes + m.compressed_bytes + (120 + 128) * mib;
     /* The state to go back to, the draft layer's cache, scores for each row. 8: small buffers (measured). */
     if (drafts > 1) bytes += m.compressed_bytes + m.raw_bytes / attention + (uint64_t)drafts * Q36_N_VOCAB * sizeof(float) + 8 * mib;
+    bytes += m.compressed_bytes + 2 * mib; /* the place that q36_session_keep() keeps */
     /* What every row of a block leaves for q36_q4_gpu_block_commit(). */
     if (drafts > 2) bytes += (uint64_t)drafts * ((2 * (Q36_N_LAYER - attention) + 1) * 65536 + attention * 512);
     /* Compiling leaves pieces of the heap in use: 178 for a first prompt, 144 for each of the other two sets of expert
@@ -12940,6 +12943,7 @@ void q36_session_free(q36_session *s) {
     } else {
         q36_cpu_runtime_free((q36_cpu_runtime *)s->runtime);
     }
+    q36_session_text_done(s);
     free(s->logits);
     free(s->sample_probs);
     free(s->mtp_logits);
@@ -13085,7 +13089,7 @@ static int q36_session_prefill_range(q36_session *s, const q36_tokens *prompt, i
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
     muse_gpu *muse=s->engine->variant==Q36_VARIANT_MUSE &&
         s->engine->backend==Q36_BACKEND_VULKAN ? s->runtime : NULL;
-    if (muse) muse->prompt=muse->saved_written=0;
+    if (muse) muse->prompt=muse->saved_written=muse->logits_at=0;
     if (muse && !start) muse_draft_return(s,prompt->len);
     q36_q4_gpu *ple=s->engine->variant==Q36_VARIANT_QWEN4_35B &&
         s->engine->backend==Q36_BACKEND_VULKAN && !s->engine->ssd_streaming ?
@@ -13129,6 +13133,7 @@ static int q36_session_prefill_range(q36_session *s, const q36_tokens *prompt, i
                     uint32_t cap=n;
                     n=q36_q4_gpu_prefill_chunk(remaining,cap);
                     uint32_t next=q36_q4_gpu_prefill_chunk(remaining-n,cap);
+                    s->logits_host_valid=s->gpu_top2_valid=false; /* only the last chunk has any */
                     q36_q4_gpu_ple_schedule(ple,&s->engine->model,prompt->v+i+n,next);
                 } else if (n>remaining) {
                     n=remaining;
@@ -13260,9 +13265,23 @@ bool q36_session_vision_prefix_matches(const q36_session *s,
  * Recurrent models can only extend the entire live checkpoint. */
 int q36_session_reusable_prefix(q36_session *s, const q36_tokens *prompt) {
     int keep = q36_session_common_prefix(s, prompt);
-    if (!keep || keep == s->checkpoint.len) return keep;
+    if (!keep) return 0;
+    /* All of it, unless nothing follows and it was cut off before its last token. */
+    if (keep == s->checkpoint.len && (keep < prompt->len || s->logits_host_valid || s->gpu_top2_valid ||
+        s->engine->backend != Q36_BACKEND_VULKAN || (s->engine->variant != Q36_VARIANT_MUSE && s->engine->variant != Q36_VARIANT_QWEN4_35B))) return keep;
+#if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
+    if (!s->vision_state && !s->dist && s->engine->variant == Q36_VARIANT_QWEN4_35B && s->engine->backend == Q36_BACKEND_VULKAN) {
+        const q36_q4_gpu *g = ((q36_q4_state *)s->runtime)->gpu;
+        return g && g->kept.count <= (uint32_t)keep ? (int)g->kept.count : 0;
+    }
+#endif
     if (s->vision_state || s->dist || s->engine->variant != Q36_VARIANT_MUSE) return 0;
-    if (keep == prompt->len) keep--; /* Recover the last token's logits. */
+#if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
+    const unsigned with_logits = s->engine->backend == Q36_BACKEND_VULKAN ? ((muse_gpu *)s->runtime)->logits_at : 0;
+#else
+    const unsigned with_logits = 0;
+#endif
+    if (keep == prompt->len && (unsigned)keep != with_logits) keep--; /* Recover the last token's logits. */
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
     if (s->engine->backend == Q36_BACKEND_VULKAN) {
         const muse_gpu *g = s->runtime;
@@ -13284,6 +13303,10 @@ bool q36_engine_makes_room(const q36_engine *e) {
 #endif
 }
 
+#if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
+static bool text_back(q36_session *s);
+#endif
+
 int q36_session_sync(q36_session *s, const q36_tokens *prompt, char *err, size_t errlen) {
     if (!s || !prompt) {
         if (err && errlen) snprintf(err, errlen, "invalid sync arguments");
@@ -13302,7 +13325,8 @@ int q36_session_sync(q36_session *s, const q36_tokens *prompt, char *err, size_t
         q36_tokens_starts_with(prompt, &s->checkpoint) &&
         /* A disk frontier saved mid-prefill can extend the prefix, but it
          * has no logits with which to generate at that exact position. */
-        (prompt->len > s->checkpoint.len || (!s->engine->ink && s->engine->variant!=Q36_VARIANT_MUSE) ||
+        (prompt->len > s->checkpoint.len ||
+         (!s->engine->ink && s->engine->variant!=Q36_VARIANT_MUSE && s->engine->variant!=Q36_VARIANT_QWEN4_35B) ||
          s->engine->backend != Q36_BACKEND_VULKAN ||
          s->logits_host_valid || s->gpu_top2_valid))
     {
@@ -13310,7 +13334,7 @@ int q36_session_sync(q36_session *s, const q36_tokens *prompt, char *err, size_t
     }
     if (!s->vision_state && s->engine->variant==Q36_VARIANT_MUSE && !s->dist) {
         int keep=q36_session_reusable_prefix(s,prompt);
-        if (keep>0 && keep<prompt->len) {
+        if (keep>0) {
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
             if (s->engine->backend==Q36_BACKEND_VULKAN) {
                 muse_gpu *g=s->runtime;
@@ -13322,6 +13346,14 @@ int q36_session_sync(q36_session *s, const q36_tokens *prompt, char *err, size_t
                     }
                     g->written=g->saved_written;
                 }
+                if (keep==prompt->len) {
+                    memcpy(s->logits,g->kept_logits,MUSE_VOCAB*sizeof(*s->logits));
+                    if (g->draft) g->draft->depth=g->draft->full_blocks=0;
+                    s->checkpoint.len=keep;
+                    s->logits_host_valid=true;
+                    s->gpu_top2_valid=false;
+                    return 0;
+                }
             }
 #endif
             s->checkpoint.len=keep;
@@ -13329,6 +13361,12 @@ int q36_session_sync(q36_session *s, const q36_tokens *prompt, char *err, size_t
             return q36_session_prefill_range(s,prompt,keep,err,errlen);
         }
     }
+#if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
+    if (s->engine->variant==Q36_VARIANT_QWEN4_35B && s->checkpoint_valid) {
+        const int keep=q36_session_reusable_prefix(s,prompt);
+        if (keep>0 && text_back(s)) return keep<prompt->len ? q36_session_prefill_range(s,prompt,keep,err,errlen) : 0;
+    }
+#endif
     q36_session_reset_runtime(s);
     q36_session_trim_inkling_kv(s, prompt->len);
     s->vision_state = false;
@@ -14727,7 +14765,7 @@ static void q36_session_reset_runtime(q36_session *s) {
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
         if (s->engine->backend==Q36_BACKEND_VULKAN) {
             muse_gpu *g=s->runtime;
-            g->prompt=g->saved_written=0;
+            g->prompt=g->saved_written=g->logits_at=0;
         }
 #endif
         return;
@@ -14858,11 +14896,11 @@ void q36_session_rewind(q36_session *s, int pos) {
         return;
     }
     for (int i = 0; i < pos; i++) q36_tokens_push(&prefix, s->checkpoint.v[i]);
-    q36_session_reset_runtime(s);
-
-
-    s->checkpoint.len = 0;
-    s->checkpoint_valid = false;
+    if (!q36_session_reusable_prefix(s, &prefix)) { /* everything is read again */
+        q36_session_reset_runtime(s);
+        s->checkpoint.len = 0;
+        s->checkpoint_valid = false;
+    }
     if (pos > 0) {
         if (q36_session_sync(s, &prefix, NULL, 0) != 0) {
             q36_session_invalidate(s);
@@ -14989,6 +15027,32 @@ static int q36_payload_copy_file_bytes(FILE *src, FILE *dst, uint64_t bytes,
     return 0;
 }
 
+/* A payload is written to a file, or to memory when there is none: vy_texts_state.inc. One thread at a time does that. */
+static struct { uint8_t *at; uint64_t left; } q36_payload_memory;
+
+static size_t q36_payload_fwrite(const void *from, size_t size, size_t count, FILE *fp) {
+    if (fp) return fwrite(from, size, count, fp);
+    if (size * count > q36_payload_memory.left) return 0;
+    memcpy(q36_payload_memory.at, from, size * count);
+    q36_payload_memory.at += size * count, q36_payload_memory.left -= size * count;
+    return count;
+}
+
+static size_t q36_payload_fread(void *to, size_t size, size_t count, FILE *fp) {
+    if (fp) return fread(to, size, count, fp);
+    if (size * count > q36_payload_memory.left) return 0;
+    memcpy(to, q36_payload_memory.at, size * count);
+    q36_payload_memory.at += size * count, q36_payload_memory.left -= size * count;
+    return count;
+}
+
+static bool q36_payload_skip(FILE *fp, uint64_t bytes) {
+    if (fp) return bytes <= INT64_MAX && !fseeko(fp, (off_t)bytes, SEEK_CUR);
+    if (bytes > q36_payload_memory.left) return false;
+    q36_payload_memory.at += bytes, q36_payload_memory.left -= bytes;
+    return true;
+}
+
 static uint64_t q36_full_k_bytes(uint32_t rows, q36_kv_cache_type type) {
     return (uint64_t)rows * q36_kv_cache_row_bytes(type, Q36_N_HEAD_KV * Q36_N_HEAD_DIM);
 }
@@ -15008,7 +15072,7 @@ static uint64_t q36_recurrent_state_bytes(void) {
 static int q36_payload_write_bytes(FILE *fp, const void *ptr, uint64_t bytes,
                                    char *err, size_t errlen) {
     if (bytes == 0) return 0;
-    if (!ptr || fwrite(ptr, 1, (size_t)bytes, fp) != bytes) {
+    if (!ptr || q36_payload_fwrite(ptr, 1, (size_t)bytes, fp) != bytes) {
         q36_payload_set_err(err, errlen, "failed to write session payload");
         return 1;
     }
@@ -15019,7 +15083,7 @@ static int q36_payload_read_bytes(FILE *fp, void *ptr, uint64_t bytes,
                                   uint64_t *remaining, char *err, size_t errlen) {
     if (bytes == 0) return 0;
     if (!remaining || *remaining < bytes || !ptr ||
-        fread(ptr, 1, (size_t)bytes, fp) != bytes)
+        q36_payload_fread(ptr, 1, (size_t)bytes, fp) != bytes)
     {
         q36_payload_set_err(err, errlen, "failed to read session payload");
         return 1;
@@ -15055,7 +15119,7 @@ static int q36_payload_write_tensor(FILE *fp, const q36_gpu_tensor *tensor,
         uint64_t n = bytes - off;
         if (n > sizeof(buf)) n = sizeof(buf);
         if (!q36_gpu_tensor_read(tensor, off, buf, n) ||
-            fwrite(buf, 1, (size_t)n, fp) != n)
+            q36_payload_fwrite(buf, 1, (size_t)n, fp) != n)
         {
             q36_payload_set_err(err, errlen, "failed to write GPU session payload");
             return 1;
@@ -15077,7 +15141,7 @@ static int q36_payload_read_tensor(q36_gpu_tensor *tensor, FILE *fp,
     while (off < bytes) {
         uint64_t n = bytes - off;
         if (n > sizeof(buf)) n = sizeof(buf);
-        if (fread(buf, 1, (size_t)n, fp) != n ||
+        if (q36_payload_fread(buf, 1, (size_t)n, fp) != n ||
             !q36_gpu_tensor_write(tensor, off, buf, n))
         {
             q36_payload_set_err(err, errlen, "failed to read GPU session payload");
@@ -15108,7 +15172,7 @@ static int q36_payload_write_recurrent_state(FILE *fp,
             return 1;
         }
         for (uint64_t i = 0; i < n; i++) full[i] = q36_f16_to_f32(half[i]);
-        if (fwrite(full, sizeof(float), (size_t)n, fp) != n) {
+        if (q36_payload_fwrite(full, sizeof(float), (size_t)n, fp) != n) {
             q36_payload_set_err(err, errlen, "failed to write recurrent state");
             return 1;
         }
@@ -15132,7 +15196,7 @@ static int q36_payload_read_recurrent_state(q36_gpu_tensor *tensor, FILE *fp,
     for (uint64_t off = 0; off < elems; off += 8192u) {
         uint64_t n = elems - off;
         if (n > 8192u) n = 8192u;
-        if (fread(full, sizeof(float), (size_t)n, fp) != n) {
+        if (q36_payload_fread(full, sizeof(float), (size_t)n, fp) != n) {
             q36_payload_set_err(err, errlen, "failed to read recurrent state");
             return 1;
         }
@@ -15188,131 +15252,6 @@ static int q36_payload_tensor_io(FILE *fp, q36_gpu_tensor *t, uint64_t bytes,
     if (!bytes) return 0;
     return remaining ? q36_payload_read_tensor(t, fp, bytes, remaining, err, errlen) :
                        q36_payload_write_tensor(fp, t, bytes, err, errlen);
-}
-
-/* Muse has full-attention layers and physical sliding rings. Keep the write
- * frontier too: a retry can leave the ring ahead of the visible transcript. */
-typedef struct {
-    uint64_t model, steering;
-    uint32_t key_type, value_type, aligned, ring, written, logits;
-} muse_disk_header;
-
-/* How rows of the caches are laid out: 2 is aligned in all layers, 1 in the full-attention ones. */
-static uint32_t muse_disk_layout(void) {
-    return q36_gpu_vy_muse_attn() ? 2 : q36_gpu_muse_aligned();
-}
-
-/* After the header, and the drafter's rows after the model's. Another drafter, or none, reads all but these. */
-typedef struct { uint64_t model, rows; } muse_disk_draft;
-
-static unsigned muse_disk_rows(const muse_gpu *g, unsigned layer, unsigned rows) {
-    return muse_sliding(layer) && rows > g->ring ? g->ring : rows;
-}
-
-static uint64_t muse_disk_draft_rows(const muse_gpu *g, unsigned rows) {
-    return rows < g->ring + DF_MAX ? rows : g->ring + DF_MAX;
-}
-
-static uint64_t muse_disk_bytes(const muse_gpu *g, unsigned rows, bool logits, bool draft) {
-    uint64_t bytes = sizeof(muse_disk_header) + (uint64_t)rows * sizeof(int32_t);
-    if (logits) bytes += MUSE_VOCAB * sizeof(float);
-    if (draft) bytes += sizeof(muse_disk_draft) + 4ull * DF_L * DF_K * muse_disk_draft_rows(g, rows);
-    for (unsigned i = 0; i < MUSE_LAYERS; i++)
-        bytes += (uint64_t)muse_disk_rows(g, i, rows) * (g->kb + g->vb);
-    return bytes;
-}
-
-static int muse_disk_kv(muse_gpu *g, FILE *fp, unsigned rows, uint64_t *remaining,
-                        char *err, size_t errlen) {
-    for (unsigned i = 0; i < MUSE_LAYERS; i++) {
-        uint64_t n = muse_disk_rows(g, i, rows);
-        if (q36_payload_tensor_io(fp, g->k[i], n*g->kb, remaining, err, errlen) ||
-            q36_payload_tensor_io(fp, g->v[i], n*g->vb, remaining, err, errlen)) return 1;
-    }
-    return 0;
-}
-
-static int muse_disk_draft_kv(muse_gpu *g, FILE *fp, uint64_t rows, uint64_t *remaining, char *err, size_t errlen) {
-    for (unsigned i = 0; g->draft && i < DF_L; i++)
-        if (q36_payload_tensor_io(fp, g->draft->kv[i], 4*DF_K*rows, remaining, err, errlen)) return 1;
-    return 0;
-}
-
-static int muse_disk_save(q36_session *s, FILE *fp, unsigned rows, char *err, size_t errlen) {
-    muse_gpu *g = s->runtime;
-    q36_payload_header h = {Q36_PAYLOAD_MAGIC, g->draft ? Q36_PAYLOAD_VERSION_MUSE_DRAFT : Q36_PAYLOAD_VERSION_MUSE, rows};
-    muse_disk_draft d = {s->muse_draft_key, muse_disk_draft_rows(g, rows)};
-    muse_disk_header m = {s->muse_disk_key, q36_session_directional_steering_key(s),
-        s->engine->cache_type_k, s->engine->cache_type_v, muse_disk_layout(),
-        g->ring, g->written, s->logits_host_valid};
-    return q36_payload_write_bytes(fp, &h, sizeof(h), err, errlen) ||
-           q36_payload_write_bytes(fp, &m, sizeof(m), err, errlen) ||
-           (g->draft && q36_payload_write_bytes(fp, &d, sizeof(d), err, errlen)) ||
-           q36_payload_write_bytes(fp, s->checkpoint.v, rows*sizeof(int32_t), err, errlen) ||
-           (m.logits && q36_payload_write_bytes(fp, s->logits, MUSE_VOCAB*sizeof(float), err, errlen)) ||
-           muse_disk_kv(g, fp, rows, NULL, err, errlen) || muse_disk_draft_kv(g, fp, d.rows, NULL, err, errlen);
-}
-
-static int muse_disk_load(q36_session *s, FILE *fp, unsigned rows, bool drafted, uint64_t remaining,
-                          char *err, size_t errlen) {
-    muse_gpu *g = s->runtime;
-    muse_disk_header m;
-    muse_disk_draft d = {0};
-    uint64_t bytes = remaining;
-    if (q36_payload_read_bytes(fp, &m, sizeof(m), &remaining, err, errlen) ||
-        (drafted && q36_payload_read_bytes(fp, &d, sizeof(d), &remaining, err, errlen))) return 1;
-    if (!s->muse_disk_key || !rows || rows >= (unsigned)s->ctx_size ||
-        m.model != s->muse_disk_key || m.steering != q36_session_directional_steering_key(s) ||
-        m.key_type != s->engine->cache_type_k || m.value_type != s->engine->cache_type_v ||
-        m.aligned != muse_disk_layout() || m.ring != g->ring ||
-        m.written < rows || m.written > (unsigned)s->ctx_size ||
-        (m.written > g->ring && m.written - rows > g->batch) ||
-        m.logits > 1 || bytes != muse_disk_bytes(g, rows, m.logits, drafted) ||
-        (drafted && d.rows != muse_disk_draft_rows(g, rows))) {
-        q36_payload_set_err(err, errlen, "incompatible Muse checkpoint");
-        return 1;
-    }
-    q36_session_invalidate(s);
-    muse_draft_return(s, rows);
-    if (!muse_gpu_reserve(s, rows, 0)) {
-        q36_payload_set_err(err, errlen, "failed to reserve Muse checkpoint");
-        return 1;
-    }
-    q36_tokens *t = &s->checkpoint;
-    if ((unsigned)t->cap < rows) {
-        t->v = xrealloc(t->v, rows*sizeof(*t->v));
-        t->cap = rows;
-    }
-    if (q36_payload_read_bytes(fp, t->v, rows*sizeof(int32_t), &remaining, err, errlen)) return 1;
-    for (unsigned i = 0; i < rows; i++) {
-        if ((unsigned)t->v[i] >= MUSE_VOCAB) {
-            q36_payload_set_err(err, errlen, "invalid Muse checkpoint token");
-            return 1;
-        }
-    }
-    if ((m.logits && q36_payload_read_bytes(fp, s->logits, MUSE_VOCAB*sizeof(float),
-                                             &remaining, err, errlen)) ||
-        muse_disk_kv(g, fp, rows, &remaining, err, errlen)) return 1;
-    if (g->draft) {
-        g->draft->depth = g->draft->full_blocks = 0;
-        if (drafted && d.model == s->muse_draft_key) {
-            if (muse_disk_draft_kv(g, fp, d.rows, &remaining, err, errlen)) return 1;
-        } else for (unsigned i = 0; i < DF_L; i++) {
-            /* Without its rows it guesses badly until the window has passed. The model checks every guess. */
-            void *ring = q36_gpu_tensor_contents(g->draft->kv[i]);
-            if (!ring) return 1;
-            memset(ring, 0, q36_gpu_tensor_bytes(g->draft->kv[i]));
-        }
-    }
-    if (remaining && fseeko(fp, (off_t)remaining, SEEK_CUR)) { /* rows of a drafter that is not here */
-        q36_payload_set_err(err, errlen, "failed to skip the drafter's rows");
-        return 1;
-    }
-    g->written = m.written;
-    s->logits_host_valid = m.logits;
-    t->len = rows;
-    s->checkpoint_valid = true;
-    return 0;
 }
 
 static int ink_payload_target(q36_session *s, FILE *fp, unsigned rows, bool logits,
@@ -15433,7 +15372,7 @@ static int ink_load_vk_payload(q36_session *s, FILE *fp, unsigned rows,
             }
             q36_tokens_push(&prompt, (int)tok);
         }
-        if (remaining > INT64_MAX || fseeko(fp, (off_t)remaining, SEEK_CUR))
+        if (!q36_payload_skip(fp, remaining))
             q36_payload_set_err(err, errlen, "failed to skip partial Inkling cache pages");
         else
             rc = q36_session_sync(s, &prompt, err, errlen);
@@ -15558,7 +15497,7 @@ static int ink_load_state(q36_session *s, FILE *fp, unsigned rows, uint64_t rema
         {
             /* The token tape also keeps sessions usable after changing the
              * backend, KV format, steering, or draft settings. */
-            if (remaining > INT64_MAX || fseeko(fp, (off_t)remaining, SEEK_CUR)) {
+            if (!q36_payload_skip(fp, remaining)) {
                 q36_payload_set_err(err, errlen, "failed to skip incompatible Inkling cache state");
                 rc = 1;
             } else if (h[INK_DISK_DRAFT_WINDOW]) {
@@ -15591,53 +15530,12 @@ bool q36_session_enable_inkling_disk_cache(q36_session *s) {
     return false;
 }
 
-bool q36_session_enable_muse_disk_cache(q36_session *s) {
-#if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
-    if (s && !s->dist && q36_engine_is_muse(s->engine) &&
-        s->engine->backend == Q36_BACKEND_VULKAN) {
-        s->muse_disk_key = q36_model_fingerprint(&s->engine->model, false);
-        if (s->engine->dflash) s->muse_draft_key = q36_model_fingerprint(&s->engine->mtp_model, false);
-        return s->muse_disk_key != 0;
-    }
-#else
-    (void)s;
-#endif
-    return false;
-}
-
-bool q36_session_pretend(q36_session *s, const q36_tokens *text, int n) {
-#if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
-    if (!s || !text || n < 1 || n > text->len || n >= s->ctx_size || !q36_engine_is_muse(s->engine) ||
-        s->engine->backend != Q36_BACKEND_VULKAN) return false;
-    muse_gpu *g = s->runtime;
-    q36_session_invalidate(s);
-    muse_draft_return(s, n);
-    enum { PART = 1 << 20 };
-    void *zeros = xcalloc(1, PART);
-    bool ok = muse_gpu_reserve(s, n, 0);
-    for (unsigned i = 0; ok && i < 2 * MUSE_LAYERS + (g->draft ? DF_L : 0); i++) {
-        q36_gpu_tensor *t = i < MUSE_LAYERS ? g->k[i] : i < 2 * MUSE_LAYERS ? g->v[i - MUSE_LAYERS] : g->draft->kv[i - 2 * MUSE_LAYERS];
-        const uint64_t bytes = q36_gpu_tensor_held(t) < q36_gpu_tensor_bytes(t) ? q36_gpu_tensor_held(t) : q36_gpu_tensor_bytes(t);
-        for (uint64_t at = 0; ok && at < bytes; at += PART)
-            ok = q36_gpu_tensor_write(t, at, zeros, bytes - at < PART ? bytes - at : PART);
-    }
-    free(zeros);
-    for (int i = 0; ok && i < n; i++) q36_tokens_push(&s->checkpoint, text->v[i]);
-    g->written = n;
-    return s->checkpoint_valid = ok;
-#else
-    (void)s, (void)text, (void)n;
-    return false;
-#endif
-}
+#include "vy_texts_state.inc"
 
 uint64_t q36_session_payload_bytes(q36_session *s) {
     if (!s || s->vision_state) return 0;
     uint32_t rows = (uint32_t)s->checkpoint.len;
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
-    if (rows && s->muse_disk_key)
-        return sizeof(q36_payload_header) +
-               muse_disk_bytes(s->runtime, rows, s->logits_host_valid, ((muse_gpu *)s->runtime)->draft != NULL);
     if (rows && s->ink_disk_cache) {
         ink_dspark *d = ink_payload_draft(s);
         return sizeof(q36_payload_header) + INK_DISK_FIELDS * sizeof(uint32_t) + 3 * sizeof(uint64_t) +
@@ -15762,7 +15660,7 @@ int q36_session_stage_payload(q36_session *s, q36_session_payload_file *out,
 }
 
 int q36_session_save_payload(q36_session *s, FILE *fp, char *err, size_t errlen) {
-    if (!s || !fp) {
+    if (!s || (!fp && !q36_payload_memory.at)) {
         if (err && errlen) snprintf(err, errlen, "invalid payload save arguments");
         return 1;
     }
@@ -15776,8 +15674,6 @@ int q36_session_save_payload(q36_session *s, FILE *fp, char *err, size_t errlen)
     }
     uint32_t rows = (uint32_t)s->checkpoint.len;
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
-    if (rows && s->muse_disk_key)
-        return muse_disk_save(s, fp, rows, err, errlen);
     if (rows && s->ink_disk_cache)
         return ink_save_vk_payload(s, fp, err, errlen);
 #endif
@@ -15952,7 +15848,7 @@ static int ink_restore_batches(q36_session *s,const int *encoded,unsigned n,char
 }
 
 int q36_session_load_payload(q36_session *s, FILE *fp, uint64_t payload_bytes, char *err, size_t errlen) {
-    if (!s || !fp) {
+    if (!s || (!fp && !q36_payload_memory.at)) {
         if (err && errlen) snprintf(err, errlen, "invalid payload load arguments");
         return 1;
     }
@@ -15970,8 +15866,6 @@ int q36_session_load_payload(q36_session *s, FILE *fp, uint64_t payload_bytes, c
         return 1;
     }
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
-    if (version == Q36_PAYLOAD_VERSION_MUSE || version == Q36_PAYLOAD_VERSION_MUSE_DRAFT)
-        return muse_disk_load(s, fp, third, version == Q36_PAYLOAD_VERSION_MUSE_DRAFT, remaining, err, errlen);
     if (version == Q36_PAYLOAD_VERSION_INK_VULKAN)
         return ink_load_vk_payload(s, fp, third, remaining, err, errlen);
 #endif

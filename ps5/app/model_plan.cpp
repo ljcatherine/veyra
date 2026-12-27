@@ -612,8 +612,8 @@ std::string find_drafter(const std::string & model_path) {
 
 bool runs_on_veyra(const ModelInfo & m, bool muse) { return m.pack || (muse && m.arch == kMuse); }
 
-uint32_t saved_texts_mib(uint32_t wish_gib, double free_gib) {
-    const double gib = free_gib > 0 ? std::min<double>(wish_gib, free_gib / 4) : wish_gib;
+uint32_t kept_texts_mib(uint32_t wish_gib, double free_gib, double kept_gib) {
+    const double gib = free_gib > 0 ? std::min<double>(wish_gib, (free_gib + kept_gib) / 4) : wish_gib;
     return gib < 3 ? 0 : (uint32_t) (gib * 1024);
 }
 

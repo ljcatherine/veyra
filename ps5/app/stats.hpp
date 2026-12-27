@@ -98,6 +98,7 @@ struct Live {
     // Storage: internal first, then the M.2 slot and USB drives that are mounted.
     std::vector<Drive> drives;
     double scratch_gib = 0;  // the chat tools' scratch folder
+    double texts_gib = 0;    // what the engine has kept of texts
 
     // Memory, GiB.
     double pool_gib = 0;     // the title's direct memory
@@ -135,7 +136,7 @@ class StatsCollector {
     void set_model(const Live & model_part);   // model_* , ctx, kv_*, preset
     void set_models(const std::vector<ModelRow> & rows);
     void set_state(ServerState s);
-    void set_scratch(double gib);
+    void set_folders(double scratch_gib, double texts_gib);
     // Veyra's own engine runs in this process and is asked here instead of over HTTP.
     void set_engine(void (*ask)(vy_status *)) { ask_ = ask; }
 

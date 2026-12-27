@@ -2,6 +2,32 @@
 
 Veyra follows [semantic versioning](https://semver.org). Breaking changes are marked.
 
+## 1.3.0 (not released yet)
+
+### Added
+
+- **A long text is read once.** What Qwen4 and Muse have read is kept on the console's drive. After a restart, another model or
+  another conversation, the same text is there again in a tenth of a second instead of a minute, with the same answer to the
+  bit. An agent's next conversation starts after its instructions and tools: 0.5 instead of 55 seconds for 15,000 tokens.
+  Settings has rows for how much is kept (16 GiB, or nothing) and for deleting it, `veyra ps5 forget` does the same from a
+  computer. The files are not encrypted.
+
+### Changed
+
+- `veyra ps5 unload` waits until the memory is free, and `load` right after an answer no longer fails with "inference is active".
+- Closing Veyra or changing the model saves the last text first, and the screen shows it: 1 second for 10,000 tokens.
+
+### Fixed
+
+- Muse read the whole conversation again after most answers: 68 seconds with 9,700 tokens before the answer counted as
+  finished, and after every answer to an agent.
+- `/v1/completions` with Qwen4 read everything again when an answer ended by itself.
+
+### Removed
+
+- The old cache of texts for Muse (`saved_texts_gib`, `saved-texts/`, `.kv` files). The folder is deleted at the first start.
+  On a computer, `--kv-disk-dir` and `--kv-disk-space-mb` now mean the new one, and the options `--kv-cache-…` do nothing.
+
 ## 1.2.0 (2026-12-27)
 
 Qwen4 and its variants go straight onto the console: no computer, no preparation.

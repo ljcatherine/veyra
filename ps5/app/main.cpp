@@ -126,7 +126,7 @@ constexpr int          kPort        = 8081;
 
 // The app's folder: /data/veyra once the HEN opens /data to the title, else
 // its own /download0 (a 256 MiB image: room for the state, not for models).
-std::string kDir, kLog, kArgs, kChoice, kLast, kSettings, kScratch, kEngineLog, kModels;
+std::string kDir, kLog, kArgs, kChoice, kLast, kSettings, kScratch, kEngineLog, kModels, kTexts;
 std::vector<std::string> kModelDirs;
 const std::string kStorageModels = "/download0/veyra/models";
 // "app" once the user chose to go on without the HEN (the startup prompt).
@@ -141,6 +141,7 @@ void set_dir(const std::string & dir) {
     kLast     = dir + "/last-model.txt";
     kSettings = dir + "/settings.json";
     kScratch  = dir + "/scratch";
+    kTexts    = dir + "/texts";
     kEngineLog = dir + "/engine.log";
     kModels   = dir + "/models";
     // /app0/models is the title's own folder (/data/homebrew/<title>/models
@@ -622,6 +623,7 @@ std::string server_key() {
 // ---- the server thread ------------------------------------------------------------
 
 std::atomic<int> g_server_rc{ -1 };   // the engine's exit code once it returns; -1 while it runs
+std::atomic<bool> g_forgetting{ false };  // the kept texts are being deleted: the engine must not end now
 std::vector<std::string> g_server_args;
 
 // Veyra's own engine, on a thread of this process.
@@ -669,6 +671,9 @@ struct Models {
     pthread_t              server{};
     bool                   server_started = false;
     bool                   server_own = false;  // it is Veyra's engine, not llama.cpp
+    bool                   server_texts = false;  // which has the folder of kept texts open
+    bool                   stopping = false;
+    double                 stop_seen = 0;  // when it was asked to end, or last seen saving a text
     Settings               settings;
 
     // plan_rows() on its own thread, for a settings change: the screen shows it
@@ -775,12 +780,11 @@ struct Models {
         const std::string table = m.pack ? find_table(kModelDirs, path) : std::string();
         const bool own = runs_on_veyra(m, settings.muse_on_veyra);
         Plan p = plan_for(m, settings, budget_gib, table);
-        if (own && !m.pack) {
-            // The app's own folder in a sandbox is too small for this.
+        if (own && kDir == "/data/veyra") {  // the app's own folder in a sandbox is too small for this
             const std::vector<Drive> drives = mounted_drives();
-            const uint32_t mib = kDir == "/data/veyra" ? saved_texts_mib(settings.saved_texts_gib, drives.empty() ? 0 : drives[0].free) : 0;
+            const uint32_t mib = kept_texts_mib(settings.kept_texts_gib, drives.empty() ? 0 : drives[0].free, folder_bytes(kTexts.c_str()) / 1073741824.0);
             if (mib) {
-                p.args.insert(p.args.end(), { "--kv-disk-dir", kDir + "/saved-texts", "--kv-disk-space-mb", std::to_string(mib) });
+                p.args.insert(p.args.end(), { "--kv-disk-dir", kTexts, "--kv-disk-space-mb", std::to_string(mib) });
             }
         }
         if (m.pack) {
@@ -807,6 +811,7 @@ struct Models {
 
     void start(const std::string & path, std::vector<std::string> args, StatsCollector & stats, const Live & model_part) {
         const bool own = server_own = model_part.engine == "Veyra";
+        server_texts = own && std::find(args.begin(), args.end(), "--kv-disk-dir") != args.end();
         if (own) {
             if (model_part.model_arch == "muse-glimmer") {
                 // The cache grows where it is, and a long text gets the drafter's memory: plan_muse counts on both.
@@ -856,29 +861,45 @@ struct Models {
         server_started = true;
     }
 
-    void stop() {
+    // Asks the engine to end, and says whether it has, once a frame: it may have a text to save first (vy_server_texts.inc),
+    // and the screen says so. now is in seconds.
+    bool stopped(double now, vy_status * status) {
+        *status = {};
         if (!server_started) {
-            return;
+            return true;
         }
-        if (server_own) {
-            vy_server_stop();
-        } else {
-            llama_server_terminate();
+        if (g_forgetting) {
+            return false;
         }
-        // With a reply in flight llama-server can stay inside its HTTP thread
-        // pool forever (unload during generation hung the app). We are about
-        // to be replaced by LoadExec anyway, so wait 10 s at most.
-        for (int i = 0; i < 100 && g_server_rc < 0; ++i) {
-            usleep(100 * 1000);
+        if (!stopping) {
+            stopping = true, stop_seen = now;
+            if (server_own) {
+                vy_server_stop();
+            } else {
+                llama_server_terminate();
+            }
         }
         if (g_server_rc >= 0) {
             pthread_join(server, nullptr);
         } else {
-            std::printf("veyra: the engine did not return in 10 s; restarting anyway\n");
+            if (server_own) {
+                vy_server_status(status);
+            }
+            if (status->texts == VY_STATUS_SAVING) {
+                stop_seen = now;  // that has a limit of its own
+            }
+            // With a reply in flight llama-server can stay inside its HTTP thread
+            // pool forever (unload during generation hung the app). We are about
+            // to be replaced by LoadExec anyway, so wait 10 s at most.
+            if (now - stop_seen < 10) {
+                return false;
+            }
+            std::printf("veyra: the engine did not return in 10 s; going on without it\n");
         }
-        server_started = false;
+        server_started = stopping = false;
         running.clear();
         log_memory("after unloading");
+        return true;
     }
 };
 
@@ -894,6 +915,28 @@ bool load_font(hui::gfx::Renderer & renderer, const char * name, hui::gfx::Font 
     return true;
 }
 
+}  // namespace
+
+// Deletes what the engine has kept of texts. While it runs, only it may: that waits for a text it is saving or loading, and
+// for the model to be there.
+namespace {
+void forget_texts(bool engine_has_them) {
+    if (g_forgetting.exchange(true)) {
+        return;
+    }
+    std::thread([engine_has_them] {
+        bool done = false;
+        while (engine_has_them && g_server_rc < 0 && !(done = vy_server_forget() != 0)) {
+            usleep(100 * 1000);
+        }
+        if (!done) {
+            std::error_code ec;
+            std::filesystem::remove_all(kTexts, ec);
+        }
+        std::printf("veyra: the kept texts were deleted\n");
+        g_forgetting = false;
+    }).detach();
+}
 }  // namespace
 
 // The engine cannot go on, but the screen can: it shows what happened, and another model is a restart away.
@@ -1116,13 +1159,18 @@ int main(int, char **) {
                 std::printf("veyra: cannot load %s: it is not there or does not fit\n", chosen[0].c_str());
             }
         }
+        std::error_code ec;
+        std::filesystem::remove_all(kDir + "/saved-texts", ec);  // up to 1.2: nothing can read them any more
+        if (!models.settings.kept_texts_gib) {
+            std::filesystem::remove_all(kTexts, ec);
+        }
         prepared = true;
     }).detach();
 
     int  saved_seen = 0;  // downloads finished, as last seen
     bool ready = false;   // the thread above is done and its results are taken over
     bool scratch_warned = false;
-    static std::atomic<double> scratch_gib = 0;
+    static std::atomic<double> scratch_gib = 0, texts_gib = 0;
     unsigned chat_seen = 0;
     Pace pace;
     ui::Frame frame;
@@ -1132,6 +1180,7 @@ int main(int, char **) {
     bool was_serving = false;
     bool rescanning = false;
     uint64_t restart_at = 0;  // the frame to stop the model and restart on, or 0
+    int64_t stop_began = 0;
     const auto apply_settings = [&](const Settings & now) {
         // The planner's limits change every row's plan; the loaded model
         // keeps its settings until it is loaded again.
@@ -1155,7 +1204,8 @@ int main(int, char **) {
     std::thread([] {
         for (;;) {
             scratch_gib = folder_bytes(kScratch.c_str()) / 1073741824.0;
-            sleep(10);
+            texts_gib = folder_bytes(kTexts.c_str()) / 1073741824.0;
+            sleep(4);
         }
     }).detach();
     bool quit = false;
@@ -1226,7 +1276,7 @@ int main(int, char **) {
             manage.publish(models.settings, models.rows);
             models.publish(stats);
         }
-        if (g_server_rc >= 0 && live.state != ServerState::failed && live.state != ServerState::no_model) {
+        if (g_server_rc >= 0 && !models.stopping && live.state != ServerState::failed && live.state != ServerState::no_model) {
             stats.set_state(ServerState::failed);
             chat.stop();
             notify("Veyra: the engine stopped. Its log is under System");
@@ -1299,9 +1349,9 @@ int main(int, char **) {
 
         // The scratch folder: its size for the screen, and one warning each
         // time it grows past the limit.
-        if (n % 600 == 300) {
+        if (n % 60 == 10) {
             const double gib = scratch_gib;
-            stats.set_scratch(gib);
+            stats.set_folders(gib, texts_gib);
             const bool over = gib > models.settings.scratch_limit_gib;
             if (over && !scratch_warned) {
                 char text[128];
@@ -1338,17 +1388,29 @@ int main(int, char **) {
         }
         // A restart asked for a few frames ago, once the busy screen is up.
         if (restart_at != 0 && n >= restart_at) {
-            std::fflush(nullptr);
-            chat.stop();
-            models.stop();
-            sceSystemServiceLoadExec("/app0/eboot.bin", nullptr);
-            // On a successful LoadExec the process is replaced and never
-            // returns. A failed restart must not leave the control API stuck
-            // reporting `switching` and rejecting every subsequent request.
-            control.mark_restart_failed();
-            restart_at = 0;
-            screen.set_busy("");
-            stats.set_state(ServerState::failed);
+            if (!stop_began) {
+                std::fflush(nullptr);
+                chat.stop();
+                stop_began = now;
+            }
+            vy_status status;
+            if (models.stopped(now / 1e6, &status)) {
+                std::printf("veyra: the engine ended after %.1f s\n", (now - stop_began) / 1e6);
+                std::fflush(nullptr);
+                sceSystemServiceLoadExec(quit ? "exit" : "/app0/eboot.bin", nullptr);
+                // On a successful LoadExec the process is replaced and never
+                // returns. A failed restart must not leave the control API stuck
+                // reporting `switching` and rejecting every subsequent request.
+                control.mark_restart_failed();
+                restart_at = 0, stop_began = 0;
+                screen.set_busy("");
+                stats.set_state(ServerState::failed);
+            } else if (status.texts == VY_STATUS_SAVING && now - stop_began > 1000000) {
+                char text[128];
+                std::snprintf(text, sizeof(text), "%.1f of %.1f GiB are on the drive. It need not be read again then", status.texts_done / 1073741824.0,
+                              std::max(status.texts_done, status.texts_size) / 1073741824.0);
+                screen.set_busy("Saving the last text", text);
+            }
         }
 
         ui::Request req;
@@ -1453,12 +1515,16 @@ int main(int, char **) {
             }
             default: break;
         }
+        if (req.kind == ui::Request::clear_texts || (ready && manage.take_forget())) {
+            forget_texts(models.server_started && models.server_texts);
+            notify("Veyra: the kept texts are being deleted");
+        }
         if (req.kind == ui::Request::clear_scratch) {
             std::error_code ec;
             for (const auto & e : std::filesystem::directory_iterator(kScratch, ec)) {
                 std::filesystem::remove_all(e.path(), ec);
             }
-            stats.set_scratch(folder_bytes(kScratch.c_str()) / 1073741824.0);
+            stats.set_folders(folder_bytes(kScratch.c_str()) / 1073741824.0, texts_gib);
             notify("Veyra: scratch folder cleared");
             std::printf("veyra: scratch folder cleared\n");
         }
@@ -1548,10 +1614,13 @@ int main(int, char **) {
         }
         // The app ends itself the way the system expects: killing a title that is drawing has been followed by lost consoles
         // (ps5-homebrew-ui's AGENTS.md).
-        if (quit || !pc.take("quit").empty()) {
+        if (!pc.take("quit").empty()) {
+            quit = true;
+        }
+        if (quit && !restart_at) {
             std::printf("veyra: quit requested\n");
-            std::fflush(nullptr);
-            sceSystemServiceLoadExec("exit", nullptr);
+            screen.set_busy("Closing Veyra");
+            restart_at = n + 3;
         }
     }
 }

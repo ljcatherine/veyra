@@ -113,7 +113,7 @@ mapfile -t tlsflags < <(bash "$app/tls/build.sh" "$mbedtls")
 bash "$root/ps5/lab/build-engine.sh" objects
 cc -std=gnu11 -Wall -Wextra -I "$radv/include" -I "$root/engine/src" -c "$root/engine/src/vy_vk.c" -o "$obj/vy_vk.o"
 "$sdk/bin/ld.lld" -r "$root"/build/ps5/obj/*.o "$obj/vy_vk.o" -o "$obj/engine_all.o"
-"$sdk/bin/llvm-objcopy" --keep-global-symbol=vy_engine_job --keep-global-symbol=vy_server_status --keep-global-symbol=vy_server_stop \
+"$sdk/bin/llvm-objcopy" --keep-global-symbol=vy_engine_job --keep-global-symbol=vy_server_status --keep-global-symbol=vy_server_stop --keep-global-symbol=vy_server_forget \
     --wildcard --keep-global-symbol='vy_pack_*' --keep-global-symbol='vy_file*' --keep-global-symbol=__wrap_create_mspace "$obj/engine_all.o" "$obj/engine.o"
 rm -f "$obj/engine_all.o"
 

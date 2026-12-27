@@ -188,8 +188,8 @@ static void test_muse() {
     std::printf("muse, UD-IQ3_XXS: %s\n", p.why.c_str());
     assert(!p.fits && p.args.empty());
 
-    assert(veyra::saved_texts_mib(16, 0) == 16384 && veyra::saved_texts_mib(16, 100) == 16384 && veyra::saved_texts_mib(16, 40) == 10240);
-    assert(veyra::saved_texts_mib(16, 8) == 0 && veyra::saved_texts_mib(0, 500) == 0);
+    assert(veyra::kept_texts_mib(16, 0, 0) == 16384 && veyra::kept_texts_mib(16, 100, 0) == 16384 && veyra::kept_texts_mib(16, 40, 0) == 10240);
+    assert(veyra::kept_texts_mib(16, 30, 10) == 10240 && veyra::kept_texts_mib(16, 8, 1) == 0 && veyra::kept_texts_mib(0, 500, 16) == 0);
 }
 
 int main(int argc, char ** argv) {

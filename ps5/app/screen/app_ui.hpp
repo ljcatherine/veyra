@@ -46,7 +46,7 @@ constexpr int section_of(Page p) {
 }
 
 struct Request {
-    enum Kind { none, load, unload, take_apart, delete_model, settings, clear_scratch, market_search, market_open, market_plan, market_download,
+    enum Kind { none, load, unload, take_apart, delete_model, settings, clear_scratch, clear_texts, market_search, market_open, market_plan, market_download,
                 market_download_unload, download_pause, download_resume, download_remove, storage_hen, storage_app, debug_report,
                 chat_send, chat_stop, chat_new, chat_open, chat_delete } kind = none;
     std::string path;          // a model, a market query, a folder, a message or a conversation

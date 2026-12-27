@@ -17,10 +17,6 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-#ifdef _WIN32
-#define realpath(path, out) _fullpath(out, path, 0)
-#endif
-
 #define DEFAULT_URL "http://127.0.0.1:8081"
 
 struct server { char url[256], host[200], port[8], key[256]; };
@@ -447,24 +443,34 @@ static int ps5_models(const struct server *c, const char *wanted, const char *ki
 /* A size and its unit, for %.1f %s. */
 #define SIZE(bytes) atof(bytes) / (atof(bytes) < 1073741824.0 ? 1048576.0 : 1073741824.0), atof(bytes) < 1073741824.0 ? "MiB" : "GiB"
 
-/* The console restarts Veyra for another model: wait until it is there. */
-static int ps5_wait(const struct server *c) {
-    char state[32], model[256];
-    fprintf(stderr, "Loading");
-    for (int i = 0; i < 150; i++) {
-        sleep(2);
-        fputc('.', stderr);
-        char *body;
-        const char *why;
+/* Asks for another model (path) or none, for which the console restarts Veyra, and waits until that is done. */
+static int ps5_switch(const struct server *c, const char *path, bool load) {
+    char state[32] = "", model[256] = "", said[300], *body;
+    const char *why;
+    for (int i = 0;; i++) { /* for a moment after an answer it still says that it is at work */
+        const int code = request(c, "POST", path, 60, &body, &why);
+        const bool busy = code == 409 && json_value(body, "error", said, sizeof said) && strstr(said, "active");
+        free(body);
+        if (code == 200 || code == 202) break;
+        if (busy && i < 4) { sleep(1); continue; }
+        if (!(body = control(c, "POST", path))) return 1;
+        free(body);
+        break;
+    }
+    fprintf(stderr, load ? "Loading" : "Unloading");
+    for (int i = 0; i < 300; i++) {
+        sleep(1);
+        if (i % 2) fputc('.', stderr);
         const int code = request(c, "GET", "/v1/control/status", 5, &body, &why);
-        bool known = code == 200 && json_value(body, "state", state, sizeof state);
+        const bool known = code == 200 && json_value(body, "state", state, sizeof state);
         if (known && !json_value(body, "model", model, sizeof model)) model[0] = '\0';
         free(body);
-        if (!known || i < 3) continue; /* the old one may still answer */
-        if (!strcmp(state, "ready") || !strcmp(state, "generating")) { fprintf(stderr, "\n"); printf("%s is ready\n", model); return 0; }
-        if (!strcmp(state, "failed") || !strcmp(state, "restart_failed") || !strcmp(state, "no_model")) break;
+        if (!known) continue; /* it restarts */
+        if (load && (!strcmp(state, "ready") || !strcmp(state, "generating"))) { fprintf(stderr, "\n"); printf("%s is ready\n", model); return 0; }
+        if (!load && !strcmp(state, "no_model")) { fprintf(stderr, "\n"); puts("No model is loaded"); return 0; }
+        if (!strcmp(state, "failed") || !strcmp(state, "restart_failed") || (!strcmp(state, "no_model") && i > 6)) break;
     }
-    fprintf(stderr, "\nveyra: the model did not load. veyra ps5 log engine says more\n");
+    fprintf(stderr, "\nveyra: the model did not %s. veyra ps5 log engine says more\n", load ? "load" : "unload");
     return 1;
 }
 
@@ -476,7 +482,7 @@ int cmd_ps5(int argc, char **argv) {
              "  status                     What it runs, how fast, and how much memory is left\n"
              "  models                     The models there, * for the loaded one, and the speed to expect\n"
              "  load NAME                  Load another model; a part of its name is enough\n"
-             "  unload                     Free the memory\n"
+             "  unload                     Load none: the memory is free then\n"
              "  rescan                     Look for models again, after copying one there\n"
              "  search [WORDS]             Find GGUF models on Hugging Face\n"
              "  files OWNER/NAME           What a repository has, and the speed to expect\n"
@@ -486,6 +492,8 @@ int cmd_ps5(int argc, char **argv) {
              "  pack NAME                  Take a Qwen4 apart that was copied there in one file\n"
              "  delete NAME                Delete a model there. Asks first, unless --yes follows\n"
              "  settings [NAME=VALUE ...]  Show or change them. They count from the next load\n"
+             "  forget                     Delete the texts that models have read and the console has kept, so that they\n"
+             "                             need not be read again. Conversations stay\n"
              "  log [app|engine]           The last lines\n"
              "  close                      End Veyra on the console");
         return argc < 2 ? 2 : 0;
@@ -502,7 +510,7 @@ int cmd_ps5(int argc, char **argv) {
         if (!(body = control(&c, "GET", "/v1/control/status"))) return 1;
         static const struct { const char *name, *shown, *unit; } lines[] = {
             {"state", "state", ""}, {"model", "model", ""}, {"engine", "engine", ""}, {"context_size", "context", " tokens"}, {"context_used", "in use", " tokens"},
-            {"generation_tps", "writing", " tokens/s"}, {"prompt_tps", "reading", " tokens/s"}, {"memory_free_gib", "memory free", " GiB"},
+            {"generation_tps", "writing", " tokens/s"}, {"prompt_tps", "reading", " tokens/s"}, {"memory_free_gib", "memory free", " GiB"}, {"kept_texts_gib", "kept texts", " GiB"},
             {"requests", "requests", ""}, {"soc_temperature", "chip", " C"}, {"soc_power_w", "power", " W"}};
         for (size_t i = 0; i < sizeof lines / sizeof *lines; i++)
             if (json_value(body, lines[i].name, text, sizeof text) && strcmp(text, "null")) printf("%-12s %s%s\n", lines[i].shown, text, lines[i].unit);
@@ -519,9 +527,9 @@ int cmd_ps5(int argc, char **argv) {
     } else if (!strcmp(what, "load") && first) {
         if (ps5_models(&c, first, "fits", id, name) != 1) return 1;
         snprintf(path, sizeof path, "/v1/control/models/%s/load", id);
-        if (!(body = control(&c, "POST", path))) return 1;
-        free(body);
-        return ps5_wait(&c);
+        return ps5_switch(&c, path, true);
+    } else if (!strcmp(what, "unload")) {
+        return ps5_switch(&c, "/v1/control/models/unload", false);
     } else if ((!strcmp(what, "pack") || !strcmp(what, "delete")) && first) {
         const bool pack = *what == 'p';
         if (ps5_models(&c, first, pack ? "whole" : "own", id, name) != 1) return 1;
@@ -533,9 +541,9 @@ int cmd_ps5(int argc, char **argv) {
         if (!(body = control(&c, "POST", path))) return 1;
         if (pack) printf("Queued %s. veyra ps5 downloads shows how far it is\n", name);
         else printf("Deleting %s\n", name);
-    } else if (!strcmp(what, "unload") || !strcmp(what, "rescan") || !strcmp(what, "close")) {
-        if (!(body = control(&c, "POST", *what == 'u' ? "/v1/control/models/unload" : *what == 'r' ? "/v1/control/models/rescan" : "/v1/control/quit"))) return 1;
-        puts(*what == 'u' ? "Unloading" : *what == 'r' ? "Reading the models" : "Closing");
+    } else if (!strcmp(what, "rescan") || !strcmp(what, "forget") || !strcmp(what, "close")) {
+        if (!(body = control(&c, "POST", *what == 'r' ? "/v1/control/models/rescan" : *what == 'f' ? "/v1/control/texts/delete" : "/v1/control/quit"))) return 1;
+        puts(*what == 'r' ? "Reading the models" : *what == 'f' ? "Deleting the kept texts" : "Closing");
     } else if (!strcmp(what, "search")) {
         snprintf(path, sizeof path, "/v1/control/market?search=");
         for (int i = at; i < argc; i++) { if (i > at) add_query(path, sizeof path, " "); add_query(path, sizeof path, argv[i]); }
@@ -588,7 +596,7 @@ int cmd_ps5(int argc, char **argv) {
             snprintf(path + strlen(path), sizeof path - strlen(path), "="), add_query(path, sizeof path, value);
         }
         if (!(body = control(&c, first ? "POST" : "GET", path))) return 1;
-        static const char *const names[] = {"longest_context", "kv_type", "drafts", "tools", "scratch_limit_gib", "auto_load", "default_model"};
+        static const char *const names[] = {"longest_context", "kv_type", "drafts", "tools", "scratch_limit_gib", "kept_texts_gib", "auto_load", "default_model"};
         for (size_t i = 0; i < sizeof names / sizeof *names; i++) printf("%-18s %s\n", names[i], json_value(body, names[i], text, sizeof text) ? text : "-");
     } else if (!strcmp(what, "log")) {
         if (first && strcmp(first, "app") && strcmp(first, "engine")) { fprintf(stderr, "veyra ps5 log: app or engine\n"); return 2; }

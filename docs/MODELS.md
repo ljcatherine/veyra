@@ -109,5 +109,10 @@ Veyra gives each model the longest context that fits, up to 524,288 tokens. Its 
 conversation keeps its speed and a long one writes slower: Qwen4 at 3 bits writes 51 to 65 tokens per second at first, and 15 to 20
 after half a million tokens. `longest_context` in the settings sets a lower limit.
 
+What a model has read is kept on the drive, up to 16 GiB for all models together: after a restart or another model, a
+conversation goes on without reading it again, and an agent's next conversation starts after its instructions. These files are
+not encrypted. Settings has rows for how much is kept and for deleting it, and so has `veyra ps5` (`settings kept_texts_gib=8`,
+`forget`).
+
 The chat on the television and `veyra claude` sum a conversation up when it fills 80 % of the context, and go on with the
 summary.

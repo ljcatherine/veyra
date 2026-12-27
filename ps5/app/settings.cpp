@@ -38,7 +38,9 @@ Settings load_settings(const char * path) {
     s.thinking       = pick(j, "thinking", s.thinking);
     s.drafts         = pick(j, "drafts", s.drafts);
     s.muse_on_veyra  = pick(j, "muse_on_veyra", s.muse_on_veyra);
-    s.saved_texts_gib = pick(j, "saved_texts_gib", s.saved_texts_gib);
+    // Up to 1.2 it was saved_texts_gib, for Muse alone and 0 unless someone had changed the file.
+    const uint32_t texts = pick<uint32_t>(j, "saved_texts_gib", 0);
+    s.kept_texts_gib = pick(j, "kept_texts_gib", texts ? texts : s.kept_texts_gib);
     return s;
 }
 
@@ -51,7 +53,7 @@ bool save_settings(const char * path, const Settings & s) {
         { "updates", s.updates }, { "updates_asked", s.updates_asked }, { "updates_told", s.updates_told },
         { "startup_animation", s.startup_animation }, { "startup_sound", s.startup_sound },
         { "reduced_motion", s.reduced_motion }, { "thinking", s.thinking }, { "drafts", s.drafts },
-        { "muse_on_veyra", s.muse_on_veyra }, { "saved_texts_gib", s.saved_texts_gib },
+        { "muse_on_veyra", s.muse_on_veyra }, { "kept_texts_gib", s.kept_texts_gib },
     };
     std::ofstream out(path);
     out << j.dump(2) << "\n";

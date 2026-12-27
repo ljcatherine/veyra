@@ -6,6 +6,8 @@ typedef struct {
     struct muse_draft *draft;
     unsigned kb, vb, cap, ring, batch, written, kind;
     unsigned prompt, saved_written;
+    float *kept_logits; /* after the prompt's last token, if logits_at is its end: q36_session_keep() */
+    unsigned logits_at;
     unsigned char *saved;
 } muse_gpu;
 
@@ -30,6 +32,7 @@ static void muse_gpu_free(muse_gpu *g) {
     q36_gpu_tensor_free(g->partials);
     df_free(g->draft);
     free(g->saved);
+    free(g->kept_logits);
     q36_gpu_tensor_free(g->logits);
     free(g);
 }

@@ -107,8 +107,9 @@ Plan plan_muse(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const c
 bool runs_on_veyra(const ModelInfo & m, bool muse);
 
 // MiB of the drive for texts the engine has read, so that it need not read them again: what the settings allow, but never
-// more than a quarter of what is free (free_gib, 0 if unknown), and nothing if that is less than one long text needs.
-uint32_t saved_texts_mib(uint32_t wish_gib, double free_gib);
+// more than a quarter of what is free without them (free_gib, 0 if unknown; they take kept_gib now), and nothing if that is
+// less than one long text needs.
+uint32_t kept_texts_mib(uint32_t wish_gib, double free_gib, double kept_gib);
 
 // Whether this path is the model.gguf of a pack, and the name to show for a model: the file's, or a pack's folder's.
 bool is_pack(const std::string & path);

@@ -26,6 +26,8 @@ const std::vector<SettingRow> & setting_rows() {
         { "", Set::scratch_limit, "Warn when the scratch folder passes", "A notification, once each time it grows past this." },
         { "", Set::clear_scratch, "Clear the scratch folder", "Deletes everything the file tools wrote." },
         { "Engine", Set::drafts, "Draft tokens", "Guesses the next tokens and keeps the right ones. Same text, more speed. Applies at the next load." },
+        { "", Set::kept_texts, "Keep read texts on the drive", "A long conversation is read once, also after a restart. They are not encrypted. Applies at the next load." },
+        { "", Set::clear_texts, "Delete the kept texts", "Conversations stay. A long one is read once more when it goes on." },
         { "Screen and sound", Set::startup_animation, "Startup animation", "Any button skips it." },
         { "", Set::startup_sound, "Startup sound", "A short chime when the logo comes together." },
         { "", Set::sounds, "Interface sounds", "Quiet clicks and tones while you move." },
@@ -71,6 +73,11 @@ Choice setting_choice(const Settings & s, Set id, const Live & live) {
     } else if (id == Set::scratch_limit) {
         for (int k : { 1, 2, 5, 10, 20 }) c.names.push_back(fmt("%d GiB", k)), c.values.push_back(std::to_string(k));
         find(std::to_string(s.scratch_limit_gib));
+    } else if (id == Set::kept_texts) {
+        c.names = { "Off" }, c.values = { "0" };
+        for (int k : { 4, 8, 16, 32, 64 }) c.names.push_back(fmt("Up to %d GiB", k)), c.values.push_back(std::to_string(k));
+        find(std::to_string(s.kept_texts_gib));
+        if (c.at < 0) c.now = fmt("Up to %d GiB", (int) s.kept_texts_gib);
     } else if (id == Set::download_dir) {
         for (const auto & d : live.drives) c.names.push_back(d.name), c.values.push_back(d.models);
         find(s.download_dir);
@@ -86,6 +93,7 @@ static void set_choice(Settings & s, Set id, const std::string & v) {
         case Set::ctx_cap: s.ctx_cap = (uint32_t) std::stoul(v); break;
         case Set::kv_type: s.kv_type = v; break;
         case Set::scratch_limit: s.scratch_limit_gib = (uint32_t) std::stoul(v); break;
+        case Set::kept_texts: s.kept_texts_gib = (uint32_t) std::stoul(v); break;
         case Set::download_dir: s.download_dir = v; break;
         default: break;
     }
@@ -390,6 +398,12 @@ void Ui::press(int id, Action a) {
                 Dialog d;
                 d.title = "Clear the scratch folder?", d.body = fmt("It holds %.1f GiB that the file tools wrote.", live_.scratch_gib);
                 d.note = "This cannot be undone.", d.yes = "Clear it", d.no = "Keep it", d.on_yes.kind = Request::clear_scratch;
+                return ask(d);
+            }
+            if (set == Set::clear_texts) {
+                Dialog d;
+                d.title = "Delete the kept texts?", d.body = fmt("They take %.1f GiB: what models have read of long conversations, so that they need not read it again.", live_.texts_gib);
+                d.note = "Your conversations stay.", d.yes = "Delete them", d.no = "Keep them", d.on_yes.kind = Request::clear_texts;
                 return ask(d);
             }
             return step(id - kRow, 1, false);  // a choice: the next one

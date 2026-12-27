@@ -31,6 +31,7 @@ class Manage {
     std::optional<Settings> take_settings();
     bool take_rescan();
     bool take_quit();
+    bool take_forget();  // the kept texts are to be deleted
     std::string take_delete();  // the path of a model to delete, or empty
 
     static std::map<std::string, std::string> fields(const std::string & query);  // "a=b&c=d%2Fe"
@@ -44,7 +45,7 @@ class Manage {
     Settings   settings_;
     std::vector<ModelRow> rows_;
     std::optional<Settings> wanted_;
-    bool rescan_ = false, quit_ = false;
+    bool rescan_ = false, quit_ = false, forget_ = false;
     std::string delete_;
 };
 

@@ -755,8 +755,8 @@ void Ui::draw_settings(DrawList & l) const {
             l.rounded_rect(b, 20, *on ? kIndigo : kEdge);
             l.circle(*on ? b.x + b.w - 20 : b.x + 20, b.cy(), 14, *on ? kObsidian : kMuted);
             text(l, f_.regular, *on ? "On" : "Off", b.x - 18, r.cy() + 8, 22, kMuted, Align::right);
-        } else if (s.id == Set::clear_scratch) {
-            text(l, f_.semibold, fmt("%.1f GiB", live_.scratch_gib), r.x + r.w - 28, r.cy() + 8, 23, kIndigoHi, Align::right);
+        } else if (s.id == Set::clear_scratch || s.id == Set::clear_texts) {
+            text(l, f_.semibold, fmt("%.1f GiB", s.id == Set::clear_texts ? live_.texts_gib : live_.scratch_gib), r.x + r.w - 28, r.cy() + 8, 23, kIndigoHi, Align::right);
         } else {
             const Choice c = setting_choice(settings_, s.id, live_);
             const float w = std::min(360.0f, f_.semibold.measure(c.now, 23));

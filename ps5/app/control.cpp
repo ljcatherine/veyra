@@ -475,6 +475,7 @@ void Control::handle(int fd) {
                 ",\"memory_app_gib\":" + json_number(live_.heap_gib) +
                 ",\"model_gib\":" + json_number(live_.model_gib) +
                 ",\"kv_cache_gib\":" + json_number(live_.kv_gib) +
+                ",\"kept_texts_gib\":" + json_number(live_.texts_gib) +
                 ",\"load_progress\":" + (live_.load_progress < 0 ? "null" : json_number(live_.load_progress)) +
                 ",\"kernels_made\":" + std::to_string(live_.kernels_made) +
                 ",\"kernels_total\":" + std::to_string(live_.kernels) +

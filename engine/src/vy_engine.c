@@ -4,7 +4,7 @@
  *   bench -m MODEL [-p PROMPT.txt] [-s 32,512,2000-2048] [-n TOKENS] [-r RUNS]
  *         [-c CTX] [-ctk TYPE] [-ctv TYPE] [-mtp DRAFT] [-b CHUNK] [-t THREADS]
  *         [-logits DIR] [-warm] [-cpu] [-draft DRAFT.gguf] [-margin M] [-nll]
- *         [-empty] [-file FILE]
+ *         [-empty] [-texts FOLDER]
  *   q36-bench ...      Quarkstar's own benchmark, with its options
  *   pack [-m MODEL] [-table FILE] -o FOLDER [-counts FILE]   on a computer: a
  *         folder of the model's experts, which the engine reads when they do not
@@ -21,12 +21,14 @@
  * The hashes of both are in the output: equal ones mean the same bits.
  * -nll feeds the text's own next TOKENS tokens instead, and gives how well the
  * model predicts them, which compares builds and backends token by token.
- * -empty (Muse) fills the cache with zeros but for the last 256 tokens, and
+ * -empty fills the cache with zeros but for the last 256 tokens, and
  * repeats a prompt that is too short: the memory and the speed of a long text
  * without reading it. Its answers mean nothing. Cache memory is taken at once,
  * so with VEYRA_MUSE_CACHE=copy it does not show what the copying needs.
- * -file (Muse) saves the cache after the prompt, loads it after the answer,
- * answers again and says whether that is the same. It removes the file.
+ * -texts saves what was read of the prompt in a folder, and answers again after
+ * going back in memory and after bringing it back, and says how much of that is
+ * the same. A prompt that is already there is not read: a second start shows
+ * what a restart costs.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include <math.h>
 #include <stdio.h>
@@ -37,6 +39,7 @@
 #include "vy_experts.h"
 #include "vy_pack.h"
 #include "vy_table.h"
+#include "vy_texts.h"
 #include "q36.h"
 #ifndef Q36_NO_GPU
 #include "q36_gpu.h"
@@ -112,7 +115,7 @@ static char *read_text(const char *path) {
 }
 
 struct options {
-    const char *model, *prompt, *logits, *draft, *file;
+    const char *model, *prompt, *logits, *draft, *texts;
     float margin;
     int sizes[2048], size_count, tokens, runs, ctx;
     bool warm, nll, empty;
@@ -148,7 +151,7 @@ static bool parse(struct options *o, int argc, char **argv) {
         else if (!strcmp(a, "-b")) o->engine.prefill_chunk = (uint32_t)atoi(v);
         else if (!strcmp(a, "-mtp")) o->engine.mtp_draft_tokens = atoi(v);
         else if (!strcmp(a, "-draft")) o->draft = v;
-        else if (!strcmp(a, "-file")) o->file = v; /* save the cache there and load it again */
+        else if (!strcmp(a, "-texts")) o->texts = v;
         else if (!strcmp(a, "-margin")) o->margin = strtof(v, NULL);
         else if (!strcmp(a, "-ctk")) ctk = v;
         else if (!strcmp(a, "-ctv")) ctv = v;
@@ -267,25 +270,72 @@ static int decode(q36_engine *e, q36_session *s, const struct options *o, int si
     return steps;
 }
 
-/* The saved cache has to go on like the one it was made from. */
-static bool reload(q36_engine *e, q36_session *s, const struct options *o, int size, uint64_t bytes, double saved, const int *ids, int made) {
+/* Texts on the drive. The ids are what they are found by, no text is needed here. */
+static bool text_save(q36_session *s, struct vy_texts *t, int size) {
+    const q36_tokens *ids = q36_session_tokens(s);
+    const struct vy_text x = {.tokens = ids->v, .count = (uint32_t)size, .written = (const char *)ids->v, .bytes = (size_t)size * sizeof *ids->v,
+                              .state = q36_session_text_state(s, (uint32_t)size)};
+    struct vy_text_memory m;
+    const uint64_t bytes = vy_texts_missing(t, &x, false);
+    const double begin = now();
+    const bool ok = q36_session_text_save(s, (uint32_t)size, &m) && vy_texts_save(t, &x, &m, false, NULL, NULL) == VY_TEXT_SAVED;
+    q36_session_text_done(s);
+    if (ok) printf("{\"text_tokens\":%d,\"saved_mib\":%.1f,\"state_mib\":%.1f,\"save_s\":%.2f}\n", size, bytes / 1048576.0, x.state / 1048576.0, now() - begin);
+    else printf("FAIL saving a text of %d tokens\n", size);
+    return ok;
+}
+
+static bool text_load(q36_session *s, struct vy_texts *t, const q36_tokens *prompt, int size) {
+    struct vy_text_memory m;
+    struct vy_mark *k = vy_texts_find(t, (const char *)prompt->v, (size_t)size * sizeof *prompt->v, (uint32_t)size - 1);
+    int *ids = k ? vy_texts_tokens(t, k) : NULL;
+    const double begin = now();
+    double room = 0;
+    uint32_t have = 0;
+    bool ok = ids && q36_session_text_load(s, ids, (uint32_t)size, k->state, (uint32_t)size + 1024, &m, &have);
+    if (ok) room = now() - begin, ok = vy_texts_load(t, k, &m, have);
+    ok = ids && q36_session_text_loaded(s, ids, (uint32_t)size, ok);
+    free(ids);
+    if (ok) printf("{\"text_tokens\":%d,\"there\":%u,\"room_s\":%.2f,\"load_s\":%.2f}\n", size, have, room, now() - begin);
+    return ok;
+}
+
+/* The answer has to be the same after going back to the prompt's end in memory, after a restart, and after bringing the
+ * end back while the rest is in memory. Where a prompt's last token is read once more, alone, its logits are off by what
+ * the order of the arithmetic changes. */
+static bool again(q36_engine *e, q36_session *s, const struct options *o, struct vy_texts *t, const q36_tokens *prompt, int size, const float *logits,
+                  const int *ids, int made) {
+    static const char *const way[] = {"back", "restart", "end"};
+    int *other = malloc((size_t)o->tokens * sizeof *other);
+    double *itl = malloc((size_t)o->tokens * sizeof *itl);
     char err[256] = "";
-    int again = 0, *other = malloc((size_t)o->tokens * sizeof *other);
-    double *itl = malloc((size_t)o->tokens * sizeof *itl), begin = now();
-    FILE *f = fopen(o->file, "rb");
-    bool ok = other && itl && f && !q36_session_load_payload(s, f, bytes, err, sizeof err);
-    const double loaded = now() - begin;
-    if (f) fclose(f);
-    remove(o->file);
-    if (!ok) printf("FAIL loading %s: %s\n", o->file, err);
-    ok = ok && decode(e, s, o, size, q36_session_argmax_excluding(s, q36_token_eos(e)), itl, other, &again);
-    if (ok) printf("{\"file_tokens\":%d,\"mib\":%.1f,\"save_s\":%.2f,\"load_s\":%.2f,\"goes_on_the_same\":%s}\n", size, bytes / 1048576.0, saved, loaded,
-                   again == made && !memcmp(ids, other, (size_t)made * sizeof *ids) ? "true" : "false");
+    bool ok = other && itl;
+    q36_tokens all = {.v = prompt->v, .len = size, .cap = size};
+    for (int i = 0; ok && i < 3; i++) {
+        int count = 0, same = 0, vocab = 0;
+        double most = 0, sum = 0;
+        const double begin = now();
+        if (i == 1) q36_session_invalidate(s);
+        if (i) ok = text_load(s, t, prompt, size);
+        else if (q36_session_reusable_prefix(s, &all) < size - 1) continue; /* a prompt that came from the drive was not kept */
+        ok = ok && !q36_session_sync(s, &all, err, sizeof err);
+        const double ready = now();
+        if (!ok) { printf("FAIL %s: a text of %d tokens is not there %s\n", way[i], size, err); break; }
+        const float *got = q36_session_logits(s, &vocab);
+        for (int k = 0; k < vocab; k++) {
+            const double off = fabs((double)got[k] - logits[k]);
+            sum += off, most = off > most ? off : most;
+        }
+        ok = decode(e, s, o, size, q36_session_argmax_excluding(s, q36_token_eos(e)), itl, other, &count);
+        while (same < count && same < made && ids[same] == other[same]) same++;
+        if (ok) printf("{\"way\":\"%s\",\"ms\":%.1f,\"logits_off\":%.4f,\"logits_off_most\":%.4f,\"same_tokens\":%d,\"of\":%d}\n", way[i],
+                       (ready - begin) * 1e3, sum / vocab, most, same, made);
+    }
     free(other), free(itl);
     return ok;
 }
 
-static int run(q36_engine *e, q36_session *s, const struct options *o, const q36_tokens *prompt, int size, int number, double *itl, int *ids) {
+static int run(q36_engine *e, q36_session *s, const struct options *o, struct vy_texts *t, const q36_tokens *prompt, int size, int number, double *itl, int *ids) {
     char err[256] = "";
     int eos = q36_token_eos(e), vocab = 0;
     q36_tokens prefix = {.v = prompt->v, .len = size, .cap = size};
@@ -294,16 +344,20 @@ static int run(q36_engine *e, q36_session *s, const struct options *o, const q36
     q36_gpu_prof_reset();
 #endif
     paged(e, "", 1, false);
-    const int made_up = o->empty && size > 256 ? size - 256 : 0;
+    const double t0 = now();
+    const bool loaded = t && number >= 0 && text_load(s, t, prompt, size);
+    const int made_up = o->empty && size > 256 && !loaded ? size - 256 : 0;
     if (made_up && !q36_session_pretend(s, &prefix, made_up)) { printf("FAIL no cache of %d tokens\n", made_up); return 1; }
-    double t0 = now();
     if (q36_session_sync(s, &prefix, err, sizeof err)) { printf("FAIL prefill of %d: %s\n", size, err); return 1; }
     int token = q36_session_argmax_excluding(s, eos);
     double first = now();
+    if (t && !loaded) q36_session_keep(s);
     const float *logits = q36_session_logits(s, &vocab);
     for (int i = 0; i < vocab; i++)
         if (!isfinite(logits[i])) { printf("FAIL logit %d is not finite after %d tokens\n", i, size); return 1; }
     const uint32_t logits_hash = hash(logits, vocab * sizeof *logits);
+    float *kept = t && number >= 0 ? malloc(vocab * sizeof *kept) : NULL;
+    if (kept) memcpy(kept, logits, vocab * sizeof *kept);
     if (o->logits && number == 0 && !save(o->logits, "logits", size, logits, vocab * sizeof *logits)) return 1;
 #ifndef Q36_NO_GPU
     if (number >= 0 && getenv("VEYRA_PROF")) q36_gpu_prof_report("prefill");
@@ -311,16 +365,8 @@ static int run(q36_engine *e, q36_session *s, const struct options *o, const q36
 #endif
 
     if (o->nll && number >= 0) return predict(s, o, prompt, size);
-    uint64_t file_bytes = 0;
-    double saved = 0;
-    if (o->file && number >= 0) {
-        const double begin = now();
-        FILE *f = fopen(o->file, "wb");
-        file_bytes = q36_session_payload_bytes(s);
-        const bool ok = f && !q36_session_save_payload(s, f, err, sizeof err);
-        if ((f && fclose(f)) || !ok) { printf("FAIL writing %s: %s\n", o->file, err); return 1; }
-        saved = now() - begin;
-    }
+    /* The server saves later, from the state that was kept. */
+    if (t && number >= 0 && !loaded && getenv("VEYRA_SAVE_AT_ONCE") && !text_save(s, t, size)) return 1;
     /* Run 0 finds the tokens. Run k then gets drafts that make k + 1 rows. */
     const char *spoil = getenv("VEYRA_ORACLE");
     if (spoil && number < 1) vy_oracle_set(NULL, 0, 0, 0, 0);
@@ -373,8 +419,10 @@ static int run(q36_engine *e, q36_session *s, const struct options *o, const q36
            size, number, (size - made_up) / (first - t0), (first - t0) * 1e3, made, made / (last - begin), steps,
            itl[steps / 2], itl[steps * 95 / 100], itl[steps * 99 / 100], max, q36_session_kv_bytes(s) / 1048576.0, free_gib(), free_piece_gib(), heap_mib(),
            logits_hash, hash(ids, (size_t)made * sizeof *ids));
-    if (o->file) return !reload(e, s, o, size, file_bytes, saved, ids, made);
-    return 0;
+    if (t && !loaded && !getenv("VEYRA_SAVE_AT_ONCE") && !text_save(s, t, size)) return 1;
+    const bool same = !kept || again(e, s, o, t, prompt, size, kept, ids, made);
+    free(kept);
+    return !same;
 }
 
 static int bench(int argc, char **argv) {
@@ -401,21 +449,28 @@ static int bench(int argc, char **argv) {
     q36_tokenize_text(e, text, &prompt);
     free(text);
     for (int i = 0, n = prompt.len; o.empty && n && prompt.len < o.ctx; i++) q36_tokens_push(&prompt, prompt.v[i % n]);
-    if (o.file && !q36_session_enable_muse_disk_cache(s)) { printf("FAIL -file is for Muse on the graphics card\n"); return 1; }
+    struct vy_texts *texts = NULL;
+    if (o.texts) {
+        struct vy_text_shape shape;
+        const double begin = now();
+        if (!q36_session_text_shape(s, &shape) || !(texts = vy_texts_open(o.texts, 64ull << 30, &shape))) { printf("FAIL no texts of this model in %s\n", o.texts); return 1; }
+        printf("{\"texts\":\"%016llx\",\"arrays\":%u,\"mib\":%.1f,\"open_s\":%.2f}\n", (unsigned long long)shape.key, shape.arrays, vy_texts_bytes(texts) / 1048576.0, now() - begin);
+    }
     double *itl = malloc((size_t)o.tokens * sizeof *itl);
     int *ids = malloc((size_t)o.tokens * sizeof *ids), rc = 0;
     if (!itl || !ids) return 1;
     for (int i = 0; i < o.size_count && !rc; i++) {
         if (prompt.len < o.sizes[i] + (o.nll ? o.tokens : 0)) { printf("FAIL the prompt has only %d tokens\n", prompt.len); rc = 1; break; }
         /* The first run compiles pipelines and touches memory for the first time. */
-        if (o.warm) rc = run(e, s, &o, &prompt, o.sizes[i], -1, itl, ids);
-        for (int k = 0; k < o.runs && !rc; k++) rc = run(e, s, &o, &prompt, o.sizes[i], k, itl, ids);
+        if (o.warm) rc = run(e, s, &o, texts, &prompt, o.sizes[i], -1, itl, ids);
+        for (int k = 0; k < o.runs && !rc; k++) rc = run(e, s, &o, texts, &prompt, o.sizes[i], k, itl, ids);
     }
 #ifndef Q36_NO_GPU
     if (getenv("Q36_VK_MEMORY_REPORT")) q36_gpu_print_memory_report("bench");
 #endif
     free(itl);
     free(ids);
+    vy_texts_close(texts);
     q36_tokens_free(&prompt);
     q36_session_free(s);
     q36_engine_close(e);

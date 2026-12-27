@@ -84,6 +84,14 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
 19. **Before a download, its speed.** From the header, the app computes how much of the experts will not fit, x, and expects
     `9.6 + 16·x + 81·x^3.8` milliseconds a token, a third more without a draft layer. That fits seven measured points, from
     101 to 27 tokens per second, within 4 %.
+20. **What was read stays on the drive** (`vy_texts.c`, for Qwen4 and Muse). The rows of a text are files of 4,096 tokens, which
+    all texts with that beginning share; a mark adds what cannot be cut off at any token: Qwen4's state, Muse's windows, the
+    tool calls as the model wrote them, and the logits, so an answer after a restart is the one it would have been. Rows are
+    written after 3 seconds without work, a mark after 10, and before another text or the end of the program takes the memory.
+    A mark is made where a prompt ends and not where its answer ends, because every later prompt of the conversation goes
+    through there, also from a client that leaves the model's reasoning out. A second one is made where the instructions and
+    tools end, so the next conversation of an agent starts there. Every 4 MiB have a checksum, a file appears under its name
+    when it is whole, and what was not used longest goes first.
 
 ## Findings that shaped it
 

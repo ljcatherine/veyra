@@ -220,14 +220,21 @@ class Console(http.server.BaseHTTPRequestHandler):
                    "whole": label == "Qwen4-Whole", "own": i > 1, "tokens_per_second": 59 if i == 1 else None}
                   for i, (label, fits) in enumerate([("Qwen4 {odd} \"name\"", True), ("Muse-30B", True), ("Muse-70B", False), ("Qwen4-Whole", False)], 1)]
         settings = {"longest_context": 131072, "kv_type": "auto", "drafts": True, "tools": True, "scratch_limit_gib": 2, "auto_load": False, "default_model": ""}
+        switch = [i for i, a in enumerate(self.asked) if a.endswith(("/load", "/unload"))]
+        state = "ready"
+        if switch:  # it restarts for that: the first question after it finds it at work
+            state = "no_model" if self.asked[switch[-1]].endswith("/unload") else "ready"
+            state = "switching" if self.asked[switch[-1]:].count("GET /v1/control/status") < 2 else state
         known = {
-            "GET /v1/control/status": {"state": "ready", "model": "Muse-30B", "context_size": 8192, "soc_power_w": None,
+            "GET /v1/control/status": {"state": state, "model": "Muse-30B", "context_size": 8192, "soc_power_w": None,
                                        "reading_tokens": 6000, "reading_total": 24000, "reading_seconds_left": self.left},
             "GET /v1/control/models": {"models": models},
             "POST /v1/control/models/00000000000000a2/load": {"status": "switching"},
+            "POST /v1/control/models/unload": {"status": "switching"},
             "POST /v1/control/models/00000000000000a4/pack": {"status": "queued"},
             "POST /v1/control/models/00000000000000a3/delete": {"status": "deleting"},
             "POST /v1/control/quit": {"status": "closing"},
+            "POST /v1/control/texts/delete": {"status": "deleting"},
             "GET /v1/control/settings": settings,
             "POST /v1/control/settings?drafts=off&longest_context=131072": settings,
             "GET /v1/control/market?search=muse%20gguf": {"repos": [{"repo": "a/Muse-GGUF", "downloads": 5}]},
@@ -242,7 +249,10 @@ class Console(http.server.BaseHTTPRequestHandler):
         }
         body = known.get(f"{self.command} {self.path}")
         code = 401 if self.headers.get("Authorization") != "Bearer " + self.key else 200 if body else 404
-        raw = json.dumps(body if code == 200 else {"error": "unknown endpoint"}, separators=(",", ":")).encode()
+        error = "unknown endpoint"
+        if self.path.endswith("/unload") and self.asked.count("POST /v1/control/models/unload") == 1:
+            code, error = 409, "inference is active"  # it says so for a moment after an answer
+        raw = json.dumps(body if code == 200 else {"error": error}, separators=(",", ":")).encode()
         self.send_response(code)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
@@ -274,13 +284,15 @@ class Client(Base):
                             (("download", "a/Muse-GGUF", "Q 2.gguf"), ("Queued",)), (("downloads",), ("Muse-Q-2", "running", "50 %", "5.0 MB/s")),
                             (("pack", "qwen4"), ("Queued Qwen4-Whole",)), (("delete", "70b", "--yes"), ("Deleting Muse-70B",)),
                             (("downloads", "pause", "0"), ("running",)), (("log",), ('one, "two"\nthree',)), (("load", "muse"), ("Muse-30B is ready",)),
-                            (("close",), ("Closing",))):
+                            (("unload",), ("No model is loaded",)),
+                            (("forget",), ("Deleting the kept texts",)), (("close",), ("Closing",))):
             with self.subTest(args):
                 code, out, err = ps5(*args)
                 self.assertEqual(code, 0, err)
                 for part in parts:
                     self.assertIn(part, out)
         self.assertIn("POST /v1/control/models/00000000000000a2/load", asked)
+        self.assertEqual(asked.count("POST /v1/control/models/unload"), 2)
         for args, part in ((("load", "nothing"), "no model"), (("load", "Muse-70B"), "no model that fits"), (("files", "x/y"), "unknown endpoint"),
                            (("pack", "muse"), "no model in one file"), (("delete", "odd"), "no model that Veyra may delete"), (("delete", "70b"), "Nothing was deleted")):
             with self.subTest(args):

@@ -20,7 +20,7 @@ objects() {
         cc "${common[@]}" -Dmain="$name" -w -c "$src/${f%:*}.c" -o "$out/obj/${f%:*}.o" & pids+=($!)
     done
     cc "${common[@]}" -Dvy_q36_bench_main=veyra_bench_main -Wall -Wextra -Wno-unreachable-code-generic-assoc -c "$src/vy_engine.c" -o "$out/obj/vy_engine.o" & pids+=($!)
-    for f in vy_port vy_table vy_experts vy_files vy_pack; do cc -O2 -std=gnu11 -Wall -Wextra -c "$src/$f.c" -o "$out/obj/$f.o" & pids+=($!); done
+    for f in vy_port vy_table vy_experts vy_files vy_pack vy_texts; do cc -O2 -std=gnu11 -Wall -Wextra -c "$src/$f.c" -o "$out/obj/$f.o" & pids+=($!); done
     for f in "${pids[@]}"; do wait "$f"; done
     find "$out/assets/vulkan" -type f -delete
     cp "$root"/engine/vulkan/*.spv "$src"/vy_kernels.txt "$out/assets/vulkan/"

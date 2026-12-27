@@ -3,6 +3,7 @@
  * lavapipe on a computer without a card): engine/tests/README.md.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "../src/q36.c"
+#include "../src/vy_texts.h"
 
 #define CHECK(what) do { if (!(what)) { fprintf(stderr, "line %d: %s\n", __LINE__, #what); return false; } } while (0)
 
@@ -69,7 +70,6 @@ static bool opened(q36_session *s, const char *kind, unsigned ctx) {
     memset(s, 0, sizeof *s);
     s->engine = &engine, s->ctx_size = ctx;
     s->logits = calloc(MUSE_VOCAB, sizeof *s->logits);
-    s->muse_disk_key = 1234, s->muse_draft_key = 99;
     return (s->runtime = muse_gpu_create(&engine, ctx)) != NULL;
 }
 
@@ -218,72 +218,109 @@ static bool drafter_gives_way(void) {
     return true;
 }
 
-/* ---------------------------------------------------------------- the file */
+/* ---------------------------------------------------------------- the drive */
+#define FOLDER "muse-cache-texts"
+
+static unsigned rows_in(const muse_gpu *g, unsigned layer, unsigned rows) { return muse_sliding(layer) && rows > g->ring ? g->ring : rows; }
+
 static bool same_cache(const muse_gpu *a, const muse_gpu *b, unsigned rows) {
     for (unsigned i = 0; i < MUSE_LAYERS; i++)
-        CHECK(same_tensor(a->k[i], b->k[i], muse_disk_rows(a, i, rows) * (uint64_t)a->kb) &&
-              same_tensor(a->v[i], b->v[i], muse_disk_rows(a, i, rows) * (uint64_t)a->vb));
+        CHECK(same_tensor(a->k[i], b->k[i], rows_in(a, i, rows) * (uint64_t)a->kb) &&
+              same_tensor(a->v[i], b->v[i], rows_in(a, i, rows) * (uint64_t)a->vb));
     return true;
 }
 
-static bool saved(const char *from, const char *to, unsigned rows) {
+static bool windows(muse_gpu *g, unsigned rows) {
+    for (unsigned i = 0; i < MUSE_LAYERS; i++)
+        if (muse_sliding(i)) CHECK(fill(g->k[i], rows_in(g, i, rows) * (uint64_t)g->kb) && fill(g->v[i], rows_in(g, i, rows) * (uint64_t)g->vb));
+    for (unsigned i = 0; g->draft && i < DF_L; i++) CHECK(fill(g->draft->kv[i], q36_gpu_tensor_bytes(g->draft->kv[i])));
+    return true;
+}
+
+/* answer: so many tokens came after the text before it was saved. */
+static bool saved(const char *from, const char *to, unsigned rows, unsigned answer) {
     q36_session a, b;
-    char err[160] = "";
+    struct vy_text_shape shape, other_shape;
+    struct vy_text_memory memory;
+    vy_texts_clear(FOLDER);
     CHECK(opened(&a, from, CTX));
     muse_gpu *g = a.runtime, *h;
-    CHECK(muse_gpu_reserve(&a, rows, 0));
+    CHECK(muse_gpu_reserve(&a, rows + answer, 0) && windows(g, rows));
     for (unsigned i = 0; i < MUSE_LAYERS; i++)
-        CHECK(fill(g->k[i], muse_disk_rows(g, i, rows) * (uint64_t)g->kb) && fill(g->v[i], muse_disk_rows(g, i, rows) * (uint64_t)g->vb));
-    for (unsigned i = 0; g->draft && i < DF_L; i++) CHECK(fill(g->draft->kv[i], q36_gpu_tensor_bytes(g->draft->kv[i])));
-    for (unsigned i = 0; i < rows; i++) q36_tokens_push(&a.checkpoint, noise() % MUSE_VOCAB);
+        if (!muse_sliding(i)) CHECK(fill(g->k[i], rows * (uint64_t)g->kb) && fill(g->v[i], rows * (uint64_t)g->vb));
+    for (unsigned i = 0; i < rows + answer; i++) q36_tokens_push(&a.checkpoint, noise() % MUSE_VOCAB);
     noise_floats(a.logits, MUSE_VOCAB);
     a.checkpoint_valid = a.logits_host_valid = true, g->written = rows;
+    if (answer) {
+        g->prompt = rows;
+        CHECK(muse_prompt_rings(g, false));
+        g->saved_written = rows, g->written = rows + answer;
+        CHECK(windows(g, rows));
+    }
 
-    FILE *f = tmpfile();
-    CHECK(f && !q36_session_save_payload(&a, f, err, sizeof err));
-    const uint64_t bytes = ftello(f);
-    CHECK(bytes == q36_session_payload_bytes(&a));
-    const uint32_t end = 0x12345678; /* the server writes more after the cache */
-    CHECK(fwrite(&end, 4, 1, f) == 1);
-    /* 0: the same drafter. 1: another one. 2: none, and then its file for a session that has one. */
+    char written[32];
+    const size_t length = (size_t)snprintf(written, sizeof written, "a text of %u tokens", rows);
+    CHECK(q36_session_text_shape(&a, &shape) && shape.arrays == 2 * (MUSE_LAYERS / 4));
+    struct vy_texts *texts = vy_texts_open(FOLDER, 8ull << 30, &shape);
+    const struct vy_text text = {.tokens = a.checkpoint.v, .count = rows, .written = written, .bytes = length, .state = q36_session_text_state(&a, rows)};
+    CHECK(texts && text.state && q36_session_text_save(&a, rows, &memory));
+    CHECK(vy_texts_save(texts, &text, &memory, false, NULL, NULL) == VY_TEXT_SAVED && !vy_texts_missing(texts, &text, false));
+    q36_session_text_done(&a);
+    /* A short answer has not reached the windows' rows of the text yet, after a long one there is a copy of them. */
+    const unsigned at = answer > BATCH ? rows : rows + answer;
+    if (answer > BATCH) CHECK(muse_prompt_rings(g, true));
+    /* 0: the same drafter. 1: another one. 2: none, and then its text for a session that has one. */
     for (unsigned other = 0; other < 3; other++) {
         engine.dflash = other == 2 ? NULL : &draft_weights;
-        CHECK(opened(&b, to, CTX));
+        CHECK(opened(&b, to, CTX) && q36_session_text_shape(&b, &other_shape) && !memcmp(&shape, &other_shape, sizeof shape));
         h = b.runtime;
         b.muse_draft_key += other;
         if (h->draft) CHECK(fill(h->draft->kv[1], 4096));
-        rewind(f);
-        uint32_t after = 0;
-        CHECK(!q36_session_load_payload(&b, f, bytes, err, sizeof err) && fread(&after, 4, 1, f) == 1 && after == end);
-        CHECK(b.checkpoint.len == (int)rows && !memcmp(b.checkpoint.v, a.checkpoint.v, rows * 4) && h->written == rows);
-        CHECK(b.checkpoint_valid && b.logits_host_valid && !memcmp(a.logits, b.logits, MUSE_VOCAB * 4) && same_cache(g, h, rows));
-        const uint64_t ring = 4ull * DF_K * muse_disk_draft_rows(g, rows);
+        struct vy_mark *mark = vy_texts_find(texts, written, length, 0);
+        int *tokens = mark ? vy_texts_tokens(texts, mark) : NULL;
+        uint32_t have;
+        CHECK(tokens && mark->count == rows && !memcmp(tokens, a.checkpoint.v, rows * sizeof *tokens));
+        CHECK(q36_session_text_load(&b, tokens, rows, mark->state, rows + 500, &memory, &have) && !have && vy_texts_load(texts, mark, &memory, have));
+        CHECK(q36_session_text_loaded(&b, tokens, rows, true) && b.checkpoint.len == (int)rows && h->written == at && h->cap >= rows + 500);
+        CHECK(b.checkpoint_valid && b.logits_host_valid == !answer && (answer || !memcmp(a.logits, b.logits, MUSE_VOCAB * 4)) && same_cache(g, h, rows));
+        const uint64_t ring = muse_text_draft_bytes(g, rows);
         if (other == 0) for (unsigned i = 0; i < DF_L; i++) CHECK(same_tensor(g->draft->kv[i], h->draft->kv[i], ring));
         if (other == 1) {
             const uint32_t *zero = q36_gpu_tensor_contents(h->draft->kv[1]);
             for (uint64_t i = 0; i < ring / 4; i++) CHECK(!zero[i]);
         }
+        if (other == 0) {
+            /* The rows both texts have are not read again, but the windows are. */
+            q36_tokens_push(&b.checkpoint, 5), h->written++;
+            CHECK(windows(h, rows) && q36_session_text_load(&b, tokens, rows, mark->state, rows, &memory, &have) && have == rows);
+            CHECK(vy_texts_load(texts, mark, &memory, have) && q36_session_text_loaded(&b, tokens, rows, true) && same_cache(g, h, rows));
+            /* A text that did not come back whole leaves no half of one. */
+            CHECK(q36_session_text_load(&b, tokens, rows, mark->state, rows, &memory, &have) && !q36_session_text_loaded(&b, tokens, rows, false));
+            CHECK(!b.checkpoint_valid && !b.text && !q36_session_text_state(&b, rows));
+            CHECK(!q36_session_text_load(&b, tokens, rows, mark->state + 4, rows, &memory, &have) && !q36_session_text_loaded(&b, tokens, rows, false));
+        }
         if (other == 2) {
-            FILE *plain = tmpfile();
-            CHECK(plain && !q36_session_save_payload(&b, plain, err, sizeof err));
-            const uint64_t less = ftello(plain);
-            CHECK(less == q36_session_payload_bytes(&b) && less == bytes - 5 * ring - sizeof(muse_disk_draft));
+            struct vy_text plain = text;
+            b.checkpoint.v[0] ^= 1, tokens[0] ^= 1;
+            plain.tokens = tokens, plain.written = "without a drafter", plain.bytes = 17, plain.state = q36_session_text_state(&b, rows);
+            CHECK(plain.state == text.state - 5 * ring && q36_session_text_save(&b, rows, &memory));
+            CHECK(vy_texts_save(texts, &plain, &memory, false, NULL, NULL) == VY_TEXT_SAVED);
+            q36_session_text_done(&b);
             closed(&b);
             engine.dflash = &draft_weights;
-            CHECK(opened(&b, to, CTX));
-            rewind(plain);
-            CHECK(!q36_session_load_payload(&b, plain, less, err, sizeof err) && same_cache(g, b.runtime, rows));
-            /* Another model, or a file that ends too early, leaves no half of a cache. */
-            b.muse_disk_key++, rewind(plain);
-            CHECK(q36_session_load_payload(&b, plain, less, err, sizeof err) && strstr(err, "incompatible"));
-            b.muse_disk_key--, rewind(plain);
-            CHECK(q36_session_load_payload(&b, plain, less - 4096, err, sizeof err) && strstr(err, "incompatible"));
-            fclose(plain);
+            CHECK(opened(&b, to, CTX) && q36_session_text_shape(&b, &other_shape));
+            h = b.runtime;
+            CHECK(fill(h->draft->kv[1], 4096) && (mark = vy_texts_find(texts, plain.written, plain.bytes, 0)) && mark->state == plain.state);
+            CHECK(q36_session_text_load(&b, tokens, rows, mark->state, rows, &memory, &have) && vy_texts_load(texts, mark, &memory, have));
+            CHECK(q36_session_text_loaded(&b, tokens, rows, true) && same_cache(g, h, rows));
+            const uint32_t *zero = q36_gpu_tensor_contents(h->draft->kv[1]);
+            for (uint64_t i = 0; i < ring / 4; i++) CHECK(!zero[i]);
         }
+        free(tokens);
         closed(&b);
     }
-    fprintf(stderr, "%s to %s, %u tokens: %.1f MiB\n", from, to, rows, bytes / 1048576.);
-    fclose(f);
+    fprintf(stderr, "%s to %s, %u tokens and %u after them: %.1f MiB\n", from, to, rows, answer, vy_texts_bytes(texts) / 1048576.);
+    vy_texts_close(texts);
     closed(&a);
     return true;
 }
@@ -293,7 +330,6 @@ static bool pretended(const char *kind) {
     enum { N = 30000 };
     q36_session s;
     q36_tokens text = {0};
-    char err[160] = "";
     for (unsigned i = 0; i < CTX; i++) q36_tokens_push(&text, i % 1000);
     CHECK(opened(&s, kind, CTX));
     muse_gpu *g = s.runtime;
@@ -302,17 +338,18 @@ static bool pretended(const char *kind) {
     CHECK(q36_session_pretend(&s, &text, N) && s.checkpoint_valid && s.checkpoint.len == N && g->written == N && g->cap >= N);
     CHECK(!memcmp(s.checkpoint.v, text.v, N * 4));
     for (unsigned i = 0; i < MUSE_LAYERS; i++) {
-        const uint64_t bytes = muse_disk_rows(g, i, N) * (uint64_t)g->kb;
+        const uint64_t bytes = rows_in(g, i, N) * (uint64_t)g->kb;
         unsigned char *x = malloc(bytes);
         CHECK(q36_gpu_tensor_read(g->k[i], 0, x, bytes));
         for (uint64_t at = 0; at < bytes; at++) CHECK(!x[at]);
         free(x);
     }
-    /* The text goes on from there, and a file of it holds as much as one of a real text. */
-    s.logits_host_valid = true;
-    FILE *f = tmpfile();
-    CHECK(f && !q36_session_save_payload(&s, f, err, sizeof err) && (uint64_t)ftello(f) == q36_session_payload_bytes(&s));
-    fclose(f), free(text.v);
+    /* The last tokens can be taken back and only one is read again. The windows have lost what lies farther back. */
+    text.len = N - 2;
+    CHECK(q36_session_reusable_prefix(&s, &text) == N - 3);
+    text.len = N - 1000;
+    CHECK(q36_session_reusable_prefix(&s, &text) == 0);
+    free(text.v);
     closed(&s);
     return true;
 }
@@ -330,8 +367,10 @@ int main(void) {
     RUN("the same answers", same_answers());
     RUN("a drafter", draft_open());
     RUN("a drafter that gives way", drafter_gives_way());
-    RUN("a short text in a file", saved("pieces", "pieces", 1500));
-    RUN("a long text in a file", saved("pieces", "copy", 30000) && saved("whole", "pieces", 9000));
+    RUN("a short text on the drive", saved("pieces", "pieces", 1500, 0));
+    RUN("a long text on the drive", saved("pieces", "pieces", 30000, 0) && saved("whole", "pieces", 9000, 0));
+    RUN("a prompt on the drive, after its answer", saved("pieces", "pieces", 9000, 1500) && saved("pieces", "pieces", 9000, 100));
+    vy_texts_clear(FOLDER);
     RUN("a long text nobody read", pretended("copy") && pretended("pieces"));
     q36_gpu_cleanup();
     return !ok;

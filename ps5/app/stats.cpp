@@ -267,9 +267,9 @@ void StatsCollector::set_models(const std::vector<ModelRow> & rows) {
     live_.models = rows;
 }
 
-void StatsCollector::set_scratch(double gib) {
+void StatsCollector::set_folders(double scratch_gib, double texts_gib) {
     std::lock_guard<std::mutex> lock(mutex_);
-    live_.scratch_gib = gib;
+    live_.scratch_gib = scratch_gib, live_.texts_gib = texts_gib;
 }
 
 void StatsCollector::set_state(ServerState s) {

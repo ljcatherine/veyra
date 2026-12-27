@@ -69,7 +69,7 @@ Works Veyra on the console from a computer. Veyra Engine always answers. Veyra w
 | `veyra ps5 status` | model, speed, free memory; how much of a long question is read and how long the rest takes |
 | `veyra ps5 models` | the models there, `*` for the loaded one, and the speed to expect of a Qwen4 |
 | `veyra ps5 load NAME` | loads another model; a part of its name is enough |
-| `veyra ps5 unload` | frees the memory |
+| `veyra ps5 unload` | loads none, and says when the memory is free |
 | `veyra ps5 rescan` | looks for models again |
 | `veyra ps5 search WORDS` | finds GGUF models on Hugging Face |
 | `veyra ps5 files OWNER/NAME` | what a repository has. Of a Qwen4 it reads every header, up to 20 seconds, and says how fast each file should write |
@@ -78,11 +78,12 @@ Works Veyra on the console from a computer. Veyra Engine always answers. Veyra w
 | `veyra ps5 delete NAME` | deletes a model there, after a question (`--yes` skips it). Only models in Veyra's own folder |
 | `veyra ps5 downloads` | the queue. With `pause`, `resume` or `remove` and a number, changes it |
 | `veyra ps5 settings` | shows the settings. With `NAME=VALUE`, changes them for the next load |
+| `veyra ps5 forget` | deletes what models have read and the console has kept on its drive. Conversations stay |
 | `veyra ps5 log`, `log engine` | the last lines of a log |
 | `veyra ps5 close` | ends Veyra on the console |
 
 The settings are `longest_context`, `kv_type` (`auto`, `f16`, `q8_0`, `q4_0`), `drafts`, `tools`, `scratch_limit_gib`,
-`auto_load` and `default_model`.
+`kept_texts_gib` (0 for none), `auto_load` and `default_model`.
 
 ## run and serve
 

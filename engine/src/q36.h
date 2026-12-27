@@ -436,9 +436,27 @@ int q36_engine_debug_tensor_row_packed(q36_engine *e, const char *tensor_name, u
                                        uint64_t *row_bytes, uint32_t *type, uint32_t *n);
 
 bool q36_session_enable_inkling_disk_cache(q36_session *s);
-bool q36_session_enable_muse_disk_cache(q36_session *s);
-/* For measurements, Muse only: the first n tokens count as read, with zeros in the cache. What follows takes the memory
- * and the time of a real text of that length; its answers mean nothing. */
+/* A session's text for vy_texts.h. The shape says how this model keeps it, false if it cannot be saved. The state's bytes
+ * are those of now, 0 if there is nothing to save. The session must not run between _save and the end of
+ * vy_texts_save(), and _done frees what is only needed for it. */
+struct vy_text_shape;
+struct vy_text_memory;
+bool q36_session_text_shape(q36_session *s, struct vy_text_shape *shape);
+/* The bytes of the state after the first count tokens, or 0 if it is not there any more. It always is at the end, for
+ * Muse and Qwen4 also where q36_session_keep() was called. */
+uint64_t q36_session_text_state(q36_session *s, uint32_t count);
+bool q36_session_text_save(q36_session *s, uint32_t count, struct vy_text_memory *m);
+void q36_session_text_done(q36_session *s);
+/* After a prompt: q36_session_sync() can go back to here from now on, when a later prompt parts from the answer. Muse and
+ * Qwen4 can, and forget the place they kept before. */
+void q36_session_keep(q36_session *s);
+/* Forgets the session's text, and makes room for need tokens, of which vy_texts_load() then brings the first count back:
+ * these tokens. have: the rows of so many are there already. Always say how that went: only then the session has a text
+ * again. */
+bool q36_session_text_load(q36_session *s, const int *tokens, uint32_t count, uint64_t state, uint32_t need, struct vy_text_memory *m, uint32_t *have);
+bool q36_session_text_loaded(q36_session *s, const int *tokens, uint32_t count, bool ok);
+/* For measurements: the first n tokens count as read, with zeros in the cache. What follows takes the memory and the time
+ * of a real text of that length; its answers mean nothing. */
 bool q36_session_pretend(q36_session *s, const q36_tokens *text, int n);
 uint64_t q36_session_payload_bytes(q36_session *s);
 int q36_session_stage_payload(q36_session *s, q36_session_payload_file *out,

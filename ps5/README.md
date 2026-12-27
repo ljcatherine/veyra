@@ -85,7 +85,7 @@ Everything is in `/data/veyra`:
 | Path | What it is |
 | --- | --- |
 | `models/`, `conversations/`, `settings.json` | what the names say |
-| `saved-texts/` | texts Veyra's engine has read, with Muse only: at most `saved_texts_gib` in `settings.json` (0, none), and a quarter of the free drive. Saving a long text is slow |
+| `texts/` | what Veyra's engine has read of long conversations, so that it need not read them again: at most `kept_texts_gib` in `settings.json` (16; 0 for none), and a quarter of the free drive. Not encrypted. Settings has a row that deletes them |
 | `api-key` | the server's key, made at the first start, shown under System > Connect |
 | `app.log`, `engine.log` | what happened since the last start |
 | `control.lan` | if this empty file exists, Veyra's control API answers other computers. Veyra Engine's always does |

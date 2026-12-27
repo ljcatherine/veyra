@@ -69,6 +69,7 @@ veyra::Live sample(float seconds, bool generating) {
     L.load_gib    = 9.9;
     L.ctx         = 65536;
     L.kv_type     = "q4_0";
+    L.texts_gib   = 3.4;
     L.kv_gib      = 1.13;
     L.model_file  = "/data/veyra/models/Qwen3.8-27B-UD-Q2_K_XL.gguf";
     L.plan        = "64k context, q4_0 cache: 11.3 of 11.4 GiB";
@@ -383,8 +384,9 @@ int main(int argc, char ** argv) {
     dash.go(Page::connect), step(40, {}, true), step(10, nav(Direction::right), true), step(30, press(Action::confirm), true), shot("18-connect");
     dash.go(Page::log), step(40, {}, true), shot("19-log");
     dash.go(Page::settings), step(40, {}, true), shot("20-settings");
-    for (int i = 0; i < 7; i++) step(12, nav(Direction::down), true);
+    for (int i = 0; i < 11; i++) step(12, nav(Direction::down), true);
     step(40, {}, true), shot("21-settings-more");
+    step(40, press(Action::confirm), true), shot("21-settings-texts"), step(30, press(Action::back), true);
     g_newer = "9.9.9", dash.go(Page::about), step(40, {}, true), shot("22-about");
     step(30, press(Action::confirm), true), shot("27-star"), step(10, press(Action::back), true);
     step(30, press(Action::back), true), shot("23-rail");

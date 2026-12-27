@@ -141,6 +141,7 @@ static char *xstrndup(const char *s, size_t n) {
 #include "veyra_version.h"
 #include "vy_status.h"
 #include "vy_experts.h"
+#include "vy_texts.h"
 #include "q36_tool_json.h"
 
 static bool json_int(const char **p, int *out) {
@@ -496,7 +497,7 @@ typedef struct {
 static void tool_memory_attach_to_messages(server *s, chat_msgs *msgs,
                                            tool_replay_stats *stats);
 static bool tool_memory_has_id(server *s, const char *id);
-static void kv_cache_restore_tool_memory_for_messages(server *s, const chat_msgs *msgs);
+static void texts_restore_tools(server *s, const chat_msgs *msgs);
 
 typedef struct {
     char **v;
@@ -518,6 +519,7 @@ typedef struct {
     char **continuation_ids;
     size_t continuation_count;
     int native_tool_suffix;
+    int begins; /* the prompt's tokens before the conversation: the instructions and the tools, 0 if unknown */
     char *tool_schema_key;
     char *repeated_inkling_call;
     tool_schema_orders tool_orders;
@@ -2705,6 +2707,7 @@ static char *render_qwen4_chat(q36_engine *e, request *r, const chat_msgs *msgs,
     int last_query = last_chat_query(msgs);
     for (int i = 0; i < msgs->len; i++) {
         const chat_msg *m = msgs->v+i;
+        if (!r->begins && !role_is_system(m->role)) r->begins = r->prompt.len;
         if (!strcmp(m->role,"assistant")) {
             char *reasoning = NULL, *content = assistant_message_parts(m,&reasoning);
             q36_tokenize_rendered_chat(e,"<|im_start|>assistant\n<think>",&r->prompt);
@@ -2801,6 +2804,7 @@ static char *render_muse_chat(q36_engine *e,request *r,const chat_msgs *msgs,
     if (r->continuation_count) r->native_tool_suffix=t->len;
     for (;i<msgs->len;i++) {
         const chat_msg *m=msgs->v+i;
+        if (!r->begins && !role_is_system(m->role)) r->begins=t->len;
         if (!strcmp(m->role,"assistant")) {
             const char *raw=m->calls.raw_tool_text;
             if (r->preserve_thinking && m->calls.len==1 && raw && !strncmp(raw," to=",4)) {
@@ -2848,6 +2852,7 @@ static char *render_muse_chat(q36_engine *e,request *r,const chat_msgs *msgs,
     }
     int shift=q36_chat_append_assistant_prefix(e,t,r->think_mode);
     if (r->native_tool_suffix) r->native_tool_suffix+=shift;
+    if (r->begins) r->begins+=shift;
     for (size_t j=0;j<r->image_count;j++) r->images[j].token_start+=shift;
     return render_tokens_text(e,t,NULL);
 }
@@ -3179,7 +3184,7 @@ static bool parse_chat_request(q36_engine *e, server *s, const char *body, int d
     }
     r->has_tools = tool_schemas && tool_schemas[0] && !tool_choice_none;
     resolve_request_thinking(e, r, &msgs, thinking, ctx_size);
-    kv_cache_restore_tool_memory_for_messages(s, &msgs);
+    texts_restore_tools(s, &msgs);
     tool_memory_attach_to_messages(s, &msgs, &r->tool_replay);
     const char *active_tool_schemas = r->has_tools ? tool_schemas : NULL;
     r->prompt_preserves_reasoning =
@@ -3509,7 +3514,7 @@ static bool parse_responses_request(q36_engine *e, server *s, const char *body,
     }
     r->has_tools = tool_schemas && tool_schemas[0] && !tool_choice_none;
     resolve_request_thinking(e, r, &msgs, thinking, ctx_size);
-    kv_cache_restore_tool_memory_for_messages(s, &msgs);
+    texts_restore_tools(s, &msgs);
     tool_memory_attach_to_messages(s, &msgs, &r->tool_replay);
     const char *active_tools = r->has_tools ? tool_schemas : NULL;
     r->prompt_preserves_reasoning =
@@ -3730,7 +3735,7 @@ static bool parse_anthropic_request(q36_engine *e, server *s, const char *body, 
     }
     r->has_tools = tool_schemas && tool_schemas[0] && !tool_choice_none;
     resolve_request_thinking(e, r, &msgs, thinking, ctx_size);
-    kv_cache_restore_tool_memory_for_messages(s, &msgs);
+    texts_restore_tools(s, &msgs);
     tool_memory_attach_to_messages(s, &msgs, &r->tool_replay);
     const char *active_tool_schemas = r->has_tools ? tool_schemas : NULL;
     r->prompt_preserves_reasoning =
@@ -6087,46 +6092,6 @@ static void server_log(q36_log_type type, const char *fmt, ...) {
 
 typedef struct job job;
 
-typedef struct {
-    /* The file name is the rendered byte prefix, not the token sequence.  The
-     * payload still carries the exact tokens and graph state; the hash only
-     * answers "does this checkpoint represent the bytes at the front of the
-     * incoming prompt?" */
-    char sha[41];
-    char *path;
-    uint8_t quant_bits;
-    uint8_t reason;
-    uint32_t tokens;
-    uint32_t hits;
-    uint32_t ctx_size;
-    uint8_t ext_flags;
-    uint64_t created_at;
-    uint64_t last_used;
-    uint64_t payload_bytes;
-    uint64_t text_bytes;
-    uint64_t file_size;
-} kv_entry;
-
-typedef struct {
-    int min_tokens;
-    int cold_max_tokens;
-    int continued_interval_tokens;
-    int boundary_trim_tokens;
-    int boundary_align_tokens;
-} kv_cache_options;
-
-typedef struct {
-    bool enabled;
-    char *dir;
-    uint64_t budget_bytes;
-    bool reject_different_quant;
-    kv_cache_options opt;
-    int continued_last_store_tokens;
-    kv_entry *entry;
-    int len;
-    int cap;
-} kv_disk_cache;
-
 typedef enum {
     TOOL_MEMORY_RAM = 0,
     TOOL_MEMORY_DISK = 1,
@@ -6277,12 +6242,13 @@ struct server {
     pthread_t *slot_threads;
     pthread_t decode_thread;
     int default_tokens;
-    kv_disk_cache kv;
+    struct vy_texts *texts; /* NULL: none are kept */
     tool_memory tool_mem;
     bool disable_exact_tool_replay;
     bool mtp_opportunistic;
     pthread_mutex_t tool_mu;
-    pthread_mutex_t kv_mu;
+    pthread_mutex_t texts_mu;
+    int texts_wanted; /* threads that wait for texts_mu */
     pthread_mutex_t inference_mu;
     pthread_mutex_t model_mu;
     pthread_cond_t model_cv;
@@ -6346,7 +6312,9 @@ struct server_slot {
     int pending_pos;
     api_style pending_api;
     char *pending_tools;
-    int continued_last_store_tokens;
+    int prompt_end;    /* tokens of the last prompt that was read to its end */
+    double idle_since; /* the end of the last request, and how much of the text was saved since: see texts_idle() */
+    int texts_step;
     bool partial_prefill;
     job *assigned;
     bool busy;
@@ -6790,328 +6758,7 @@ static void apply_openai_stream_tool_ids(tool_calls *calls,
     }
 }
 
-/* =========================================================================
- * Disk KV Cache.
- * =========================================================================
- *
- * The legacy server has one live session; batched mode has one per resident
- * slot. We persist reusable snapshots when a cold prompt reaches a useful
- * prefix, when a long conversation grows, and before an idle slot is reused.
- * The cache key is the SHA1 of the rendered byte prefix.  The payload still
- * stores exact token IDs and graph state; the filename only selects a checkpoint
- * whose decoded transcript bytes are a prefix of the next rendered request.
- *
- * Files are loaded with plain read/write I/O into the existing graph tensors;
- * mmap is deliberately avoided here so cache restore cannot add more VM
- * mappings to a process that already maps a very large GGUF.
- *
- * Stores are created only when the live graph is already at the checkpoint we
- * want to persist.  For long cold prompts this means prefill reaches the stable
- * boundary first, writes that prefix, and then continues with the suffix.  We
- * never roll the session backward just to build a disk cache entry: that would
- * turn cache population into a second hidden prefill.
- *
- * File layout:
- *
- *   "KVC" version
- *   quant bits, save reason, token count, hit count, context size
- *   creation time, last-used time, payload byte count
- *   rendered text byte count + rendered text for human inspection
- *   Q36 engine payload written by q36_session_save_payload()
- *   optional tool-id map section
- *
- * The filename is SHA1(rendered text bytes), not SHA1(token ids).  The optional
- * tool-id map is not part of model state, but it is needed to render future
- * client JSON back to the exact tool block sampled by the model.  We persist only
- * mappings whose QWEN_TOOL block appears in the saved rendered text.
- */
-
-#define KV_CACHE_MAGIC0 'K'
-#define KV_CACHE_MAGIC1 'V'
-#define KV_CACHE_MAGIC2 'C'
-#define KV_CACHE_VERSION 1u
-#define KV_CACHE_FIXED_HEADER 48u
-#define KV_CACHE_DEFAULT_MIN_TOKENS 512
-#define KV_CACHE_DEFAULT_COLD_MAX_TOKENS 30000
-/* Tokenizers may merge text across the prompt boundary.  Trimming a small tail
- * still improves the cheap token-prefix path, while text-prefix lookup handles
- * the cases where canonical prompt tokenization spells the same bytes
- * differently.  The 2048 alignment also matches the Metal prefill chunk
- * schedule, which keeps compressor row finalization identical to a cold full
- * prompt. */
-#define KV_CACHE_DEFAULT_BOUNDARY_TRIM_TOKENS 32
-#define KV_CACHE_DEFAULT_BOUNDARY_ALIGN_TOKENS 2048
-#define KV_CACHE_DEFAULT_CONTINUED_INTERVAL_TOKENS 10000
-#define KV_CACHE_DEFAULT_MB 4096
-#define KV_EXT_TOOL_MAP (1u << 0)
-#define KV_TOOL_MAP_MAGIC0 'K'
-#define KV_TOOL_MAP_MAGIC1 'T'
-#define KV_TOOL_MAP_MAGIC2 'M'
-#define KV_TOOL_MAP_VERSION 1u
-#define KV_TOOL_MAP_HEADER 8u
-
-typedef enum {
-    KV_REASON_UNKNOWN   = 0,
-    KV_REASON_COLD      = 1,
-    KV_REASON_CONTINUED = 2,
-    KV_REASON_EVICT     = 3,
-    KV_REASON_SHUTDOWN  = 4,
-} kv_cache_reason;
-
-static uint8_t kv_reason_code(const char *reason) {
-    if (!reason) return KV_REASON_UNKNOWN;
-    if (!strcmp(reason, "cold")) return KV_REASON_COLD;
-    if (!strcmp(reason, "continued")) return KV_REASON_CONTINUED;
-    if (!strcmp(reason, "evict")) return KV_REASON_EVICT;
-    if (!strcmp(reason, "shutdown")) return KV_REASON_SHUTDOWN;
-    return KV_REASON_UNKNOWN;
-}
-
-static kv_cache_options kv_cache_default_options(void) {
-    return (kv_cache_options){
-        .min_tokens = KV_CACHE_DEFAULT_MIN_TOKENS,
-        .cold_max_tokens = KV_CACHE_DEFAULT_COLD_MAX_TOKENS,
-        .continued_interval_tokens = KV_CACHE_DEFAULT_CONTINUED_INTERVAL_TOKENS,
-        .boundary_trim_tokens = KV_CACHE_DEFAULT_BOUNDARY_TRIM_TOKENS,
-        .boundary_align_tokens = KV_CACHE_DEFAULT_BOUNDARY_ALIGN_TOKENS,
-    };
-}
-
-static void le_put32(uint8_t *p, uint32_t v) {
-    p[0] = (uint8_t)v;
-    p[1] = (uint8_t)(v >> 8);
-    p[2] = (uint8_t)(v >> 16);
-    p[3] = (uint8_t)(v >> 24);
-}
-
-static void le_put64(uint8_t *p, uint64_t v) {
-    for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i));
-}
-
-static uint32_t le_get32(const uint8_t *p) {
-    return (uint32_t)p[0] |
-           ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) |
-           ((uint32_t)p[3] << 24);
-}
-
-static uint64_t le_get64(const uint8_t *p) {
-    uint64_t v = 0;
-    for (int i = 7; i >= 0; i--) v = (v << 8) | p[i];
-    return v;
-}
-
-typedef struct {
-    uint32_t h[5];
-    uint64_t bytes;
-    uint8_t block[64];
-    size_t used;
-} sha1_ctx;
-
-static uint32_t rol32(uint32_t v, int n) {
-    return (v << n) | (v >> (32 - n));
-}
-
-static void sha1_transform(sha1_ctx *c, const uint8_t block[64]) {
-    uint32_t w[80];
-    for (int i = 0; i < 16; i++) {
-        w[i] = ((uint32_t)block[i * 4] << 24) |
-               ((uint32_t)block[i * 4 + 1] << 16) |
-               ((uint32_t)block[i * 4 + 2] << 8) |
-               (uint32_t)block[i * 4 + 3];
-    }
-    for (int i = 16; i < 80; i++) w[i] = rol32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
-
-    uint32_t a = c->h[0], b = c->h[1], d = c->h[3], e = c->h[4];
-    uint32_t cc = c->h[2];
-    for (int i = 0; i < 80; i++) {
-        uint32_t f, k;
-        if (i < 20) {
-            f = (b & cc) | ((~b) & d);
-            k = 0x5a827999u;
-        } else if (i < 40) {
-            f = b ^ cc ^ d;
-            k = 0x6ed9eba1u;
-        } else if (i < 60) {
-            f = (b & cc) | (b & d) | (cc & d);
-            k = 0x8f1bbcdcu;
-        } else {
-            f = b ^ cc ^ d;
-            k = 0xca62c1d6u;
-        }
-        uint32_t tmp = rol32(a, 5) + f + e + k + w[i];
-        e = d;
-        d = cc;
-        cc = rol32(b, 30);
-        b = a;
-        a = tmp;
-    }
-    c->h[0] += a;
-    c->h[1] += b;
-    c->h[2] += cc;
-    c->h[3] += d;
-    c->h[4] += e;
-}
-
-static void sha1_init(sha1_ctx *c) {
-    c->h[0] = 0x67452301u;
-    c->h[1] = 0xefcdab89u;
-    c->h[2] = 0x98badcfeu;
-    c->h[3] = 0x10325476u;
-    c->h[4] = 0xc3d2e1f0u;
-    c->bytes = 0;
-    c->used = 0;
-}
-
-static void sha1_update(sha1_ctx *c, const void *ptr, size_t len) {
-    const uint8_t *p = ptr;
-    c->bytes += len;
-    while (len != 0) {
-        size_t n = 64 - c->used;
-        if (n > len) n = len;
-        memcpy(c->block + c->used, p, n);
-        c->used += n;
-        p += n;
-        len -= n;
-        if (c->used == 64) {
-            sha1_transform(c, c->block);
-            c->used = 0;
-        }
-    }
-}
-
-static void sha1_final(sha1_ctx *c, uint8_t out[20]) {
-    uint64_t bits = c->bytes * 8;
-    uint8_t one = 0x80;
-    uint8_t zero = 0;
-    sha1_update(c, &one, 1);
-    while (c->used != 56) sha1_update(c, &zero, 1);
-    uint8_t len[8];
-    for (int i = 0; i < 8; i++) len[7 - i] = (uint8_t)(bits >> (8 * i));
-    sha1_update(c, len, sizeof(len));
-    for (int i = 0; i < 5; i++) {
-        out[i * 4] = (uint8_t)(c->h[i] >> 24);
-        out[i * 4 + 1] = (uint8_t)(c->h[i] >> 16);
-        out[i * 4 + 2] = (uint8_t)(c->h[i] >> 8);
-        out[i * 4 + 3] = (uint8_t)c->h[i];
-    }
-}
-
-static void hex20(const uint8_t in[20], char out[41]) {
-    static const char hex[] = "0123456789abcdef";
-    for (int i = 0; i < 20; i++) {
-        out[i * 2] = hex[in[i] >> 4];
-        out[i * 2 + 1] = hex[in[i] & 15];
-    }
-    out[40] = '\0';
-}
-
-static void sha1_bytes_hex(const void *ptr, size_t len, char out[41]) {
-    sha1_ctx c;
-    sha1_init(&c);
-    sha1_update(&c, ptr, len);
-    uint8_t digest[20];
-    sha1_final(&c, digest);
-    hex20(digest, out);
-}
-
-typedef struct {
-    rax *ids;
-} id_set;
-
-static void id_set_init(id_set *set) {
-    set->ids = raxNew();
-    if (!set->ids) die("out of memory");
-}
-
-static bool id_set_contains(const id_set *set, const char *id) {
-    if (!set || !set->ids || !id || !id[0]) return false;
-    return raxFind(set->ids, (unsigned char *)id, strlen(id)) != raxNotFound;
-}
-
-static void id_set_add(id_set *set, const char *id) {
-    if (!set || !set->ids || !id || !id[0] || id_set_contains(set, id)) return;
-    if (!raxInsert(set->ids, (unsigned char *)id, strlen(id), (void *)1, NULL))
-        die("out of memory");
-}
-
-static void id_set_free(id_set *set) {
-    if (set && set->ids) raxFree(set->ids);
-    if (set) memset(set, 0, sizeof(*set));
-}
-
-static void collect_tool_call_ids(const chat_msgs *msgs, id_set *ids) {
-    if (!msgs || !ids) return;
-    for (int i = 0; i < msgs->len; i++) {
-        const tool_calls *calls = &msgs->v[i].calls;
-        for (int j = 0; j < calls->len; j++) {
-            id_set_add(ids, calls->v[j].id);
-        }
-    }
-}
-
-static bool sha_hex_name(const char *name, char sha[41]) {
-    if (strlen(name) != 43 || strcmp(name + 40, ".kv")) return false;
-    for (int i = 0; i < 40; i++) {
-        if (!isxdigit((unsigned char)name[i])) return false;
-        sha[i] = (char)tolower((unsigned char)name[i]);
-    }
-    sha[40] = '\0';
-    return true;
-}
-
-static char *path_join(const char *dir, const char *name) {
-    buf b = {0};
-    buf_puts(&b, dir);
-    if (b.len == 0 || b.ptr[b.len - 1] != '/') buf_putc(&b, '/');
-    buf_puts(&b, name);
-    return buf_take(&b);
-}
-
-static char *kv_path_for_sha(kv_disk_cache *kc, const char sha[41]) {
-    char name[44];
-    memcpy(name, sha, 40);
-    memcpy(name + 40, ".kv", 4);
-    return path_join(kc->dir, name);
-}
-
-static bool mkdir_p(const char *path) {
-    if (!path || !path[0]) return false;
-    char *tmp = xstrdup(path);
-    for (char *p = tmp + 1; *p; p++) {
-        if (*p != '/') continue;
-        *p = '\0';
-        if (mkdir(tmp, 0700) != 0 && errno != EEXIST) {
-            free(tmp);
-            return false;
-        }
-        *p = '/';
-    }
-    bool ok = mkdir(tmp, 0700) == 0 || errno == EEXIST;
-    free(tmp);
-    return ok;
-}
-
-static void kv_entry_free(kv_entry *e) {
-    free(e->path);
-    memset(e, 0, sizeof(*e));
-}
-
-static void kv_cache_clear(kv_disk_cache *kc) {
-    for (int i = 0; i < kc->len; i++) kv_entry_free(&kc->entry[i]);
-    free(kc->entry);
-    kc->entry = NULL;
-    kc->len = 0;
-    kc->cap = 0;
-}
-
-static void kv_cache_push(kv_disk_cache *kc, kv_entry e) {
-    if (kc->len == kc->cap) {
-        kc->cap = kc->cap ? kc->cap * 2 : 16;
-        kc->entry = xrealloc(kc->entry, (size_t)kc->cap * sizeof(kc->entry[0]));
-    }
-    kc->entry[kc->len++] = e;
-}
+/* ------------------------------------------------------------- texts */
 
 static const char *find_next_tool_block(const char *p, const char **end_out) {
     if (end_out) *end_out = NULL;
@@ -7146,388 +6793,6 @@ static const char *find_next_tool_block(const char *p, const char **end_out) {
     return best;
 }
 
-static int tool_memory_count_blocks_in_text(server *s, const char *text) {
-    if (!s || s->disable_exact_tool_replay || !text || !text[0]) return 0;
-    int count = 0;
-    pthread_mutex_lock(&s->tool_mu);
-    const char *p = text;
-    for (;;) {
-        const char *end = NULL;
-        const char *start = find_next_tool_block(p, &end);
-        if (!start || !end) break;
-        tool_memory_block *b =
-            tool_memory_find_block_locked(&s->tool_mem, start, (size_t)(end - start));
-        if (b) count += b->refs;
-        p = end;
-    }
-    pthread_mutex_unlock(&s->tool_mu);
-    return count;
-}
-
-static int tool_memory_count_qwen_tool_in_text(server *s, const char *text) {
-    return tool_memory_count_blocks_in_text(s, text);
-}
-
-static bool kv_tool_map_write(server *s, FILE *fp, const char *text,
-                              uint64_t *written_bytes) {
-    if (written_bytes) *written_bytes = 0;
-    if (!s || s->disable_exact_tool_replay || !fp || !text || !text[0]) return true;
-
-    pthread_mutex_lock(&s->tool_mu);
-    uint32_t count = 0;
-    uint64_t bytes = KV_TOOL_MAP_HEADER;
-    uint64_t scan = ++s->tool_mem.scan_clock;
-    const char *p = text;
-    for (;;) {
-        const char *end = NULL;
-        const char *start = find_next_tool_block(p, &end);
-        if (!start || !end) break;
-        tool_memory_block *b =
-            tool_memory_find_block_locked(&s->tool_mem, start, (size_t)(end - start));
-        if (b && b->seen != scan) {
-            b->seen = scan;
-            for (tool_memory_entry *e = b->entries; e; e = e->block_next) {
-                size_t id_len = strlen(e->id);
-                size_t qwen_tool_len = b->len;
-                if (id_len > UINT32_MAX || qwen_tool_len > UINT32_MAX) continue;
-                count++;
-                bytes += 8u + (uint64_t)id_len + (uint64_t)qwen_tool_len;
-            }
-        }
-        p = end;
-    }
-    if (count == 0) {
-        pthread_mutex_unlock(&s->tool_mu);
-        return true;
-    }
-
-    uint8_t h[KV_TOOL_MAP_HEADER];
-    h[0] = KV_TOOL_MAP_MAGIC0;
-    h[1] = KV_TOOL_MAP_MAGIC1;
-    h[2] = KV_TOOL_MAP_MAGIC2;
-    h[3] = KV_TOOL_MAP_VERSION;
-    le_put32(h + 4, count);
-    bool ok = fwrite(h, 1, sizeof(h), fp) == sizeof(h);
-
-    scan = ++s->tool_mem.scan_clock;
-    p = text;
-    for (;;) {
-        const char *end = NULL;
-        const char *start = find_next_tool_block(p, &end);
-        if (!start || !end || !ok) break;
-        tool_memory_block *b =
-            tool_memory_find_block_locked(&s->tool_mem, start, (size_t)(end - start));
-        if (b && b->seen != scan) {
-            b->seen = scan;
-            for (tool_memory_entry *e = b->entries; ok && e; e = e->block_next) {
-                size_t id_len = strlen(e->id);
-                size_t qwen_tool_len = b->len;
-                if (id_len > UINT32_MAX || qwen_tool_len > UINT32_MAX) continue;
-                uint8_t lens[8];
-                le_put32(lens, (uint32_t)id_len);
-                le_put32(lens + 4, (uint32_t)qwen_tool_len);
-                ok = fwrite(lens, 1, sizeof(lens), fp) == sizeof(lens) &&
-                     fwrite(e->id, 1, id_len, fp) == id_len &&
-                     fwrite(b->qwen_tool, 1, qwen_tool_len, fp) == qwen_tool_len;
-            }
-        }
-        p = end;
-    }
-    pthread_mutex_unlock(&s->tool_mu);
-
-    if (ok && written_bytes) *written_bytes = bytes;
-    return ok;
-}
-
-static int kv_tool_map_load_from_pos(server *s, FILE *fp, const id_set *wanted) {
-    if (!s || s->disable_exact_tool_replay || !fp) return 0;
-    uint8_t h[KV_TOOL_MAP_HEADER];
-    size_t n = fread(h, 1, sizeof(h), fp);
-    if (n == 0 && feof(fp)) return 0;
-    if (n != sizeof(h)) return 0;
-    if (h[0] != KV_TOOL_MAP_MAGIC0 || h[1] != KV_TOOL_MAP_MAGIC1 ||
-        h[2] != KV_TOOL_MAP_MAGIC2 || h[3] != KV_TOOL_MAP_VERSION) return 0;
-
-    uint32_t count = le_get32(h + 4);
-    if ((uint64_t)count > (uint64_t)tool_memory_max_entries(&s->tool_mem) * 4u) return 0;
-    int loaded = 0;
-    for (uint32_t i = 0; i < count; i++) {
-        uint8_t lens[8];
-        if (fread(lens, 1, sizeof(lens), fp) != sizeof(lens)) return loaded;
-        uint32_t id_len = le_get32(lens);
-        uint32_t qwen_tool_len = le_get32(lens + 4);
-        if (id_len == 0 || id_len > 256 || qwen_tool_len == 0 ||
-            qwen_tool_len > Q36_TOOL_MEMORY_MAX_BYTES) return loaded;
-        char *id = xmalloc((size_t)id_len + 1);
-        char *qwen_tool = xmalloc((size_t)qwen_tool_len + 1);
-        bool ok = fread(id, 1, id_len, fp) == id_len &&
-                  fread(qwen_tool, 1, qwen_tool_len, fp) == qwen_tool_len;
-        id[id_len] = '\0';
-        qwen_tool[qwen_tool_len] = '\0';
-        if (ok && (!wanted || id_set_contains(wanted, id))) {
-            tool_memory_put_source(s, id, qwen_tool, TOOL_MEMORY_DISK);
-            loaded++;
-        }
-        free(id);
-        free(qwen_tool);
-        if (!ok) return loaded;
-    }
-    return loaded;
-}
-
-static void kv_fill_header(uint8_t h[KV_CACHE_FIXED_HEADER], uint8_t quant_bits,
-                           uint8_t reason, uint8_t ext_flags,
-                           uint32_t tokens, uint32_t hits, uint32_t ctx_size,
-                           uint64_t created_at, uint64_t last_used,
-                           uint64_t payload_bytes) {
-    memset(h, 0, KV_CACHE_FIXED_HEADER);
-    h[0] = KV_CACHE_MAGIC0;
-    h[1] = KV_CACHE_MAGIC1;
-    h[2] = KV_CACHE_MAGIC2;
-    h[3] = KV_CACHE_VERSION;
-    h[4] = quant_bits;
-    h[5] = reason;
-    h[6] = ext_flags;
-    le_put32(h + 8, tokens);
-    le_put32(h + 12, hits);
-    le_put32(h + 16, ctx_size);
-    le_put64(h + 24, created_at);
-    le_put64(h + 32, last_used);
-    le_put64(h + 40, payload_bytes);
-}
-
-static bool kv_quant_bits_valid(int quant_bits) {
-    switch (quant_bits) {
-    case 1: case 2: case 3: case 4: case 5: case 6: case 8:
-        return true;
-    default:
-        return false;
-    }
-}
-
-static bool kv_read_header(FILE *fp, kv_entry *e, uint32_t *text_bytes) {
-    uint8_t h[KV_CACHE_FIXED_HEADER];
-    if (fread(h, 1, sizeof(h), fp) != sizeof(h)) return false;
-    if (h[0] != KV_CACHE_MAGIC0 || h[1] != KV_CACHE_MAGIC1 ||
-        h[2] != KV_CACHE_MAGIC2 || h[3] != KV_CACHE_VERSION) return false;
-    e->quant_bits = h[4];
-    e->reason = h[5] <= KV_REASON_SHUTDOWN ? h[5] : KV_REASON_UNKNOWN;
-    e->ext_flags = h[6];
-    e->tokens = le_get32(h + 8);
-    e->hits = le_get32(h + 12);
-    e->ctx_size = le_get32(h + 16);
-    e->created_at = le_get64(h + 24);
-    e->last_used = le_get64(h + 32);
-    e->payload_bytes = le_get64(h + 40);
-    uint8_t tb[4];
-    if (fread(tb, 1, sizeof(tb), fp) != sizeof(tb)) return false;
-    *text_bytes = le_get32(tb);
-    e->text_bytes = *text_bytes;
-    return e->tokens != 0 && kv_quant_bits_valid(e->quant_bits);
-}
-
-static bool kv_read_entry_file(const char *path, const char sha[41], kv_entry *out) {
-    struct stat st;
-    if (stat(path, &st) != 0 || st.st_size < (off_t)(KV_CACHE_FIXED_HEADER + 4)) return false;
-    FILE *fp = fopen(path, "rb");
-    if (!fp) return false;
-    kv_entry e = {0};
-    uint32_t text_bytes = 0;
-    bool ok = kv_read_header(fp, &e, &text_bytes);
-    fclose(fp);
-    if (!ok) return false;
-    const uint64_t fixed = KV_CACHE_FIXED_HEADER + 4ull;
-    if (UINT64_MAX - fixed < (uint64_t)text_bytes ||
-        UINT64_MAX - fixed - (uint64_t)text_bytes < e.payload_bytes) return false;
-    const uint64_t expected = fixed + (uint64_t)text_bytes + e.payload_bytes;
-    if ((uint64_t)st.st_size < expected) return false;
-    memcpy(e.sha, sha, 41);
-    e.path = xstrdup(path);
-    e.file_size = (uint64_t)st.st_size;
-    *out = e;
-    return true;
-}
-
-static void kv_cache_refresh(kv_disk_cache *kc) {
-    if (!kc->enabled) return;
-    kv_cache_clear(kc);
-    DIR *d = opendir(kc->dir);
-    if (!d) return;
-    struct dirent *de;
-    while ((de = readdir(d)) != NULL) {
-        char sha[41];
-        if (!sha_hex_name(de->d_name, sha)) continue;
-        char *path = path_join(kc->dir, de->d_name);
-        kv_entry e = {0};
-        if (kv_read_entry_file(path, sha, &e)) kv_cache_push(kc, e);
-        free(path);
-    }
-    closedir(d);
-}
-
-static bool kv_cache_touch_file(const char *path, uint32_t hits) {
-    FILE *fp = fopen(path, "r+b");
-    if (!fp) return false;
-    kv_entry e = {0};
-    uint32_t text_bytes = 0;
-    bool ok = kv_read_header(fp, &e, &text_bytes);
-    if (ok) {
-        uint8_t h[KV_CACHE_FIXED_HEADER];
-        uint64_t now = (uint64_t)time(NULL);
-        kv_fill_header(h, e.quant_bits, e.reason, e.ext_flags, e.tokens, hits, e.ctx_size,
-                       e.created_at, now, e.payload_bytes);
-        ok = fseek(fp, 0, SEEK_SET) == 0 &&
-             fwrite(h, 1, sizeof(h), fp) == sizeof(h);
-    }
-    fclose(fp);
-    return ok;
-}
-
-static void kv_cache_restore_tool_memory_for_messages(server *s, const chat_msgs *msgs) {
-    if (!s || s->disable_exact_tool_replay || !s->kv.enabled || !msgs) return;
-    id_set wanted = {0};
-    id_set_init(&wanted);
-    collect_tool_call_ids(msgs, &wanted);
-    if (raxSize(wanted.ids) == 0) {
-        id_set_free(&wanted);
-        return;
-    }
-
-    DIR *d = opendir(s->kv.dir);
-    if (!d) {
-        id_set_free(&wanted);
-        return;
-    }
-    struct dirent *de;
-    while ((de = readdir(d)) != NULL) {
-        char sha[41];
-        if (!sha_hex_name(de->d_name, sha)) continue;
-        (void)sha;
-        char *path = path_join(s->kv.dir, de->d_name);
-        FILE *fp = fopen(path, "rb");
-        free(path);
-        if (!fp) continue;
-
-        kv_entry hdr = {0};
-        uint32_t text_bytes = 0;
-        bool ok = kv_read_header(fp, &hdr, &text_bytes);
-        uint64_t skip = (uint64_t)text_bytes + hdr.payload_bytes;
-        if (ok && (hdr.ext_flags & KV_EXT_TOOL_MAP) &&
-            skip <= (uint64_t)INT64_MAX &&
-            fseeko(fp, (off_t)skip, SEEK_CUR) == 0)
-        {
-            kv_tool_map_load_from_pos(s, fp, &wanted);
-        }
-        fclose(fp);
-    }
-    closedir(d);
-    id_set_free(&wanted);
-}
-
-static double kv_entry_eviction_score(const kv_entry *e) {
-    /* Rank unused snapshots by age. Ranking them by tokens per byte
-     * would evict a compacted prompt as soon as its reply is saved. */
-    if (!e->hits || !e->file_size) return 0.0;
-    return ((double)e->hits + 1.0) * (double)e->tokens / (double)e->file_size;
-}
-
-static void kv_cache_evict(kv_disk_cache *kc, const char *saved_sha) {
-    if (!kc->enabled || kc->budget_bytes == 0) return;
-    kv_cache_refresh(kc);
-    uint64_t total = 0;
-    for (int i = 0; i < kc->len; i++) total += kc->entry[i].file_size;
-    while (total > kc->budget_bytes && kc->len > 0) {
-        int victim = -1;
-        double victim_score = 0;
-        for (int i = 0; i < kc->len; i++) {
-            const kv_entry *e = &kc->entry[i];
-            if (e->file_size > kc->budget_bytes) {
-                victim = i;
-                break;
-            }
-            /* Give the new checkpoint a chance even if every other entry has hits. */
-            if (saved_sha && !strcmp(e->sha, saved_sha)) continue;
-            double score = kv_entry_eviction_score(e);
-            if (victim < 0 || score < victim_score ||
-                (score == victim_score && e->last_used < kc->entry[victim].last_used))
-            {
-                victim = i;
-                victim_score = score;
-            }
-        }
-        if (victim < 0) break;
-        kv_entry e = kc->entry[victim];
-        if (unlink(e.path) == 0) {
-            server_log(Q36_LOG_KVCACHE,
-                       "veyrad: kv cache evicted tokens=%u hits=%u size=%.2f MiB",
-                       e.tokens, e.hits, (double)e.file_size / (1024.0 * 1024.0));
-            if (total >= e.file_size) total -= e.file_size;
-            else total = 0;
-        } else {
-            total = 0;
-        }
-        kv_entry_free(&e);
-        memmove(kc->entry + victim, kc->entry + victim + 1,
-                (size_t)(kc->len - victim - 1) * sizeof(kc->entry[0]));
-        kc->len--;
-    }
-}
-
-/* A program that ends while it saves leaves SHA.kv.tmp.PID behind, which no budget counts. Another program may be
- * writing here, so only files that nobody has written to for ten minutes go. */
-static void kv_cache_drop_leftovers(const char *dir) {
-    DIR *d = opendir(dir);
-    if (!d) return;
-    struct dirent *de;
-    while ((de = readdir(d)) != NULL) {
-        char name[44], sha[41];
-        snprintf(name, sizeof(name), "%.43s", de->d_name);
-        if (!sha_hex_name(name, sha) || strncmp(de->d_name + 43, ".tmp.", 5)) continue;
-        char *path = path_join(dir, de->d_name);
-        struct stat st;
-        if (stat(path, &st) == 0 && st.st_mtime + 600 < time(NULL) && unlink(path) == 0)
-            server_log(Q36_LOG_KVCACHE, "veyrad: kv cache removed an unfinished file of %.2f MiB",
-                       (double)st.st_size / (1024.0 * 1024.0));
-        free(path);
-    }
-    closedir(d);
-}
-
-static bool kv_cache_open(kv_disk_cache *kc, const char *dir, uint64_t budget_mb,
-                          bool reject_different_quant, kv_cache_options opt) {
-    memset(kc, 0, sizeof(*kc));
-    if (!dir) return false;
-    if (!mkdir_p(dir)) {
-        server_log(Q36_LOG_DEFAULT, "veyrad: failed to create KV cache directory %s: %s", dir, strerror(errno));
-        return false;
-    }
-    kc->enabled = true;
-    kc->dir = xstrdup(dir);
-    if (budget_mb == 0) budget_mb = KV_CACHE_DEFAULT_MB;
-    kc->budget_bytes = budget_mb * 1024ull * 1024ull;
-    kc->reject_different_quant = reject_different_quant;
-    kc->opt = opt;
-    kv_cache_drop_leftovers(dir);
-    kv_cache_evict(kc, NULL);
-    server_log(Q36_LOG_KVCACHE,
-               "veyrad: KV disk cache %s (budget=%llu MiB, cross-quant=%s, min=%d, cold_max=%d, continued=%d, trim=%d, align=%d)",
-               kc->dir,
-               (unsigned long long)(kc->budget_bytes / (1024ull * 1024ull)),
-               reject_different_quant ? "reject" : "accept",
-               kc->opt.min_tokens,
-               kc->opt.cold_max_tokens,
-               kc->opt.continued_interval_tokens,
-               kc->opt.boundary_trim_tokens,
-               kc->opt.boundary_align_tokens);
-    return true;
-}
-
-static void kv_cache_close(kv_disk_cache *kc) {
-    kv_cache_clear(kc);
-    free(kc->dir);
-    memset(kc, 0, sizeof(*kc));
-}
-
 static char *render_tokens_text(q36_engine *engine, const q36_tokens *tokens, size_t *out_len) {
     buf b = {0};
     for (int i = 0; i < tokens->len; i++) {
@@ -7544,12 +6809,6 @@ static bool byte_prefix_match(const char *text, size_t text_len,
                               const char *prefix, size_t prefix_len) {
     return prefix_len <= text_len &&
            (prefix_len == 0 || memcmp(text, prefix, prefix_len) == 0);
-}
-
-static void tokens_copy_prefix(q36_tokens *dst, const q36_tokens *src, int n) {
-    dst->len = 0;
-    if (n > src->len) n = src->len;
-    for (int i = 0; i < n; i++) q36_tokens_push(dst, src->v[i]);
 }
 
 static void tokens_append(q36_tokens *dst, const q36_tokens *src) {
@@ -7571,412 +6830,6 @@ static void build_prompt_from_exact_prefix_and_text_suffix(
     q36_tokenize_rendered_chat(engine, suffix_text ? suffix_text : "", &suffix);
     tokens_append(out, &suffix);
     q36_tokens_free(&suffix);
-}
-
-static int kv_cache_store_len(const kv_disk_cache *kc, int tokens) {
-    const int trim = kc->opt.boundary_trim_tokens;
-    const int align = kc->opt.boundary_align_tokens;
-    if (tokens > kc->opt.min_tokens + trim) {
-        int stable = tokens - trim;
-        if (align > 0) stable -= stable % align;
-        if (stable >= kc->opt.min_tokens) return stable;
-    }
-    return tokens;
-}
-
-static int kv_cache_continued_step(const kv_disk_cache *kc) {
-    if (!kc->enabled || kc->opt.continued_interval_tokens <= 0) return 0;
-    int step = kc->opt.continued_interval_tokens;
-    const int align = kc->opt.boundary_align_tokens;
-    if (align > 0) {
-        step = ((step + align - 1) / align) * align;
-        if (step <= 0) step = align;
-    }
-    return step;
-}
-
-static int kv_cache_continued_store_target_for(const kv_disk_cache *kc,
-                                               int last_store_tokens,
-                                               int live_tokens) {
-    const int step = kv_cache_continued_step(kc);
-    if (step <= 0) return 0;
-    if (live_tokens < kc->opt.min_tokens) return 0;
-
-    /* Continued checkpoints cannot roll the live graph backward.  Save only
-     * at absolute aligned frontiers, not relative to the last cold/evict file.
-     * Otherwise an early cold checkpoint can shift the whole schedule and leave
-     * long generations with no recent durable restart point. */
-    if (live_tokens % step != 0) return 0;
-    if (live_tokens <= last_store_tokens) return 0;
-    return live_tokens;
-}
-
-#ifdef Q36_SERVER_TEST
-static int kv_cache_continued_store_target(const kv_disk_cache *kc,
-                                           int live_tokens) {
-    return kv_cache_continued_store_target_for(
-            kc, kc ? kc->continued_last_store_tokens : 0, live_tokens);
-}
-#endif
-
-/* A same-text-prefix file can be reused by a larger context, but not by a
- * smaller one: the payload was validated against the context capacity recorded
- * in the file.  If the existing file cannot be used by this server, replace it
- * so this context can still populate its own cache. */
-static bool kv_cache_file_text_matches(const char *path, const char sha[41],
-                                       const char *text, size_t text_len) {
-    if (text_len > UINT32_MAX) return false;
-    FILE *fp = fopen(path, "rb");
-    if (!fp) return false;
-
-    kv_entry hdr = {0};
-    uint32_t text_bytes = 0;
-    bool ok = kv_read_header(fp, &hdr, &text_bytes) &&
-              text_bytes == (uint32_t)text_len;
-    char *stored = NULL;
-    if (ok) {
-        stored = xmalloc((size_t)text_bytes + 1);
-        ok = fread(stored, 1, text_bytes, fp) == text_bytes;
-    }
-    fclose(fp);
-    if (!ok) {
-        free(stored);
-        return false;
-    }
-
-    char stored_sha[41];
-    sha1_bytes_hex(stored, text_bytes, stored_sha);
-    ok = !strcmp(stored_sha, sha) &&
-         (text_len == 0 || memcmp(stored, text, text_len) == 0);
-    free(stored);
-    return ok;
-}
-
-static bool kv_cache_existing_compatible(kv_disk_cache *kc, const char *path,
-                                         const char sha[41],
-                                         const char *text, size_t text_len,
-                                         int quant_bits, int ctx_size, uint64_t payload_bytes) {
-    if (access(path, F_OK) != 0) return false;
-    kv_entry e = {0};
-    if (!kv_read_entry_file(path, sha, &e)) return false;
-    bool compatible = (!kc->reject_different_quant || e.quant_bits == (uint8_t)quant_bits) &&
-                      e.ctx_size <= (uint32_t)ctx_size &&
-                      e.payload_bytes == payload_bytes &&
-                      kv_cache_file_text_matches(path, sha, text, text_len);
-    kv_entry_free(&e);
-    if (!compatible) {
-        if (unlink(path) == 0) {
-            server_log(Q36_LOG_KVCACHE, "veyrad: kv cache replaced incompatible file %s", path);
-        }
-        return false;
-    }
-    return true;
-}
-
-static void kv_cache_rewrite_tool_map(server *s, const char *path, const char *text) {
-    if (!s || !path || !text || tool_memory_count_qwen_tool_in_text(s, text) == 0) return;
-    FILE *fp = fopen(path, "r+b");
-    if (!fp) return;
-    kv_entry hdr = {0};
-    uint32_t text_bytes = 0;
-    bool ok = kv_read_header(fp, &hdr, &text_bytes);
-    uint64_t end = KV_CACHE_FIXED_HEADER + 4ull + (uint64_t)text_bytes + hdr.payload_bytes;
-    if (ok && end <= (uint64_t)INT64_MAX &&
-        fseeko(fp, (off_t)end, SEEK_SET) == 0 &&
-        ftruncate(fileno(fp), (off_t)end) == 0)
-    {
-        uint64_t ignored = 0;
-        ok = kv_tool_map_write(s, fp, text, &ignored) && fflush(fp) == 0;
-        if (ok && ignored > 0) {
-            uint8_t h[KV_CACHE_FIXED_HEADER];
-            uint64_t now = (uint64_t)time(NULL);
-            kv_fill_header(h, hdr.quant_bits, hdr.reason,
-                           (uint8_t)(hdr.ext_flags | KV_EXT_TOOL_MAP),
-                           hdr.tokens, hdr.hits, hdr.ctx_size,
-                           hdr.created_at, now, hdr.payload_bytes);
-            ok = fseeko(fp, 0, SEEK_SET) == 0 &&
-                 fwrite(h, 1, sizeof(h), fp) == sizeof(h) &&
-                 fflush(fp) == 0;
-        }
-    }
-    fclose(fp);
-    (void)ok;
-}
-
-static bool kv_cache_store_live_prefix(server *s, server_slot *slot,
-                                       const q36_tokens *tokens,
-                                       int store_len, const char *reason) {
-    kv_disk_cache *kc = &s->kv;
-    if (!kc->enabled || slot->partial_prefill || q36_session_has_vision_state(slot->session)) return false;
-    if (!tokens || store_len < kc->opt.min_tokens) return false;
-    const int original_len = tokens->len;
-
-    q36_tokens store_tokens = {0};
-    tokens_copy_prefix(&store_tokens, tokens, store_len);
-
-    const int quant_bits = q36_engine_routed_quant_bits(s->engine);
-    if (!kv_quant_bits_valid(quant_bits)) {
-        q36_tokens_free(&store_tokens);
-        return false;
-    }
-    char err[160] = {0};
-    /* Disk cache persistence must observe the graph exactly as-is.  If callers
-     * want a shorter prefix, they first prefill to that prefix and only then call
-     * this function.  This keeps cache population from doing hidden inference. */
-    const q36_tokens *live_tokens = q36_session_tokens(slot->session);
-    if (!live_tokens ||
-        live_tokens->len != store_tokens.len ||
-        !q36_tokens_starts_with(live_tokens, &store_tokens))
-    {
-        server_log(Q36_LOG_KVCACHE,
-                   "veyrad: kv cache skipped tokens=%d reason=%s because live checkpoint is at %d",
-                   store_tokens.len,
-                   reason,
-                   live_tokens ? live_tokens->len : -1);
-        q36_tokens_free(&store_tokens);
-        return false;
-    }
-
-    uint64_t payload_bytes = q36_session_payload_bytes(slot->session);
-    if (payload_bytes == 0) {
-        q36_tokens_free(&store_tokens);
-        return false;
-    }
-
-    size_t text_len = 0;
-    char *text = render_tokens_text(s->engine, &store_tokens, &text_len);
-    if (text_len > UINT32_MAX) {
-        server_log(Q36_LOG_KVCACHE, "veyrad: kv cache skipped tokens=%d because rendered text is too large", store_tokens.len);
-        free(text);
-        q36_tokens_free(&store_tokens);
-        return false;
-    }
-
-    char sha[41];
-    sha1_bytes_hex(text, text_len, sha);
-    char *path = kv_path_for_sha(kc, sha);
-
-    if (kv_cache_existing_compatible(kc, path, sha, text, text_len,
-                                     quant_bits, q36_session_ctx(slot->session), payload_bytes)) {
-        kv_cache_rewrite_tool_map(s, path, text);
-        free(text);
-        free(path);
-        q36_tokens_free(&store_tokens);
-        return true;
-    }
-
-    buf tmpb = {0};
-    buf_printf(&tmpb, "%s.tmp.%ld", path, (long)getpid());
-    char *tmp = buf_take(&tmpb);
-    const double save_t0 = now_sec();
-    FILE *fp = fopen(tmp, "wb");
-    if (!fp) {
-        server_log(Q36_LOG_KVCACHE, "veyrad: kv cache failed to create %s: %s save=%.1f ms",
-                   tmp, strerror(errno), (now_sec() - save_t0) * 1000.0);
-        free(tmp);
-        free(text);
-        free(path);
-        q36_tokens_free(&store_tokens);
-        return false;
-    }
-
-    const uint64_t now = (uint64_t)time(NULL);
-    uint8_t h[KV_CACHE_FIXED_HEADER];
-    uint8_t ext_flags = tool_memory_count_qwen_tool_in_text(s, text) > 0 ? KV_EXT_TOOL_MAP : 0;
-    kv_fill_header(h, (uint8_t)quant_bits, kv_reason_code(reason), ext_flags,
-                   (uint32_t)store_tokens.len, 0,
-                   (uint32_t)q36_session_ctx(slot->session), now, now, payload_bytes);
-    uint8_t tb[4];
-    le_put32(tb, (uint32_t)text_len);
-    uint64_t tool_map_bytes = 0;
-    errno = 0;
-    bool ok = fwrite(h, 1, sizeof(h), fp) == sizeof(h) &&
-              fwrite(tb, 1, sizeof(tb), fp) == sizeof(tb) &&
-              fwrite(text, 1, text_len, fp) == text_len &&
-              q36_session_save_payload(slot->session, fp, err, sizeof(err)) == 0 &&
-              kv_tool_map_write(s, fp, text, &tool_map_bytes) &&
-              fflush(fp) == 0;
-    int saved_errno = errno;
-    if (fclose(fp) != 0) {
-        if (!saved_errno) saved_errno = errno;
-        ok = false;
-    }
-    if (ok && rename(tmp, path) != 0) {
-        saved_errno = errno;
-        ok = false;
-    }
-    const double save_ms = (now_sec() - save_t0) * 1000.0;
-    if (!ok) {
-        server_log(Q36_LOG_KVCACHE, "veyrad: kv cache store failed (%s): %s save=%.1f ms",
-                   reason,
-                   saved_errno ? strerror(saved_errno) : (err[0] ? err : "unknown error"),
-                   save_ms);
-        unlink(tmp);
-    } else {
-        server_log(Q36_LOG_KVCACHE,
-                   "veyrad: kv cache stored tokens=%d trimmed=%d reason=%s size=%.2f MiB save=%.1f ms",
-                   store_tokens.len,
-                   original_len - store_tokens.len,
-                   reason,
-                   (double)(KV_CACHE_FIXED_HEADER + 4ull + text_len + payload_bytes + tool_map_bytes) / (1024.0 * 1024.0),
-                   save_ms);
-        kv_cache_evict(kc, sha);
-    }
-    free(tmp);
-    free(text);
-    free(path);
-    q36_tokens_free(&store_tokens);
-    return ok;
-}
-
-static void kv_cache_store_current(server *s, server_slot *slot,
-                                   const char *reason) {
-    const q36_tokens *tokens = q36_session_tokens(slot->session);
-    if (tokens) kv_cache_store_live_prefix(s, slot, tokens, tokens->len, reason);
-}
-
-static void kv_cache_note_store(server_slot *slot, int tokens) {
-    if (tokens > slot->continued_last_store_tokens) {
-        slot->continued_last_store_tokens = tokens;
-    }
-}
-
-static void kv_cache_maybe_store_continued(server *s, server_slot *slot) {
-    kv_disk_cache *kc = &s->kv;
-    pthread_mutex_lock(&s->inference_mu);
-    pthread_mutex_lock(&s->kv_mu);
-    const q36_tokens *tokens = q36_session_tokens(slot->session);
-    if (!tokens) goto done;
-    const int target = kv_cache_continued_store_target_for(
-            kc, slot->continued_last_store_tokens, tokens->len);
-    if (target == 0) goto done;
-    if (kv_cache_store_live_prefix(s, slot, tokens, target, "continued")) {
-        kv_cache_note_store(slot, target);
-    }
-done:
-    pthread_mutex_unlock(&s->kv_mu);
-    pthread_mutex_unlock(&s->inference_mu);
-}
-
-static int kv_cache_find_text_prefix(kv_disk_cache *kc, const char *prompt_text,
-                                     int quant_bits, int ctx_size) {
-    if (!prompt_text) return -1;
-    const size_t prompt_bytes = strlen(prompt_text);
-    kv_cache_refresh(kc);
-    int best = -1;
-    for (int i = 0; i < kc->len; i++) {
-        kv_entry *e = &kc->entry[i];
-        if (e->text_bytes > prompt_bytes || e->text_bytes > SIZE_MAX) continue;
-        if ((int)e->tokens < kc->opt.min_tokens) continue;
-        if ((uint32_t)ctx_size < e->ctx_size) continue;
-        if (kc->reject_different_quant && e->quant_bits != (uint8_t)quant_bits) continue;
-        if (best >= 0) {
-            kv_entry *b = &kc->entry[best];
-            if (e->text_bytes < b->text_bytes) continue;
-            if (e->text_bytes == b->text_bytes && e->tokens <= b->tokens) continue;
-        }
-        char sha[41];
-        sha1_bytes_hex(prompt_text, (size_t)e->text_bytes, sha);
-        if (!strcmp(sha, e->sha)) best = i;
-    }
-    return best;
-}
-
-static int kv_cache_try_load_text(server *s, server_slot *slot,
-                                  const char *prompt_text, int live_prefix,
-                                  q36_tokens *effective_prompt,
-                                  char **loaded_path_out) {
-    if (loaded_path_out) *loaded_path_out = NULL;
-    if (effective_prompt) effective_prompt->len = 0;
-    kv_disk_cache *kc = &s->kv;
-    if (!kc->enabled || !prompt_text) return 0;
-    const int quant_bits = q36_engine_routed_quant_bits(s->engine);
-    if (!kv_quant_bits_valid(quant_bits)) return 0;
-    const size_t prompt_bytes = strlen(prompt_text);
-    int idx = kv_cache_find_text_prefix(kc, prompt_text, quant_bits,
-                                        q36_session_ctx(slot->session));
-    if (idx < 0 || kc->entry[idx].tokens <= (unsigned)live_prefix) return 0;
-
-    kv_entry e = kc->entry[idx];
-    char *path = xstrdup(e.path);
-    const double load_t0 = now_sec();
-    FILE *fp = fopen(path, "rb");
-    if (!fp) {
-        free(path);
-        return 0;
-    }
-    uint32_t text_bytes = 0;
-    kv_entry hdr = {0};
-    const char *fail_reason = "invalid header";
-    bool header_ok = kv_read_header(fp, &hdr, &text_bytes);
-    char *cached_text = NULL;
-    if (header_ok) {
-        if ((uint64_t)text_bytes > prompt_bytes) {
-            header_ok = false;
-            fail_reason = "cached text is longer than prompt";
-        } else {
-            cached_text = xmalloc((size_t)text_bytes + 1);
-            if (fread(cached_text, 1, text_bytes, fp) != text_bytes) {
-                header_ok = false;
-                fail_reason = "truncated cached text";
-            } else {
-                cached_text[text_bytes] = '\0';
-                char text_sha[41];
-                sha1_bytes_hex(cached_text, text_bytes, text_sha);
-                if (strcmp(text_sha, e.sha)) {
-                    header_ok = false;
-                    fail_reason = "cached text hash mismatch";
-                } else if (!byte_prefix_match(prompt_text, prompt_bytes,
-                                              cached_text, text_bytes)) {
-                    header_ok = false;
-                    fail_reason = "cached text prefix mismatch";
-                }
-            }
-        }
-    }
-    char err[160] = {0};
-    int loaded = 0;
-    if (header_ok && q36_session_load_payload(slot->session, fp, hdr.payload_bytes, err, sizeof(err)) == 0) {
-        const q36_tokens *loaded_tokens = q36_session_tokens(slot->session);
-        if (loaded_tokens && loaded_tokens->len == (int)hdr.tokens) {
-            loaded = (int)hdr.tokens;
-            if (effective_prompt) {
-                /* The cache lookup was by bytes, but the graph state is still
-                 * the exact token history stored in the payload.  Build the
-                 * prompt we give q36_session_sync() from that exact history and
-                 * tokenize only the text suffix after the byte prefix. */
-                build_prompt_from_exact_prefix_and_text_suffix(
-                    s->engine, loaded_tokens, prompt_text + text_bytes,
-                    effective_prompt);
-            }
-            if (hdr.ext_flags & KV_EXT_TOOL_MAP) kv_tool_map_load_from_pos(s, fp, NULL);
-        } else {
-            q36_session_invalidate(slot->session);
-            unlink(path);
-            server_log(Q36_LOG_KVCACHE, "veyrad: kv cache discarded corrupt text-prefix payload %s", path);
-        }
-    } else {
-        if (header_ok) q36_session_invalidate(slot->session);
-        server_log(Q36_LOG_KVCACHE,
-                   "veyrad: kv cache load failed %s: %s load=%.1f ms",
-                   path,
-                   header_ok ? err : fail_reason,
-                   (now_sec() - load_t0) * 1000.0);
-    }
-    fclose(fp);
-
-    if (loaded > 0) {
-        const double load_ms = (now_sec() - load_t0) * 1000.0;
-        if (loaded_path_out) *loaded_path_out = xstrdup(path);
-        slot->continued_last_store_tokens = loaded;
-        kv_cache_touch_file(path, hdr.hits + 1);
-        server_log(Q36_LOG_KVCACHE,
-                   "veyrad: kv cache hit text tokens=%d text=%u quant=%u load=%.1f ms file=%s",
-                   loaded, text_bytes, hdr.quant_bits, load_ms, path);
-    }
-    free(cached_text);
-    free(path);
-    return loaded;
 }
 
 static int live_text_prefix_prompt(server *s, server_slot *slot,
@@ -8007,38 +6860,7 @@ static int live_text_prefix_prompt(server *s, server_slot *slot,
     return live_tokens->len;
 }
 
-static bool server_kv_store_live_prefix(server *s, server_slot *slot,
-                                        const q36_tokens *tokens,
-                                        int store_len, const char *reason) {
-    pthread_mutex_lock(&s->inference_mu);
-    pthread_mutex_lock(&s->kv_mu);
-    bool ok = kv_cache_store_live_prefix(s, slot, tokens, store_len, reason);
-    pthread_mutex_unlock(&s->kv_mu);
-    pthread_mutex_unlock(&s->inference_mu);
-    return ok;
-}
-
-static void server_kv_store_current(server *s, server_slot *slot,
-                                    const char *reason) {
-    pthread_mutex_lock(&s->inference_mu);
-    pthread_mutex_lock(&s->kv_mu);
-    kv_cache_store_current(s, slot, reason);
-    pthread_mutex_unlock(&s->kv_mu);
-    pthread_mutex_unlock(&s->inference_mu);
-}
-
-static int server_kv_try_load(server *s, server_slot *slot,
-                              const request *req, int live_prefix,
-                              q36_tokens *effective_prompt,
-                              char **loaded_path_out) {
-    pthread_mutex_lock(&s->inference_mu);
-    pthread_mutex_lock(&s->kv_mu);
-    int loaded = kv_cache_try_load_text(s, slot, req->prompt_text, live_prefix,
-                                        effective_prompt, loaded_path_out);
-    pthread_mutex_unlock(&s->kv_mu);
-    pthread_mutex_unlock(&s->inference_mu);
-    return loaded;
-}
+#include "vy_server_texts.inc"
 
 /* =========================================================================
  * Trace Diagnostics.
@@ -8152,9 +6974,7 @@ static void trace_write_cache_diag(
         const trace_cache_diag *d,
         const tool_replay_stats *tool_replay,
         int cached,
-        const char *cache_source,
-        int disk_cached,
-        const char *disk_path)
+        const char *cache_source)
 {
     fprintf(s->trace,
             "\n--- cache decision ---\n"
@@ -8165,8 +6985,7 @@ static void trace_write_cache_diag(
             "memory_miss_reason: %s\n"
             "tool_replay: mem=%d disk=%d canonical=%d missing_ids=%d\n"
             "cache_source: %s\n"
-            "cached_tokens: %d\n"
-            "disk_cached_tokens: %d\n",
+            "cached_tokens: %d\n",
             d && d->valid ? d->old_pos : 0,
             d && d->valid ? d->prompt_len : 0,
             d && d->valid ? d->common : 0,
@@ -8178,9 +6997,7 @@ static void trace_write_cache_diag(
             tool_replay ? tool_replay->canonical : 0,
             tool_replay ? tool_replay->missing_ids : 0,
             cache_source ? cache_source : "none",
-            cached,
-            disk_cached);
-    if (disk_path && disk_path[0]) fprintf(s->trace, "disk_cache_file: %s\n", disk_path);
+            cached);
 
     if (!d || !d->valid || d->old_pos == 0 ||
         (d->common == d->old_pos && d->prompt_len >= d->old_pos))
@@ -8226,9 +7043,7 @@ static uint64_t trace_begin(
         int cached,
         int effective_prompt_tokens,
         const trace_cache_diag *cache_diag,
-        const char *cache_source,
-        int disk_cached,
-        const char *disk_path) {
+        const char *cache_source) {
     if (!s->trace) return 0;
 
     pthread_mutex_lock(&s->trace_mu);
@@ -8258,7 +7073,7 @@ static uint64_t trace_begin(
     fprintf(s->trace, "stream_include_usage: %d\n",
             j->req.stream_include_usage ? 1 : 0);
     trace_write_cache_diag(s, cache_diag, &j->req.tool_replay, cached,
-                           cache_source, disk_cached, disk_path);
+                           cache_source);
     if (j->req.raw_body) {
         fputs("\n--- raw request json ---\n", s->trace);
         fputs(j->req.raw_body, s->trace);
@@ -8873,11 +7688,7 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
 
     double now = now_sec();
     double elapsed = now - p->t0;
-    if (p->seen && current == p->last_current) {
-        if (p->srv && p->slot && current > p->cached_tokens)
-            kv_cache_maybe_store_continued(p->srv, p->slot);
-        return;
-    }
+    if (p->seen && current == p->last_current) return;
     int display_start = p->cached_tokens;
     if (display_start < 0 || display_start > p->prompt_tokens) display_start = 0;
     int display_total = p->prompt_tokens - display_start;
@@ -8912,8 +7723,6 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
                chunk_tps,
                avg_tps,
                elapsed);
-    if (p->srv && p->slot && current > p->cached_tokens)
-        kv_cache_maybe_store_continued(p->srv, p->slot);
 }
 
 static char *build_tool_checkpoint_suffix(const request *r, const char *content,
@@ -9194,13 +8003,10 @@ static void slot_remember_vision_tools(server *s, server_slot *slot,
  *
  * Clients resend full prompts as text.  The worker first tries the old exact
  * token-prefix hit, then a rendered-text prefix hit for the live checkpoint,
- * then a safe rewind before consulting the disk index. On text-prefix hits we
+ * then a safe rewind, then the texts on the drive. On text-prefix hits we
  * build a fresh effective prompt from the checkpoint's exact token history plus
  * a newly tokenized string suffix; the canonical full-prompt tokens are not
- * sliced because BPE may merge across the byte boundary.  Cold prompt caching is
- * handled before generation: if the stable checkpoint is shorter than the full
- * prompt, we prefill to that boundary, store it, and immediately continue to the
- * real prompt. */
+ * sliced because BPE may merge across the byte boundary. */
 static void generate_job(server *s, server_slot *slot, job *j) {
     char err[160];
     err[0] = '\0';
@@ -9240,7 +8046,6 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     int cached = common == old_pos && j->req.prompt.len >= old_pos ? common : 0;
     const char *cache_source = cached > 0 ? "memory-token" : "none";
     int disk_cached = 0;
-    char *disk_cache_path = NULL;
     if (cached == 0) {
         int text_cached = live_text_prefix_prompt(s, slot, &j->req, &effective_prompt);
         if (text_cached > 0) {
@@ -9257,32 +8062,25 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     /* A short shared template can coexist with a much longer disk hit. */
     int rewind = !cached && !multimodal && common > 0 ?
         q36_session_reusable_prefix(slot->session, &j->req.prompt) : 0;
-    if (!multimodal && s->kv.enabled && cached == 0 &&
-        rewind < s->kv.opt.min_tokens && old_pos >= s->kv.opt.min_tokens) {
-        /* Loading a disk snapshot replaces the resident slot. Persist the
-         * current checkpoint first, otherwise a cache hit for an older prefix
-         * would silently discard the newer conversation state. */
-        server_kv_store_current(s, slot, "evict");
-    }
-    if (!multimodal && cached == 0) {
-        disk_cached = server_kv_try_load(s, slot, &j->req, rewind, &effective_prompt,
-                                        &disk_cache_path);
-        if (disk_cached > 0) {
-            cached = disk_cached;
-            cache_source = "disk-text";
-            prompt_for_sync = &effective_prompt;
-        } else if (rewind && q36_session_pos(slot->session) == old_pos) {
-            cached = rewind;
-            cache_source = "memory-rewind";
+    if (!multimodal && s->texts) {
+        /* What is in memory may be a start of something longer on the drive. */
+        disk_cached = texts_fetch(s, slot, j, cached ? cached : rewind, &effective_prompt);
+        if (disk_cached) {
+            cached = disk_cached > 0 ? disk_cached : 0;
+            cache_source = cached ? "drive" : "none";
+            prompt_for_sync = cached ? &effective_prompt : &j->req.prompt;
+            rewind = 0;
         }
     }
-    if (slot->continued_last_store_tokens > cached) slot->continued_last_store_tokens = cached;
+    if (!cached && rewind) {
+        cached = rewind;
+        cache_source = "memory-rewind";
+    }
     const int prompt_tokens = prompt_for_sync->len;
     j->req.cached_tokens = cached;
     const double t0 = now_sec();
     uint64_t trace_id = trace_begin(s, j, cached, prompt_tokens, &cache_diag,
-                                    cache_source, disk_cached, disk_cache_path);
-    free(disk_cache_path);
+                                    cache_source);
     char ctx_span[48];
     request_ctx_span(ctx_span, sizeof(ctx_span), cached, prompt_tokens);
     server_prefill_progress progress = {
@@ -9308,34 +8106,26 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     __atomic_store_n(&g_status_prompt_size, prompt_tokens > cached ? prompt_tokens - cached : 0, __ATOMIC_RELEASE);
     q36_session_set_progress(slot->session, server_progress_cb, &progress);
 
-    int cold_store_len = 0;
-    if (!multimodal && cached < s->kv.opt.min_tokens &&
-        s->kv.enabled &&
-        prompt_for_sync->len >= s->kv.opt.min_tokens &&
-        s->kv.opt.cold_max_tokens > 0 &&
-        prompt_for_sync->len <= s->kv.opt.cold_max_tokens)
-    {
-        cold_store_len = kv_cache_store_len(&s->kv, prompt_for_sync->len);
-    }
-
     int rc = 0;
-    if (s->kv.enabled &&
-        cold_store_len >= s->kv.opt.min_tokens &&
-        cold_store_len < prompt_for_sync->len)
-    {
-        q36_tokens prefix = {0};
-        tokens_copy_prefix(&prefix, prompt_for_sync, cold_store_len);
-        rc = server_session_sync(s, slot, &prefix, err, sizeof(err));
-        if (!rc && server_kv_store_live_prefix(s, slot, prompt_for_sync, cold_store_len, "cold")) {
-            kv_cache_note_store(slot, cold_store_len);
-        }
-        q36_tokens_free(&prefix);
+    int shared[2];
+    const int starts = multimodal ? 0 : texts_shared(s, prompt_for_sync, prompt_for_sync == &j->req.prompt ? j->req.begins : 0, cached, shared);
+    slot->prompt_end = 0;
+    for (int i = 0; i < starts && !rc; i++) {
+        const q36_tokens start = {.v = prompt_for_sync->v, .len = shared[i], .cap = shared[i]};
+        rc = server_session_sync(s, slot, &start, err, sizeof(err));
+        if (!rc) texts_save_shared(s, slot, j);
     }
 
     if (!rc) rc = server_session_sync_multimodal(s, slot, prompt_for_sync,
                                                   j->req.images, j->req.image_count, err, sizeof(err));
     q36_session_set_progress(slot->session, NULL, NULL);
     __atomic_store_n(&g_status_prompt_size, 0, __ATOMIC_RELEASE);
+    if (!rc && !multimodal && prompt_for_sync->len >= TEXT_KEPT) {
+        slot->prompt_end = prompt_for_sync->len;
+        pthread_mutex_lock(&s->inference_mu);
+        q36_session_keep(slot->session);
+        pthread_mutex_unlock(&s->inference_mu);
+    }
     pthread_mutex_lock(&j->mu);
     j->responding = true;
     pthread_mutex_unlock(&j->mu);
@@ -9369,11 +8159,6 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     __atomic_store_n(&g_status_used, q36_session_pos(slot->session), __ATOMIC_RELAXED);
     __atomic_store_n(&g_status_cache, q36_session_kv_bytes(slot->session), __ATOMIC_RELAXED);
     if (fresh >= 16) g_status_read_tps = fresh / (now_sec() - t0);
-    if (cold_store_len == prompt_for_sync->len) {
-        if (server_kv_store_live_prefix(s, slot, prompt_for_sync, cold_store_len, "cold")) {
-            kv_cache_note_store(slot, cold_store_len);
-        }
-    }
     char id[96];
     if (j->req.api == API_RESPONSES) {
         responses_random_id(id, sizeof(id), "resp_");
@@ -9457,9 +8242,6 @@ static void generate_job(server *s, server_slot *slot, job *j) {
         qwen_tool_decode_state qwen_tool_state = j->req.kind == REQ_CHAT && j->req.has_tools ?
             qwen_tool_tracker.decode : QWEN_TOOL_DECODE_OUTSIDE;
         const bool in_tool_call = qwen_tool_decode_state_is_tool(qwen_tool_state);
-        if (!(j->req.kind == REQ_CHAT && j->req.has_tools && (saw_tool_start || in_tool_call))) {
-            kv_cache_maybe_store_continued(s, slot);
-        }
         float temperature, top_p, min_p;
         int top_k;
         request_sampling(&j->req, &temperature, &top_k, &top_p, &min_p);
@@ -9591,10 +8373,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
             token = toks[ti];
             if (token == q36_token_eos(s->engine)) {
                 if (j->req.ignore_eos) break;
-                /* Keep the closing marker for the next turn. A vision
-                 * checkpoint cannot rewind by replaying the pad tokens. */
-                if (muse_image || (j->req.kind == REQ_CHAT && q36_engine_is_qwen4(s->engine)))
-                    kept++;
+                /* Keep the closing marker: the next turn has it too, and neither
+                 * of these can take a token back without reading others again. */
+                if (muse || q36_engine_is_qwen4(s->engine)) kept++;
                 finish = "stop";
                 stop_decode = true;
                 break;
@@ -10079,7 +8860,7 @@ static bool enqueue(server *s, job *j) {
 
 static job *dequeue(server *s) {
     pthread_mutex_lock(&s->mu);
-    while (!s->head && !s->stopping) pthread_cond_wait(&s->cv, &s->mu);
+    while (!s->head && !s->stopping) texts_wait(s, &s->slots[0]);
     if (!s->head) {
         pthread_mutex_unlock(&s->mu);
         return NULL;
@@ -10096,6 +8877,7 @@ static void run_job(server *s, server_slot *slot, job *j) {
     q36_session_set_cancel(slot->session, job_cancelled, j);
     generate_job(s, slot, j);
     q36_session_set_cancel(slot->session, NULL, NULL);
+    slot->idle_since = now_sec(), slot->texts_step = 0;
     pthread_mutex_lock(&j->mu);
     j->done = true;
     pthread_cond_signal(&j->cv);
@@ -10123,8 +8905,7 @@ static void *slot_worker_main(void *arg) {
     server *s = slot->srv;
     for (;;) {
         pthread_mutex_lock(&s->mu);
-        while (!slot->assigned && (!s->stopping || s->head))
-            pthread_cond_wait(&s->cv, &s->mu);
+        while (!slot->assigned && (!s->stopping || s->head)) texts_wait(s, slot);
         if (!slot->assigned && s->stopping && !s->head) {
             pthread_mutex_unlock(&s->mu);
             break;
@@ -10341,6 +9122,10 @@ void vy_server_status(struct vy_status *out) {
 #ifndef Q36_NO_GPU
     if (!s) out->kernels = q36_gpu_vy_warming(&out->kernels_made);
 #endif
+    /* Also while it ends, when the last text is saved. */
+    out->texts = __atomic_load_n(&g_status_texts, __ATOMIC_ACQUIRE);
+    out->texts_size = __atomic_load_n(&g_status_texts_size, __ATOMIC_RELAXED);
+    out->texts_done = __atomic_load_n(&g_status_texts_done, __ATOMIC_RELAXED);
     if (!s) return;
     out->loaded = 1;
     pthread_mutex_lock(&s->mu);
@@ -10371,6 +9156,17 @@ void vy_server_status(struct vy_status *out) {
         const uint32_t slots = vy_experts_slots(x, i) / sharing[vy_experts_group(x, i)];
         out->experts += VY_EXPERTS, out->held += slots < VY_EXPERTS ? slots : VY_EXPERTS;
     }
+}
+
+int vy_server_forget(void) {
+    server *s = __atomic_load_n(&g_status_server, __ATOMIC_ACQUIRE);
+    if (!s || !s->texts) return 0;
+    texts_lock(s);
+    vy_texts_forget(s->texts);
+    for (int i = 0; i < s->slot_count; i++) s->slots[i].texts_step = 2; /* not the one in memory either, until it goes on */
+    pthread_mutex_unlock(&s->texts_mu);
+    server_log(Q36_LOG_KVCACHE, "veyrad: the texts on the drive were deleted");
+    return 1;
 }
 
 void vy_server_stop(void) {
@@ -10594,8 +9390,6 @@ typedef struct {
     const char *trace_path;
     const char *kv_disk_dir;
     uint64_t kv_disk_space_mb;
-    kv_cache_options kv_cache;
-    bool kv_cache_reject_different_quant;
     bool disable_exact_tool_replay;
     bool mtp_opportunistic;
     int tool_memory_max_ids;
@@ -10673,7 +9467,7 @@ static void server_close_resources(server *s) {
         s->trace = NULL;
     }
     server_image_cache_clear(&s->image_cache);
-    kv_cache_close(&s->kv);
+    vy_texts_close(s->texts);
     tool_memory_free(&s->tool_mem);
     for (int i = 0; i < s->slot_count; i++) {
         slot_pending_clear(&s->slots[i]);
@@ -10682,7 +9476,7 @@ static void server_close_resources(server *s) {
     free(s->slot_threads);
     free(s->slots);
     pthread_mutex_destroy(&s->tool_mu);
-    pthread_mutex_destroy(&s->kv_mu);
+    pthread_mutex_destroy(&s->texts_mu);
     pthread_mutex_destroy(&s->inference_mu);
     pthread_mutex_destroy(&s->model_mu);
     pthread_mutex_destroy(&s->trace_mu);
@@ -10781,41 +9575,23 @@ static void usage(FILE *fp) {
         "  Qwen defaults are temperature=1, top_k=0, top_p=1, min_p=0.05.\n"
         "  Model defaults apply only to omitted sampling knobs; explicit client values win.\n"
         "\n"
-        "Disk KV cache:\n"
+        "Texts on the drive:\n"
         "  --kv-disk-dir DIR\n"
-        "      Enable disk KV checkpoints in DIR. The directory is created if needed.\n"
+        "      Keep what the model has read in DIR, so that a long text is not read again after a restart or after\n"
+        "      another one. Whoever can read DIR can read these texts. The directory is created if needed.\n"
         "  --kv-disk-space-mb N\n"
-        "      Disk budget for checkpoint files. Default when enabled: 4096\n"
-        "  --kv-cache-min-tokens N\n"
-        "      Do not save or load checkpoints shorter than N tokens. Default: 512\n"
-        "  --kv-cache-cold-max-tokens N\n"
-        "      Cold first prompts in [min,N] are saved automatically. 0 disables cold saves. Default: 30000\n"
-        "  --kv-cache-continued-interval-tokens N\n"
-        "      Save at absolute aligned frontiers spaced about N tokens apart. 0 disables. Default: 10000\n"
-        "  --kv-cache-boundary-trim-tokens N\n"
-        "      Trim this many tail tokens before cold boundary saves to avoid tokenizer boundary merges. Default: 32\n"
-        "  --kv-cache-boundary-align-tokens N\n"
-        "      Align cold boundary saves down to this token multiple. 0 disables alignment. Default: 2048\n"
-        "  --kv-cache-reject-different-quant\n"
-        "      Refuse checkpoints written by the same model with a different routed-expert quantization.\n"
+        "      What DIR may take. The texts that were not used for longest go first. Default: 16384\n"
         "  --disable-exact-tool-replay\n"
         "      Disable the tool-id -> exact sampled <tool_call> map. Tool history falls back to canonical JSON rendering.\n"
         "  --tool-memory-max-ids N\n"
         "      Maximum exact tool-call IDs kept in RAM for replay. Default: 100000\n"
         "\n"
-        "  Cache triggers:\n"
-        "      cold       save a stable prefix of a long first prompt before generation starts\n"
-        "      continued  save absolute aligned restart frontiers during long prefill or generation\n"
-        "      evict      save the live conversation before another request replaces it\n"
-        "      shutdown   save the live conversation when the server exits cleanly\n"
-        "\n"
         "Normal server command:\n"
-        "  veyrad --ctx 100000 --kv-disk-dir /tmp/veyra-kv --kv-disk-space-mb 8192\n"
+        "  veyrad --ctx 100000 --kv-disk-dir ~/veyra-texts --kv-disk-space-mb 32768\n"
         "\n"
         "Notes:\n"
         "  Use /v1/chat/completions, /v1/responses, /v1/completions, or /v1/messages. GET /health needs no key.\n"
         "  Larger --ctx values allocate more KV memory at startup; the startup log prints the estimate.\n"
-        "  Disk KV caching is best for agents that resend long prompts with stable prefixes.\n"
         "\n"
         "  -h, --help\n"
         "      Show this help.\n");
@@ -10854,7 +9630,6 @@ static server_config parse_options(int argc, char **argv) {
         .tool_memory_max_ids = Q36_TOOL_MEMORY_DEFAULT_MAX_IDS,
         .mixed_prefill_quantum = server_prefill_quantum_default(true),
     };
-    c.kv_cache = kv_cache_default_options();
 
     bool directional_steering_scale_set = false;
     bool cache_type_k_set = false;
@@ -10928,18 +9703,10 @@ static server_config parse_options(int argc, char **argv) {
             c.kv_disk_dir = need_arg(&i, argc, argv, arg);
         } else if (!strcmp(arg, "--kv-disk-space-mb")) {
             c.kv_disk_space_mb = (uint64_t)parse_int_arg(need_arg(&i, argc, argv, arg), arg);
-        } else if (!strcmp(arg, "--kv-cache-min-tokens")) {
-            c.kv_cache.min_tokens = parse_int_arg(need_arg(&i, argc, argv, arg), arg);
-        } else if (!strcmp(arg, "--kv-cache-cold-max-tokens")) {
-            c.kv_cache.cold_max_tokens = parse_nonneg_int_arg(need_arg(&i, argc, argv, arg), arg);
-        } else if (!strcmp(arg, "--kv-cache-continued-interval-tokens")) {
-            c.kv_cache.continued_interval_tokens = parse_nonneg_int_arg(need_arg(&i, argc, argv, arg), arg);
-        } else if (!strcmp(arg, "--kv-cache-boundary-trim-tokens")) {
-            c.kv_cache.boundary_trim_tokens = parse_nonneg_int_arg(need_arg(&i, argc, argv, arg), arg);
-        } else if (!strcmp(arg, "--kv-cache-boundary-align-tokens")) {
-            c.kv_cache.boundary_align_tokens = parse_nonneg_int_arg(need_arg(&i, argc, argv, arg), arg);
-        } else if (!strcmp(arg, "--kv-cache-reject-different-quant")) {
-            c.kv_cache_reject_different_quant = true;
+        } else if (!strncmp(arg, "--kv-cache-", 11)) {
+            /* Up to 1.2 these said when the old cache wrote its files. */
+            server_log(Q36_LOG_DEFAULT, "veyrad: %s has no effect any more", arg);
+            if (strcmp(arg, "--kv-cache-reject-different-quant")) need_arg(&i, argc, argv, arg);
         } else if (!strcmp(arg, "--disable-exact-tool-replay")) {
             c.disable_exact_tool_replay = true;
         } else if (!strcmp(arg, "--tool-memory-max-ids")) {
@@ -11007,13 +9774,6 @@ static server_config parse_options(int argc, char **argv) {
     if (c.mtp_opportunistic && (!c.engine.mtp_path || c.engine.mtp_draft_tokens <= 1 || c.batched_sessions > 0)) {
         server_log(Q36_LOG_DEFAULT,
                    "veyrad: --mtp-opportunistic requires non-batched --mtp [FILE] and --mtp-draft > 1");
-        exit(2);
-    }
-    if (c.kv_cache.cold_max_tokens > 0 &&
-        c.kv_cache.cold_max_tokens < c.kv_cache.min_tokens)
-    {
-        server_log(Q36_LOG_DEFAULT,
-                   "veyrad: --kv-cache-cold-max-tokens must be 0 or >= --kv-cache-min-tokens");
         exit(2);
     }
     if (c.engine.directional_steering_file && !directional_steering_scale_set) {
@@ -11131,7 +9891,7 @@ int main(int argc, char **argv) {
     pthread_mutexattr_t recursive_attr;
     pthread_mutexattr_init(&recursive_attr);
     pthread_mutexattr_settype(&recursive_attr, PTHREAD_MUTEX_RECURSIVE);
-    pthread_mutex_init(&s.kv_mu, &recursive_attr);
+    pthread_mutex_init(&s.texts_mu, NULL);
     pthread_mutex_init(&s.inference_mu, &recursive_attr);
     pthread_mutexattr_destroy(&recursive_attr);
     pthread_mutex_init(&s.model_mu, NULL);
@@ -11150,38 +9910,7 @@ int main(int argc, char **argv) {
         }
     }
     s.session = s.slots[0].session;
-    if (cfg.kv_disk_dir) {
-        char name[40];
-        uint64_t key = q36_session_directional_steering_key(s.session);
-        snprintf(name, sizeof(name), "steering-%016llx", (unsigned long long)key);
-        const char *subdir = NULL;
-        char layout_dir[64];
-        if (q36_session_enable_muse_disk_cache(s.session)) {
-            for (int i = 1; i < slot_count; i++)
-                q36_session_enable_muse_disk_cache(s.slots[i].session);
-            snprintf(layout_dir, sizeof(layout_dir), "muse-vulkan-k%u-v%u",
-                     (unsigned)cfg.engine.cache_type_k, (unsigned)cfg.engine.cache_type_v);
-            subdir = layout_dir;
-            /* Every file holds the whole text: 0.8 GB at 128K tokens. */
-            if (cfg.kv_cache.continued_interval_tokens == KV_CACHE_DEFAULT_CONTINUED_INTERVAL_TOKENS)
-                cfg.kv_cache.continued_interval_tokens = 32768;
-        } else if (!q36_engine_has_mtp(engine) && q36_session_enable_inkling_disk_cache(s.session)) {
-            for (int i = 1; i < slot_count; i++)
-                q36_session_enable_inkling_disk_cache(s.slots[i].session);
-            /* Keep token-only files out of the fast restore lookup. */
-            snprintf(layout_dir, sizeof(layout_dir), "inkling-vulkan-k%u-v%u",
-                     (unsigned)cfg.engine.cache_type_k, (unsigned)cfg.engine.cache_type_v);
-            subdir = layout_dir;
-        } else if (q36_engine_model_id(engine) == 4) {
-            subdir = "qwen38-gsq-rco";
-        }
-        char *base = subdir ? path_join(cfg.kv_disk_dir, subdir) : xstrdup(cfg.kv_disk_dir);
-        char *dir = key ? path_join(base, name) : xstrdup(base);
-        kv_cache_open(&s.kv, dir, cfg.kv_disk_space_mb,
-                      cfg.kv_cache_reject_different_quant, cfg.kv_cache);
-        free(base);
-        free(dir);
-    }
+    if (cfg.kv_disk_dir) texts_open(&s, cfg.kv_disk_dir, cfg.kv_disk_space_mb);
     if (s.batched_mode) {
         server_log(Q36_LOG_DEFAULT,
                    "veyrad: batched mode resident_sessions=%d prefill_quantum=%d mixed_prefill_quantum=%d decode_coalesce_us=%ld",
@@ -11305,15 +10034,7 @@ int main(int argc, char **argv) {
     while (s.clients > 0) pthread_cond_wait(&s.clients_cv, &s.mu);
     pthread_mutex_unlock(&s.mu);
 
-    for (int i = 0; s.kv.enabled && i < s.slot_count; i++) {
-        server_slot *slot = &s.slots[i];
-        const q36_tokens *tokens = q36_session_tokens(slot->session);
-        if (!tokens || tokens->len < s.kv.opt.min_tokens) continue;
-        server_log(Q36_LOG_KVCACHE,
-                   "veyrad: persisting resident KV cache slot=%d tokens=%d",
-                   i, tokens->len);
-        server_kv_store_current(&s, slot, "shutdown");
-    }
+    texts_end(&s);
     server_close_resources(&s);
     return 0;
 }
@@ -13043,13 +11764,10 @@ static void test_exact_tool_replay_can_be_disabled(void) {
     TEST_ASSERT(stats.canonical == 1);
     TEST_ASSERT(stats.missing_ids == 1);
 
-    FILE *fp = tmpfile();
-    TEST_ASSERT(fp != NULL);
-    uint64_t bytes = 123;
-    TEST_ASSERT(kv_tool_map_write(&s, fp, tool_text, &bytes));
+    uint32_t bytes = 123;
+    TEST_ASSERT(texts_tools_write(&s, tool_text, &bytes) == NULL);
     TEST_ASSERT(bytes == 0);
 
-    if (fp) fclose(fp);
     chat_msgs_free(&msgs);
     tool_memory_free(&s.tool_mem);
     pthread_mutex_destroy(&s.tool_mu);
@@ -13639,184 +12357,7 @@ static void test_canonical_rewrite_rebuilds_when_live_tail_changes(void) {
     TEST_ASSERT(!q36_session_rewrite_requires_rebuild(1024, 1100, 1024));
 }
 
-static void test_kv_cache_store_len_uses_configured_boundary(void) {
-    kv_disk_cache kc = {0};
-    kc.opt = kv_cache_default_options();
-    TEST_ASSERT(kv_cache_store_len(&kc, 11011) == 10240);
-    TEST_ASSERT(kv_cache_store_len(&kc, 1695) == 1695);
-
-    kc.opt.boundary_trim_tokens = 0;
-    kc.opt.boundary_align_tokens = 1000;
-    TEST_ASSERT(kv_cache_store_len(&kc, 3500) == 3000);
-
-    kc.opt.boundary_align_tokens = 0;
-    TEST_ASSERT(kv_cache_store_len(&kc, 3500) == 3500);
-}
-
-static void test_kv_quant_bits(void) {
-    TEST_ASSERT(kv_quant_bits_valid(1));
-    TEST_ASSERT(kv_quant_bits_valid(3));
-    TEST_ASSERT(kv_quant_bits_valid(8));
-    TEST_ASSERT(!kv_quant_bits_valid(0));
-    TEST_ASSERT(!kv_quant_bits_valid(7));
-}
-
-static void test_kv_cache_continued_uses_aligned_frontiers(void) {
-    kv_disk_cache kc = {0};
-    kc.enabled = true;
-    kc.opt = kv_cache_default_options();
-
-    TEST_ASSERT(kv_cache_continued_store_target(&kc, 10239) == 0);
-    TEST_ASSERT(kv_cache_continued_store_target(&kc, 10240) == 10240);
-
-    kc.continued_last_store_tokens = 4096;
-    TEST_ASSERT(kv_cache_continued_store_target(&kc, 10240) == 10240);
-
-    kc.continued_last_store_tokens = 24576;
-    TEST_ASSERT(kv_cache_continued_store_target(&kc, 30720) == 30720);
-
-    kc.continued_last_store_tokens = 10240;
-    TEST_ASSERT(kv_cache_continued_store_target(&kc, 18432) == 0);
-    TEST_ASSERT(kv_cache_continued_store_target(&kc, 20480) == 20480);
-
-    kc.opt.boundary_align_tokens = 0;
-    kc.continued_last_store_tokens = 20480;
-    TEST_ASSERT(kv_cache_continued_store_target(&kc, 29999) == 0);
-    TEST_ASSERT(kv_cache_continued_store_target(&kc, 30000) == 30000);
-}
-
-static void test_sha1_bytes_hex_matches_known_vector(void) {
-    char sha[41];
-    sha1_bytes_hex("abc", 3, sha);
-    TEST_ASSERT(!strcmp(sha, "a9993e364706816aba3e25717850c26c9cd0d89d"));
-}
-
-static void test_kv_stub_file(const char *dir, const char *sha,
-                              uint8_t reason, uint32_t tokens, uint32_t hits,
-                              uint64_t last_used, uint64_t payload_bytes) {
-    char name[44];
-    snprintf(name, sizeof(name), "%.40s.kv", sha);
-    char *path = path_join(dir, name);
-    FILE *fp = fopen(path, "wb");
-    TEST_ASSERT(fp != NULL);
-    if (!fp) {
-        free(path);
-        return;
-    }
-
-    uint8_t h[KV_CACHE_FIXED_HEADER];
-    kv_fill_header(h, 2, reason, 0, tokens, hits, 32768, 100, last_used, payload_bytes);
-    uint8_t text_len[4] = {0};
-    TEST_ASSERT(fwrite(h, 1, sizeof(h), fp) == sizeof(h));
-    TEST_ASSERT(fwrite(text_len, 1, sizeof(text_len), fp) == sizeof(text_len));
-    for (uint64_t i = 0; i < payload_bytes; i++) {
-        TEST_ASSERT(fputc(0, fp) != EOF);
-    }
-    TEST_ASSERT(fclose(fp) == 0);
-    free(path);
-}
-
-static void test_kv_cache_entry_can_be_touched_twice(void) {
-    char tmpl[] = "/tmp/veyra-kv-retain-test.XXXXXX";
-    char *dir = mkdtemp(tmpl);
-    TEST_ASSERT(dir != NULL);
-    if (!dir) return;
-
-    const char *sha = "1111111111111111111111111111111111111111";
-    test_kv_stub_file(dir, sha, KV_REASON_COLD, 512, 0, 100, 0);
-    char name[44];
-    snprintf(name, sizeof(name), "%.40s.kv", sha);
-    char *path = path_join(dir, name);
-
-    TEST_ASSERT(kv_cache_touch_file(path, 1));
-    TEST_ASSERT(access(path, F_OK) == 0);
-    TEST_ASSERT(kv_cache_touch_file(path, 2));
-    TEST_ASSERT(access(path, F_OK) == 0);
-
-    FILE *fp = fopen(path, "rb");
-    TEST_ASSERT(fp != NULL);
-    if (fp) {
-        kv_entry e = {0};
-        uint32_t text_bytes = 0;
-        TEST_ASSERT(kv_read_header(fp, &e, &text_bytes));
-        TEST_ASSERT(e.hits == 2);
-        fclose(fp);
-    }
-
-    unlink(path);
-    free(path);
-    rmdir(dir);
-}
-
-static void test_kv_text_stub_file(const char *dir, const char *text,
-                                   uint32_t tokens, uint64_t payload_bytes) {
-    char sha[41];
-    sha1_bytes_hex(text, strlen(text), sha);
-    char name[44];
-    snprintf(name, sizeof(name), "%.40s.kv", sha);
-    char *path = path_join(dir, name);
-    FILE *fp = fopen(path, "wb");
-    TEST_ASSERT(fp != NULL);
-    if (!fp) {
-        free(path);
-        return;
-    }
-
-    uint8_t h[KV_CACHE_FIXED_HEADER];
-    kv_fill_header(h, 2, KV_REASON_COLD, 0, tokens, 0, 32768, 100, 100, payload_bytes);
-    uint8_t text_len[4];
-    le_put32(text_len, (uint32_t)strlen(text));
-    TEST_ASSERT(fwrite(h, 1, sizeof(h), fp) == sizeof(h));
-    TEST_ASSERT(fwrite(text_len, 1, sizeof(text_len), fp) == sizeof(text_len));
-    TEST_ASSERT(fwrite(text, 1, strlen(text), fp) == strlen(text));
-    for (uint64_t i = 0; i < payload_bytes; i++) {
-        TEST_ASSERT(fputc(0, fp) != EOF);
-    }
-    TEST_ASSERT(fclose(fp) == 0);
-    free(path);
-}
-
-static void test_kv_cache_lookup_uses_longest_text_prefix(void) {
-    char tmpl[] = "/tmp/veyra-kv-text-prefix-test.XXXXXX";
-    char *dir = mkdtemp(tmpl);
-    TEST_ASSERT(dir != NULL);
-    if (!dir) return;
-
-    const char *short_text = "transcript prefix";
-    const char *long_text = "transcript prefix with sampled token bytes";
-    test_kv_text_stub_file(dir, short_text, 512, 0);
-    test_kv_text_stub_file(dir, long_text, 768, 0);
-
-    kv_disk_cache kc = {0};
-    kc.enabled = true;
-    kc.dir = xstrdup(dir);
-    kc.opt = kv_cache_default_options();
-
-    int idx = kv_cache_find_text_prefix(&kc,
-        "transcript prefix with sampled token bytes and suffix",
-        2, 32768);
-    TEST_ASSERT(idx >= 0);
-    TEST_ASSERT(idx >= 0 && kc.entry[idx].tokens == 768);
-    TEST_ASSERT(idx >= 0 && kc.entry[idx].text_bytes == strlen(long_text));
-    TEST_ASSERT(kv_cache_find_text_prefix(&kc, "transcript prefiX", 2, 32768) < 0);
-
-    kv_cache_close(&kc);
-    char short_sha[41], long_sha[41];
-    sha1_bytes_hex(short_text, strlen(short_text), short_sha);
-    sha1_bytes_hex(long_text, strlen(long_text), long_sha);
-    char short_name[44], long_name[44];
-    snprintf(short_name, sizeof(short_name), "%.40s.kv", short_sha);
-    snprintf(long_name, sizeof(long_name), "%.40s.kv", long_sha);
-    char *short_path = path_join(dir, short_name);
-    char *long_path = path_join(dir, long_name);
-    unlink(short_path);
-    unlink(long_path);
-    free(short_path);
-    free(long_path);
-    rmdir(dir);
-}
-
-static void test_kv_tool_map_filters_by_qwen_tool_text(void) {
+static void test_texts_save_only_their_own_tool_calls(void) {
     const char *qwen_tool_keep =
         "\n\n<tool_call>\n<function=bash>\n"
         "<parameter=command>\npwd\n</parameter>\n"
@@ -13834,13 +12375,17 @@ static void test_kv_tool_map_filters_by_qwen_tool_text(void) {
     tool_memory_put(&src, "call_keep", qwen_tool_keep);
     tool_memory_put(&src, "call_drop", qwen_tool_drop);
 
-    FILE *fp = tmpfile();
-    TEST_ASSERT(fp != NULL);
-    uint64_t bytes = 0;
-    TEST_ASSERT(kv_tool_map_write(&src, fp, qwen_tool_keep, &bytes));
-    TEST_ASSERT(bytes > 0);
-    rewind(fp);
-    TEST_ASSERT(kv_tool_map_load_from_pos(&dst, fp, NULL) == 1);
+    uint32_t bytes = 0;
+    char *data = texts_tools_write(&src, qwen_tool_keep, &bytes);
+    TEST_ASSERT(data && bytes > strlen(qwen_tool_keep));
+    /* Cut off anywhere it gives nothing, and is not read past its end. */
+    for (uint32_t i = 0; i < bytes; i++) {
+        char *part = xmalloc(i + 1);
+        memcpy(part, data, i);
+        TEST_ASSERT(texts_tools_read(&dst, part, i) == 0);
+        free(part);
+    }
+    TEST_ASSERT(texts_tools_read(&dst, data, bytes) == 1);
 
     chat_msgs msgs = {0};
     chat_msg a = {0};
@@ -13864,100 +12409,70 @@ static void test_kv_tool_map_filters_by_qwen_tool_text(void) {
     TEST_ASSERT(strstr(msgs.v[0].calls.raw_tool_text, "zzzz") == NULL);
 
     chat_msgs_free(&msgs);
-    if (fp) fclose(fp);
+    free(data);
     tool_memory_free(&src.tool_mem);
     tool_memory_free(&dst.tool_mem);
     pthread_mutex_destroy(&src.tool_mu);
     pthread_mutex_destroy(&dst.tool_mu);
 }
 
-static void test_tool_id_set_handles_large_history(void) {
-    enum { CALLS = 4096 };
-    chat_msgs msgs = {0};
-    chat_msg msg = {.role = xstrdup("assistant")};
-    char id[64];
-
-    for (int i = 0; i < CALLS; i++) {
-        snprintf(id, sizeof(id), "call_%d", i);
-        tool_call call = {
-            .id = xstrdup(id),
-            .name = xstrdup("tool"),
-            .arguments = xstrdup("{}"),
-        };
-        tool_calls_push(&msg.calls, call);
-    }
-    chat_msgs_push(&msgs, msg);
-
-    id_set ids = {0};
-    id_set_init(&ids);
-    collect_tool_call_ids(&msgs, &ids);
-    TEST_ASSERT(raxSize(ids.ids) == CALLS);
-    for (int i = 0; i < CALLS; i++) {
-        snprintf(id, sizeof(id), "call_%d", i);
-        TEST_ASSERT(id_set_contains(&ids, id));
-    }
-    id_set_add(&ids, "call_0");
-    TEST_ASSERT(raxSize(ids.ids) == CALLS);
-
-    id_set_free(&ids);
-    chat_msgs_free(&msgs);
+static bool test_no_rows(void *of, uint32_t array, uint64_t at, void *data, size_t bytes, bool load) {
+    (void)of, (void)array, (void)at, (void)data, (void)bytes, (void)load;
+    return false;
 }
 
-static void test_kv_tool_map_restores_before_prompt_render(void) {
-    char tmpl[] = "/tmp/veyra-kv-tool-map-test.XXXXXX";
+static bool test_no_state(void *of, uint64_t at, void *data, size_t bytes, bool load) {
+    (void)of, (void)at;
+    if (!load) memset(data, 0, bytes);
+    return true;
+}
+
+/* After a restart the next request brings the calls back that it mentions, wherever they were saved. */
+static void test_texts_restore_tools_before_prompt_render(void) {
+    char tmpl[] = "/tmp/veyra-texts-tools-test.XXXXXX";
     char *dir = mkdtemp(tmpl);
     TEST_ASSERT(dir != NULL);
     if (!dir) return;
-
-    const char *sha = "3333333333333333333333333333333333333333";
-    char name[44];
-    snprintf(name, sizeof(name), "%.40s.kv", sha);
-    char *path = path_join(dir, name);
-    const char *qwen_tool =
-        "\n\n<tool_call>\n<function=bash>\n"
-        "<parameter=command>\necho exact\n</parameter>\n"
-        "</function>\n</tool_call>";
-    const char *text = qwen_tool;
-
-    server src = {0};
-    pthread_mutex_init(&src.tool_mu, NULL);
-    tool_memory_put(&src, "call_disk", qwen_tool);
-
-    FILE *fp = fopen(path, "wb");
-    TEST_ASSERT(fp != NULL);
-    if (fp) {
-        uint8_t h[KV_CACHE_FIXED_HEADER];
-        kv_fill_header(h, 2, KV_REASON_CONTINUED, KV_EXT_TOOL_MAP, 512, 0, 32768, 100, 100, 0);
-        uint8_t text_len[4];
-        le_put32(text_len, (uint32_t)strlen(text));
-        TEST_ASSERT(fwrite(h, 1, sizeof(h), fp) == sizeof(h));
-        TEST_ASSERT(fwrite(text_len, 1, sizeof(text_len), fp) == sizeof(text_len));
-        TEST_ASSERT(fwrite(text, 1, strlen(text), fp) == strlen(text));
-        uint64_t ignored = 0;
-        TEST_ASSERT(kv_tool_map_write(&src, fp, qwen_tool, &ignored));
-        TEST_ASSERT(fclose(fp) == 0);
+    static const char *const said[] = {"exact", "other"};
+    const struct vy_text_shape shape = {.key = 5};
+    struct vy_texts *texts = vy_texts_open(dir, 1 << 20, &shape);
+    TEST_ASSERT(texts != NULL);
+    for (int i = 0; texts && i < 2; i++) {
+        char id[16], tool[200];
+        snprintf(id, sizeof(id), "call_%s", said[i]);
+        snprintf(tool, sizeof(tool), "\n\n<tool_call>\n<function=bash>\n<parameter=command>\necho %s\n</parameter>\n</function>\n</tool_call>", said[i]);
+        server src = {0};
+        pthread_mutex_init(&src.tool_mu, NULL);
+        tool_memory_put(&src, id, tool);
+        struct vy_text x = {.tokens = &i, .count = 1, .written = tool, .bytes = strlen(tool), .state = 10};
+        char *more = texts_tools_write(&src, tool, &x.more_bytes);
+        x.more = more;
+        const struct vy_text_memory none = {test_no_rows, test_no_state, NULL};
+        TEST_ASSERT(more && vy_texts_save(texts, &x, &none, false, NULL, NULL) == VY_TEXT_SAVED);
+        free(more);
+        tool_memory_free(&src.tool_mem);
+        pthread_mutex_destroy(&src.tool_mu);
     }
+    vy_texts_close(texts);
 
     server dst = {0};
     pthread_mutex_init(&dst.tool_mu, NULL);
-    dst.kv.enabled = true;
-    dst.kv.dir = xstrdup(dir);
-    dst.kv.opt = kv_cache_default_options();
+    pthread_mutex_init(&dst.texts_mu, NULL);
+    dst.texts = vy_texts_open(dir, 1 << 20, &shape);
 
     chat_msgs msgs = {0};
     chat_msg a = {0};
     a.role = xstrdup("assistant");
     tool_call tc = {0};
-    tc.id = xstrdup("call_disk");
+    tc.id = xstrdup("call_exact");
     tc.name = xstrdup("bash");
     tc.arguments = xstrdup("{\"command\":\"echo canonical\"}");
     tool_calls_push(&a.calls, tc);
     chat_msgs_push(&msgs, a);
 
-    kv_cache_restore_tool_memory_for_messages(&dst, &msgs);
-    TEST_ASSERT(access(path, F_OK) == 0);
-    kv_cache_restore_tool_memory_for_messages(&dst, &msgs);
-    TEST_ASSERT(access(path, F_OK) == 0);
+    texts_restore_tools(&dst, &msgs);
+    TEST_ASSERT(tool_memory_has_id(&dst, "call_exact") && !dst.texts_wanted);
+    texts_restore_tools(&dst, &msgs);
     tool_replay_stats stats = {0};
     tool_memory_attach_to_messages(&dst, &msgs, &stats);
     TEST_ASSERT(msgs.v[0].calls.raw_tool_text != NULL);
@@ -13969,143 +12484,33 @@ static void test_kv_tool_map_restores_before_prompt_render(void) {
 
     free(prompt);
     chat_msgs_free(&msgs);
-    kv_cache_close(&dst.kv);
-    tool_memory_free(&src.tool_mem);
+    vy_texts_close(dst.texts);
     tool_memory_free(&dst.tool_mem);
-    pthread_mutex_destroy(&src.tool_mu);
     pthread_mutex_destroy(&dst.tool_mu);
-    unlink(path);
-    free(path);
-    rmdir(dir);
+    pthread_mutex_destroy(&dst.texts_mu);
+    vy_texts_clear(dir);
+    TEST_ASSERT(rmdir(dir) == 0);
 }
 
-static void test_kv_cache_eviction_values_fresh_snapshots(void) {
-    char tmpl[] = "/tmp/veyra-kv-evict-test.XXXXXX";
-    char *dir = mkdtemp(tmpl);
-    TEST_ASSERT(dir != NULL);
-    if (!dir) return;
-
-    const char *old_sha = "1111111111111111111111111111111111111111";
-    const char *new_sha = "2222222222222222222222222222222222222222";
-    test_kv_stub_file(dir, old_sha, KV_REASON_UNKNOWN, 512, 0, 100, 4096);
-    test_kv_stub_file(dir, new_sha, KV_REASON_UNKNOWN, 2048, 0, 200, 2048);
-
-    char old_name[44], new_name[44];
-    snprintf(old_name, sizeof(old_name), "%.40s.kv", old_sha);
-    snprintf(new_name, sizeof(new_name), "%.40s.kv", new_sha);
-    char *old_path = path_join(dir, old_name);
-    char *new_path = path_join(dir, new_name);
-
-    kv_disk_cache kc = {0};
-    kc.enabled = true;
-    kc.dir = xstrdup(dir);
-    kc.opt = kv_cache_default_options();
-    kc.budget_bytes = (KV_CACHE_FIXED_HEADER + 4u + 2048u) + 16u;
-    kv_cache_evict(&kc, NULL);
-
-    TEST_ASSERT(access(old_path, F_OK) != 0);
-    TEST_ASSERT(access(new_path, F_OK) == 0);
-
-    /* A full cache must admit a shorter session, even when the previous
-     * session fits more tokens in the same number of bytes. */
-    test_kv_stub_file(dir, old_sha, KV_REASON_CONTINUED, 8192, 1, 200, 2048);
-    test_kv_stub_file(dir, new_sha, KV_REASON_SHUTDOWN, 512, 0, 300, 2048);
-    kv_cache_evict(&kc, new_sha);
-    TEST_ASSERT(access(old_path, F_OK) != 0);
-    TEST_ASSERT(access(new_path, F_OK) == 0);
-
-    test_kv_stub_file(dir, old_sha, KV_REASON_CONTINUED, 8192, 0, 400, 4096);
-    kv_cache_evict(&kc, old_sha);
-    TEST_ASSERT(access(old_path, F_OK) != 0);
-    TEST_ASSERT(access(new_path, F_OK) == 0);
-
-    /* A reply saved at shutdown must not immediately displace the shorter
-     * cold prompt needed to replay a tool request after restart. */
-    const char *reply_sha = "3333333333333333333333333333333333333333";
-    test_kv_stub_file(dir, old_sha, KV_REASON_CONTINUED, 8192, 0, 100, 2048);
-    test_kv_stub_file(dir, new_sha, KV_REASON_COLD, 512, 0, 200, 2048);
-    test_kv_stub_file(dir, reply_sha, KV_REASON_SHUTDOWN, 544, 0, 300, 2048);
-    kc.budget_bytes *= 2;
-    kv_cache_evict(&kc, reply_sha);
-    TEST_ASSERT(access(old_path, F_OK) != 0);
-    TEST_ASSERT(access(new_path, F_OK) == 0);
-    TEST_ASSERT(kc.len == 2);
-    char *reply_path = kv_path_for_sha(&kc, reply_sha);
-    unlink(reply_path);
-    free(reply_path);
-
-    kv_cache_close(&kc);
-    unlink(old_path);
-    unlink(new_path);
-    free(old_path);
-    free(new_path);
-    rmdir(dir);
-}
-
-static void test_kv_cache_open_removes_leftovers(void) {
-    char tmpl[] = "/tmp/veyra-kv-leftover-test.XXXXXX";
-    char *dir = mkdtemp(tmpl);
-    TEST_ASSERT(dir != NULL);
-    if (!dir) return;
-    const char *names[] = {
-        "1111111111111111111111111111111111111111.kv.tmp.12",  /* old: goes */
-        "2222222222222222222222222222222222222222.kv.tmp.34",  /* being written */
-        "3333333333333333333333333333333333333333.kv.other",
-        "notes.kv.tmp.56",
-    };
-    char *path[4];
-    for (int i = 0; i < 4; i++) {
-        path[i] = path_join(dir, names[i]);
-        FILE *fp = fopen(path[i], "wb");
-        TEST_ASSERT(fp != NULL);
-        if (fp) fclose(fp);
-        struct timeval then[2] = {{time(NULL) - 3600, 0}, {time(NULL) - 3600, 0}};
-        if (i != 1) TEST_ASSERT(utimes(path[i], then) == 0);
-    }
-    kv_disk_cache kc;
-    TEST_ASSERT(kv_cache_open(&kc, dir, 1, false, kv_cache_default_options()));
-    for (int i = 0; i < 4; i++) {
-        TEST_ASSERT((access(path[i], F_OK) == 0) == (i != 0));
-        unlink(path[i]);
-        free(path[i]);
-    }
-    kv_cache_close(&kc);
-    rmdir(dir);
-}
-
-static void test_kv_cache_eviction_keeps_aligned_continued_frontiers(void) {
-    char tmpl[] = "/tmp/veyra-kv-live-prefix-test.XXXXXX";
-    char *dir = mkdtemp(tmpl);
-    TEST_ASSERT(dir != NULL);
-    if (!dir) return;
-
-    const char *cold_sha = "1111111111111111111111111111111111111111";
-    const char *continued_sha = "2222222222222222222222222222222222222222";
-    test_kv_stub_file(dir, cold_sha, KV_REASON_COLD, 512, 0, 200, 2048);
-    test_kv_stub_file(dir, continued_sha, KV_REASON_CONTINUED, 2048, 0, 300, 2048);
-
-    char cold_name[44], continued_name[44];
-    snprintf(cold_name, sizeof(cold_name), "%.40s.kv", cold_sha);
-    snprintf(continued_name, sizeof(continued_name), "%.40s.kv", continued_sha);
-    char *cold_path = path_join(dir, cold_name);
-    char *continued_path = path_join(dir, continued_name);
-
-    kv_disk_cache kc = {0};
-    kc.enabled = true;
-    kc.dir = xstrdup(dir);
-    kc.opt = kv_cache_default_options();
-    kc.budget_bytes = (KV_CACHE_FIXED_HEADER + 4u + 2048u) + 16u;
-    kv_cache_evict(&kc, NULL);
-
-    TEST_ASSERT(access(cold_path, F_OK) != 0);
-    TEST_ASSERT(access(continued_path, F_OK) == 0);
-
-    kv_cache_close(&kc);
-    unlink(cold_path);
-    unlink(continued_path);
-    free(cold_path);
-    free(continued_path);
-    rmdir(dir);
+/* A save that nobody waits for stops for a request, for a client that needs the folder, and when the server ends. */
+static void test_texts_stop_for_work(void) {
+    server s = {0};
+    server_slot slot = {.srv = &s};
+    s.slots = &slot, s.slot_count = 1;
+    pthread_mutex_init(&s.mu, NULL);
+    struct texts_stop idle = {.s = &s};
+    TEST_ASSERT(!texts_stop(&idle));
+    slot.busy = true;
+    TEST_ASSERT(texts_stop(&idle));
+    slot.busy = false, s.stopping = true;
+    TEST_ASSERT(texts_stop(&idle));
+    s.stopping = false, s.texts_wanted = 1;
+    TEST_ASSERT(texts_stop(&idle));
+    struct texts_stop end = {.s = &s, .until = now_sec() + 60};
+    TEST_ASSERT(!texts_stop(&end));
+    end.until = now_sec() - 1;
+    TEST_ASSERT(texts_stop(&end));
+    pthread_mutex_destroy(&s.mu);
 }
 
 static void test_thinking_checkpoint_canonical_matches_future_prompt(void) {
@@ -15157,9 +13562,9 @@ static void q36_server_unit_tests_run(void) {
     test_exact_tool_replay_can_be_disabled();
     test_qwen_tool_decode_state_separates_structure_and_payload();
     test_tool_memory_max_ids_prunes_oldest();
-    test_kv_quant_bits();
-    test_kv_tool_map_filters_by_qwen_tool_text();
-    test_kv_tool_map_restores_before_prompt_render();
+    test_texts_save_only_their_own_tool_calls();
+    test_texts_restore_tools_before_prompt_render();
+    test_texts_stop_for_work();
     test_thinking_checkpoint_canonical_matches_future_prompt();
     test_thinking_canonical_empty_content();
     test_thinking_canonical_multi_turn();
@@ -15191,15 +13596,6 @@ static void q36_server_unit_tests_run(void) {
     test_thinking_checkpoint_canonicalization_gate();
     test_tool_marker_state_ignores_orphan_end();
     test_canonical_rewrite_rebuilds_when_live_tail_changes();
-    test_kv_cache_store_len_uses_configured_boundary();
-    test_kv_cache_continued_uses_aligned_frontiers();
-    test_kv_cache_open_removes_leftovers();
-    test_sha1_bytes_hex_matches_known_vector();
-    test_tool_id_set_handles_large_history();
-    test_kv_cache_lookup_uses_longest_text_prefix();
-    test_kv_cache_entry_can_be_touched_twice();
-    test_kv_cache_eviction_values_fresh_snapshots();
-    test_kv_cache_eviction_keeps_aligned_continued_frontiers();
 }
 
 #ifndef Q36_SERVER_TEST_NO_MAIN

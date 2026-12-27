@@ -107,6 +107,13 @@ int main() {
     Settings expected;
     expected.sounds = false;
     assert(load_settings(broken.c_str()) == expected && save_settings(broken.c_str(), expected) && load_settings(broken.c_str()) == expected);
+    // Before 1.3 nothing was kept unless someone had written so.
+    std::ofstream(broken) << R"({"saved_texts_gib":0})";
+    assert(load_settings(broken.c_str()) == Settings{});
+    std::ofstream(broken) << R"({"saved_texts_gib":24})";
+    assert(load_settings(broken.c_str()).kept_texts_gib == 24);
+    std::ofstream(broken) << R"({"saved_texts_gib":24,"kept_texts_gib":0})";
+    assert(load_settings(broken.c_str()).kept_texts_gib == 0);
     std::filesystem::remove(broken);
 
     Settings settings;
@@ -127,19 +134,20 @@ int main() {
 
     // Settings: a change waits for the main thread, and is all or nothing.
     assert(json::parse(ask("GET", "settings")->second)["longest_context"] == 524288);
-    auto r = ask("POST", "settings", "longest_context=131072&drafts=off&default_model=" + id);
+    auto r = ask("POST", "settings", "longest_context=131072&drafts=off&kept_texts_gib=0&default_model=" + id);
     assert(r->first == 200 && json::parse(r->second)["drafts"] == false && json::parse(r->second)["default_model"] == id);
     for (const char * bad : { "longest_context=12", "longest_context=9999999", "longest_context=1e5", "kv_type=f32", "drafts=maybe", "default_model=/etc/passwd",
-                              "download_dir=/data", "kv_type=q4_0&nothing=1", "scratch_limit_gib=-1" }) {
+                              "download_dir=/data", "kv_type=q4_0&nothing=1", "scratch_limit_gib=-1", "kept_texts_gib=1025" }) {
         assert(ask("POST", "settings", bad)->first == 400);
     }
     const auto wanted = manage.take_settings();
-    assert(wanted && wanted->ctx_cap == 131072 && !wanted->drafts && wanted->kv_type == "auto" && wanted->default_model == row.file);
+    assert(wanted && wanted->ctx_cap == 131072 && !wanted->kept_texts_gib && !wanted->drafts && wanted->kv_type == "auto" && wanted->default_model == row.file);
     assert(wanted->download_dir == settings.download_dir && !manage.take_settings());
 
     // One question each.
     assert(!manage.take_quit() && ask("POST", "quit")->first == 202 && manage.take_quit() && !manage.take_quit());
     assert(!manage.take_rescan() && ask("POST", "models/rescan")->first == 202 && manage.take_rescan() && !manage.take_rescan());
+    assert(!manage.take_forget() && ask("POST", "texts/delete")->first == 202 && manage.take_forget() && !manage.take_forget() && !ask("GET", "texts/delete"));
     assert(!ask("GET", "quit") && !ask("GET", "other") && !manage.handle("GET", "/settings", "") && !manage.take_quit());
 
     // A model is deleted if it is Veyra's to delete and not in use, and taken apart if it has to be.

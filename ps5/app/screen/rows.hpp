@@ -10,7 +10,7 @@
 
 namespace veyra::ui {
 
-enum class Set { auto_load, default_model, ctx_cap, kv_type, download_dir, thinking, tools, scratch_limit, clear_scratch, drafts,
+enum class Set { auto_load, default_model, ctx_cap, kv_type, download_dir, thinking, tools, scratch_limit, clear_scratch, drafts, kept_texts, clear_texts,
                  startup_animation, startup_sound, sounds, reduced_motion, updates, kernel_log };
 struct SettingRow { const char * group; Set id; const char * name, * help; };  // group: the heading above the row, or ""
 const std::vector<SettingRow> & setting_rows();
