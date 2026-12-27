@@ -143,6 +143,8 @@ int main() {
         const auto told = third->files_with_speed("c/words", &error);
         assert(error.empty() && told.size() == 4 && std::all_of(told.begin(), told.end(), [](const MarketFile & f) { return f.speed > 0 && f.fits == 1; }));
         assert(third->files_with_speed("a/small", &error).size() == 3 && error.empty());
+        assert(third->files_with_speed("a/typo", &error).empty() && error.find("no public repository") != std::string::npos);
+        error.clear();
     }
 
     // No room for the model and the n-grams it brings along: nothing starts.

@@ -549,8 +549,10 @@ int cmd_ps5(int argc, char **argv) {
         if (!(body = control(&c, "GET", path))) return 1;
         for (const char *p = array(body, "files"); next_object(&p, one, sizeof one);)
             if (json_value(one, "name", text, sizeof text) && json_value(one, "bytes", size, sizeof size) && json_value(one, "too_big", more, sizeof more)) {
-                printf("%-70s %6.1f %s%s", text, SIZE(size), strcmp(more, "true") ? "" : "  too big");
+                const bool too_big = !strcmp(more, "true");
+                printf("%-70s %6.1f %s%s", text, SIZE(size), too_big ? "  too big" : "");
                 if (json_value(one, "tokens_per_second", more, sizeof more) && atof(more) > 0) printf("  about %s tokens/s", more);
+                else if (!too_big && json_value(one, "note", text, sizeof text)) printf("  %s", text);
                 printf("%s\n", json_value(one, "best", more, sizeof more) && !strcmp(more, "true") ? "  recommended" : "");
             }
     } else if (!strcmp(what, "download") && first && second) {

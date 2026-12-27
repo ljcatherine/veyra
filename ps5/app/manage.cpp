@@ -177,6 +177,7 @@ std::optional<Manage::Reply> Manage::handle(const std::string & method, const st
             for (const auto & f : market_.files_with_speed(repo, &why)) {
                 out["files"].push_back({ { "name", f.name }, { "bytes", f.all_bytes() }, { "too_big", f.fits == 0 }, { "best", f.best } });
                 if (f.speed > 0) out["files"].back()["tokens_per_second"] = std::lround(f.speed);
+                else if (!f.plan.empty()) out["files"].back()["note"] = f.plan;
             }
         } else {
             out = { { "repos", json::array() } };

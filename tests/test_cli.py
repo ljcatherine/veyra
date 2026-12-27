@@ -287,7 +287,8 @@ class Console(http.server.BaseHTTPRequestHandler):
             "POST /v1/control/settings?drafts=off&longest_context=131072": settings,
             "GET /v1/control/market?search=muse%20gguf": {"repos": [{"repo": "a/Muse-GGUF", "downloads": 5}]},
             "GET /v1/control/market?repo=a/Muse-GGUF": {"repo": "a/Muse-GGUF", "files": [
-                {"name": "Q 2.gguf", "bytes": 1 << 30, "too_big": False, "best": True, "tokens_per_second": 61}, {"name": "Q8.gguf", "bytes": 9 << 30, "too_big": True, "best": False}]},
+                {"name": "Q 2.gguf", "bytes": 1 << 30, "too_big": False, "best": True, "tokens_per_second": 61}, {"name": "Q8.gguf", "bytes": 9 << 30, "too_big": True, "best": False, "note": "too big: why"},
+                {"name": "Odd.gguf", "bytes": 1 << 30, "too_big": False, "best": False, "note": "an unknown type of numbers"}]},
             "POST /v1/control/downloads?repo=a/Muse-GGUF&file=Q%202.gguf": {"status": "queued"},
             "GET /v1/control/downloads": {"downloads": [{"number": 0, "repo": "a/Muse-GGUF", "file": "Q 2.gguf", "name": "Muse-Q-2", "state": "running", "bytes": 1 << 30,
                                                          "done": 1 << 29, "bytes_per_second": 5000000, "note": ""}]},
@@ -324,7 +325,7 @@ class Client(Base):
         for args, parts in ((("status",), ("Muse-30B", "8192", "25 % of 24000 tokens read, about 48 s left")),
                             (("models",), ("Qwen4 {odd} \"name\"", "* Qwen4", "GiB  about 59 tokens/s\n", "Muse-70B", "GiB  too big\n", "GiB  in one file")),
                             (("settings",), ("131072", "auto")), (("settings", "drafts=off", "longest_context=131072"), ("131072",)),
-                            (("search", "muse", "gguf"), ("a/Muse-GGUF",)), (("files", "a/Muse-GGUF"), ("Q 2.gguf", "1.0 GiB  about 61 tokens/s  recommended\n", "9.0 GiB  too big\n")),
+                            (("search", "muse", "gguf"), ("a/Muse-GGUF",)), (("files", "a/Muse-GGUF"), ("Q 2.gguf", "1.0 GiB  about 61 tokens/s  recommended\n", "9.0 GiB  too big\n", "1.0 GiB  an unknown type of numbers\n")),
                             (("download", "a/Muse-GGUF", "Q 2.gguf"), ("Queued",)), (("downloads",), ("Muse-Q-2", "running", "50 %", "5.0 MB/s")),
                             (("pack", "qwen4"), ("Queued Qwen4-Whole",)), (("delete", "70b", "--yes"), ("Deleting Muse-70B",)),
                             (("downloads", "pause", "0"), ("running",)), (("log",), ('one, "two"\nthree',)), (("load", "muse"), ("Muse-30B is ready",)),

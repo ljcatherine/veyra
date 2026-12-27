@@ -146,7 +146,9 @@ nlohmann::json ask(const std::string & url, std::string * error) {
         return body.size() < (64u << 20);
     });
     if (!r.error.empty()) {
-        *error = r.error;
+        // It answers 401 for a repository that does not exist, in words about a password.
+        const bool repository = url.find("/api/models/") != std::string::npos;
+        *error = repository && (r.status == 401 || r.status == 403 || r.status == 404) ? "Hugging Face has no public repository of that name" : r.error;
         return nullptr;
     }
     nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
