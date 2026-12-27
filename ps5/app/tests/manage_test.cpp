@@ -78,6 +78,14 @@ int main() {
     fake::pages[hub + "/a/b-GGUF/resolve/main/b-Q2.gguf"] = content;
     market.start({ 11.0, "downloads.json", false, { folder.string() }, {} });
     Manage manage(market);
+    // A settings file somebody has been in: what makes no sense keeps its default.
+    const std::string broken = "broken-settings.json";
+    std::ofstream(broken) << R"({"auto_load":"yes","default_model":7,"longest_context":-1,"kv_type":null,"scratch_limit_gib":99999999999,"sounds":false})";
+    Settings expected;
+    expected.sounds = false;
+    assert(load_settings(broken.c_str()) == expected && save_settings(broken.c_str(), expected) && load_settings(broken.c_str()) == expected);
+    std::filesystem::remove(broken);
+
     Settings settings;
     settings.download_dir = folder.string();
     ModelRow row;

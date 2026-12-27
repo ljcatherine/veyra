@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "settings.hpp"
 
-#include <nlohmann/json.hpp>
+#include "json_pick.hpp"
 
 #include <fstream>
 
@@ -17,27 +17,27 @@ Settings load_settings(const char * path) {
     if (!j.is_object()) {
         return s;
     }
-    s.auto_load     = j.value("auto_load", s.auto_load);
-    s.default_model = j.value("default_model", s.default_model);
+    s.auto_load     = pick(j, "auto_load", s.auto_load);
+    s.default_model = pick(j, "default_model", s.default_model);
     // Older files say ctx_cap, and 65536 when nobody had chosen.
-    const uint32_t old = j.value("ctx_cap", 65536u);
-    s.ctx_cap       = j.value("longest_context", old == 65536 ? s.ctx_cap : old);
-    s.kv_type       = j.value("kv_type", s.kv_type);
-    s.sounds        = j.value("sounds", s.sounds);
-    s.tools         = j.value("tools", s.tools);
-    s.scratch_limit_gib = j.value("scratch_limit_gib", s.scratch_limit_gib);
-    s.download_dir  = j.value("download_dir", s.download_dir);
-    s.kernel_log    = j.value("kernel_log", s.kernel_log);
-    s.debug_report_seen = j.value("debug_report_seen", s.debug_report_seen);
-    s.updates       = j.value("updates", s.updates);
-    s.updates_asked = j.value("updates_asked", s.updates_asked);
-    s.startup_animation = j.value("startup_animation", s.startup_animation);
-    s.startup_sound  = j.value("startup_sound", s.startup_sound);
-    s.reduced_motion = j.value("reduced_motion", s.reduced_motion);
-    s.thinking       = j.value("thinking", s.thinking);
-    s.drafts         = j.value("drafts", s.drafts);
-    s.muse_on_veyra  = j.value("muse_on_veyra", s.muse_on_veyra);
-    s.saved_texts_gib = j.value("saved_texts_gib", s.saved_texts_gib);
+    const uint32_t old = pick<uint32_t>(j, "ctx_cap", 65536);
+    s.ctx_cap       = pick(j, "longest_context", old == 65536 ? s.ctx_cap : old);
+    s.kv_type       = pick(j, "kv_type", s.kv_type);
+    s.sounds        = pick(j, "sounds", s.sounds);
+    s.tools         = pick(j, "tools", s.tools);
+    s.scratch_limit_gib = pick(j, "scratch_limit_gib", s.scratch_limit_gib);
+    s.download_dir  = pick(j, "download_dir", s.download_dir);
+    s.kernel_log    = pick(j, "kernel_log", s.kernel_log);
+    s.debug_report_seen = pick(j, "debug_report_seen", s.debug_report_seen);
+    s.updates       = pick(j, "updates", s.updates);
+    s.updates_asked = pick(j, "updates_asked", s.updates_asked);
+    s.startup_animation = pick(j, "startup_animation", s.startup_animation);
+    s.startup_sound  = pick(j, "startup_sound", s.startup_sound);
+    s.reduced_motion = pick(j, "reduced_motion", s.reduced_motion);
+    s.thinking       = pick(j, "thinking", s.thinking);
+    s.drafts         = pick(j, "drafts", s.drafts);
+    s.muse_on_veyra  = pick(j, "muse_on_veyra", s.muse_on_veyra);
+    s.saved_texts_gib = pick(j, "saved_texts_gib", s.saved_texts_gib);
     return s;
 }
 

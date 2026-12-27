@@ -57,7 +57,7 @@ int main() {
     place = folder;
     const std::string models = (place / "models").string(), queue = (place / "downloads.json").string();
     const std::string list = "/api/models?filter=gguf&sort=downloads&direction=-1&limit=30&expand%5B%5D=gguf&expand%5B%5D=downloads";
-    fake::pages[hub + list] = R"([{"id":"a/small","downloads":9,"gguf":{"architecture":"llama"}},{"id":"unsloth/Qwen4-35B-A3B-GGUF","downloads":7,"gguf":{"architecture":"qwen4exp","total":56376690560}},{"id":"a/odd"}])";
+    fake::pages[hub + list] = R"([{"id":"a/small","downloads":9,"gguf":{"architecture":"llama"}},{"id":"unsloth/Qwen4-35B-A3B-GGUF","downloads":7,"gguf":{"architecture":"qwen4exp","total":56376690560}},{"id":"a/odd","downloads":"many","gguf":{"architecture":null}},7,{"id":null}])";
     fake::pages[hub + list + "&search=free%20qwen%2F4"] = R"([{"id":"b/free","downloads":3,"gguf":{"architecture":"qwen4exp"}}])";
     fake::pages[hub + list + "&search=words"] = R"([{"id":"c/words","downloads":3,"gguf":{"architecture":"qwen4exp"}},{"id":"c/big-sister","gguf":{"architecture":"qwen4exp","total":176943899520}},{"id":"c/New-Qwen4-35B-A3B-GGUF","gguf":{"total":19105054720}}])";
 
@@ -68,6 +68,16 @@ int main() {
     fake::pages[hub + "/a/small/resolve/main/wrong.gguf"].back() ^= 1;
 
     double room = 100;
+    // A queue somebody has been in: what makes no sense is left out.
+    {
+        std::ofstream(queue) << R"([7, {"file":5}, {"file":"/x/y.gguf","bytes":"12","done":-3,"state":7,"kind":null,"parts":[1,{"file":[]}],"dir":{}}])";
+        Market broken;
+        broken.start({ 11.4, queue, true, { models }, [](const std::string &) { return 1.0; } });
+        broken.load_queue();
+        until([&] { const auto d = broken.snapshot().downloads; return d.size() == 1 && d[0].state == DownloadState::failed; }, "a broken queue");
+        broken.remove(0);
+        fs::remove(queue);
+    }
     const auto a_market = [&] {
         auto m = std::make_unique<Market>();
         m->start({ 11.4, queue, true, { models }, [&](const std::string & dir) { assert(dir == models); return room; } });

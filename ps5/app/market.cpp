@@ -2,6 +2,7 @@
 #include "market.hpp"
 
 #include "fetch.hpp"
+#include "json_pick.hpp"
 #include "model_plan.hpp"
 
 #include <nlohmann/json.hpp>
@@ -162,8 +163,8 @@ nlohmann::json ask(const std::string & url, std::string * error) {
 // that was a table of n-grams; then the name has to do, until the headers are read.
 void learn(MarketRepo & r, const nlohmann::json & j) {
     if (j.is_object() && j.contains("gguf") && j["gguf"].is_object()) {
-        r.arch = j["gguf"].value("architecture", std::string());
-        r.weights = j["gguf"].value("total", (uint64_t) 0);
+        r.arch = pick(j["gguf"], "architecture", std::string());
+        r.weights = pick(j["gguf"], "total", (uint64_t) 0);
     }
     if (r.arch.empty() && small(r.id).find("qwen4-35b-a3b") != std::string::npos) {
         r.arch = "qwen4exp";
@@ -371,8 +372,8 @@ std::vector<MarketRepo> Market::find(const std::string & query, std::string * er
     }
     for (const auto & m : j.is_array() ? j : nlohmann::json::array()) {
         MarketRepo r;
-        r.id = m.value("id", std::string());
-        r.downloads = m.value("downloads", (uint64_t) 0);
+        r.id = pick(m, "id", std::string());
+        r.downloads = pick(m, "downloads", (uint64_t) 0);
         learn(r, m);
         r.veyra = by_veyra(r);
         const auto known = std::find_if(repos.begin(), repos.end(), [&](const MarketRepo & x) { return x.id == r.id; });
@@ -403,7 +404,7 @@ std::vector<MarketFile> Market::files_of(const std::string & repo, std::string *
     std::vector<MarketFile> files;
     std::vector<std::pair<std::string, MarketPart>> later;  // the second and later parts, by the path without its number
     for (const auto & e : j.is_array() ? j : nlohmann::json::array()) {
-        const std::string path = e.value("path", std::string()), base = small(base_name(path));
+        const std::string path = pick(e, "path", std::string()), base = small(base_name(path));
         // Projectors, tables of n-grams, draft layers and statistics are not models of their own.
         if (!ends_with(path, ".gguf") || base.find("mmproj") != std::string::npos || base.find("ngram") != std::string::npos ||
             base.find("imatrix") != std::string::npos || base.rfind("ple-", 0) == 0 || base.rfind("mtp-", 0) == 0 || base.rfind("dflash", 0) == 0) {
@@ -411,10 +412,10 @@ std::vector<MarketFile> Market::files_of(const std::string & repo, std::string *
         }
         MarketFile f;
         f.name = path;
-        f.bytes = e.value("size", (uint64_t) 0);
+        f.bytes = pick(e, "size", (uint64_t) 0);
         if (e.contains("lfs") && e["lfs"].is_object()) {
-            f.sha256 = e["lfs"].value("oid", std::string());
-            f.bytes = e["lfs"].value("size", f.bytes);
+            f.sha256 = pick(e["lfs"], "oid", std::string());
+            f.bytes = pick(e["lfs"], "size", f.bytes);
         }
         std::string name;
         int number, of;
@@ -731,25 +732,25 @@ void Market::load_queue() {
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto & e : j) {
         Download d;
-        d.repo = e.value("repo", std::string());
-        d.file = e.value("file", std::string());
-        d.sha256 = e.value("sha256", std::string());
-        d.dir = e.value("dir", std::string());
-        d.bytes = e.value("bytes", (uint64_t) 0);
-        d.note = e.value("note", std::string());
-        d.as = e.value("as", std::string());
-        const std::string kind = e.value("kind", std::string()), state = e.value("state", std::string());
+        d.repo = pick(e, "repo", std::string());
+        d.file = pick(e, "file", std::string());
+        d.sha256 = pick(e, "sha256", std::string());
+        d.dir = pick(e, "dir", std::string());
+        d.bytes = pick(e, "bytes", (uint64_t) 0);
+        d.note = pick(e, "note", std::string());
+        d.as = pick(e, "as", std::string());
+        const std::string kind = pick(e, "kind", std::string()), state = pick(e, "state", std::string());
         for (int k = 0; k < 4; k++) {
             d.kind = kind == kKinds[k] ? (Kind) k : d.kind;
         }
-        for (const auto & p : e.value("parts", nlohmann::json::array())) {
-            d.parts.push_back({ p.value("file", std::string()), p.value("sha256", std::string()), p.value("bytes", (uint64_t) 0) });
+        for (const auto & p : pick_list(e, "parts")) {
+            d.parts.push_back({ pick(p, "file", std::string()), pick(p, "sha256", std::string()), pick(p, "bytes", (uint64_t) 0) });
         }
         // Running when the app stopped: carry on.
         d.state = state == "paused" ? DownloadState::paused : state == "failed" ? DownloadState::failed
                 : state == "done" ? DownloadState::done : DownloadState::queued;
         // Veyra 1.1 wrote its partial files in another order, and its queues do not say the kind: those start anew.
-        d.resume = kind.empty() ? 0 : e.value("resume", (uint64_t) 0);
+        d.resume = kind.empty() ? 0 : pick(e, "resume", (uint64_t) 0);
         d.done = d.state == DownloadState::done ? d.bytes : d.resume;
         if (!d.file.empty()) {
             view_.downloads.push_back(d);
