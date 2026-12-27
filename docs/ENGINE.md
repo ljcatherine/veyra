@@ -34,6 +34,8 @@ with firmware 14.40 unless a line says otherwise; speeds are in [BENCHMARKS.md](
 8. **The context grows.** Its cache takes 10.5 KiB a token (K q8_0, V q4_0): 0.33 GiB for 32k, 5.2 GiB for 512k. It starts at
    32k and takes 32k or more at a time from the experts, which are read again in about 3 seconds. A long prompt takes it in
    pieces of 64k. From 256k, batches have 256 rows instead of 512, because each row scores the whole index.
+   The memory goes back at the start of a prompt that needs 96k less, or 64k and half as much; anything else from 32k on goes
+   back after 10 seconds without a question. The size never changes an answer: the lab compares the logits.
 9. **Conversations are summed up at 80 % of the context, by the client.** The chat on the TV and Claude Code do it, because they
    know what was said; the server never changes what another client sends and answers `context_length_exceeded`. The request
    for the summary starts with the text the server has already read. If even that is too long, the model's oldest answers are

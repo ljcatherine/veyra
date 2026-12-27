@@ -29,6 +29,8 @@
  * going back in memory and after bringing it back, and says how much of that is
  * the same. A prompt that is already there is not read: a second start shows
  * what a restart costs.
+ * -room TOKENS, with -texts: once more after the cache was made that large, after
+ * it was made small again at rest, and after another prompt made it small.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include <math.h>
 #include <stdio.h>
@@ -119,6 +121,7 @@ struct options {
     float margin;
     int sizes[2048], size_count, tokens, runs, ctx;
     bool warm, nll, empty;
+    int room;
     q36_engine_options engine;
 };
 
@@ -147,6 +150,7 @@ static bool parse(struct options *o, int argc, char **argv) {
         else if (!strcmp(a, "-n")) o->tokens = atoi(v);
         else if (!strcmp(a, "-r")) o->runs = atoi(v);
         else if (!strcmp(a, "-c")) o->ctx = atoi(v);
+        else if (!strcmp(a, "-room")) o->room = atoi(v);
         else if (!strcmp(a, "-t")) o->engine.n_threads = atoi(v);
         else if (!strcmp(a, "-b")) o->engine.prefill_chunk = (uint32_t)atoi(v);
         else if (!strcmp(a, "-mtp")) o->engine.mtp_draft_tokens = atoi(v);
@@ -305,20 +309,25 @@ static bool text_load(q36_session *s, struct vy_texts *t, const q36_tokens *prom
  * the order of the arithmetic changes. */
 static bool again(q36_engine *e, q36_session *s, const struct options *o, struct vy_texts *t, const q36_tokens *prompt, int size, const float *logits,
                   const int *ids, int made) {
-    static const char *const way[] = {"back", "restart", "end"};
+    static const char *const way[] = {"back", "restart", "end", "more room", "less at rest", "less for a prompt"};
     int *other = malloc((size_t)o->tokens * sizeof *other);
     double *itl = malloc((size_t)o->tokens * sizeof *itl);
     char err[256] = "";
     bool ok = other && itl;
     q36_tokens all = {.v = prompt->v, .len = size, .cap = size};
-    for (int i = 0; ok && i < 3; i++) {
+    for (int i = 0; ok && i < (o->room ? 6 : 3); i++) {
         int count = 0, same = 0, vocab = 0;
         double most = 0, sum = 0;
         const double begin = now();
         if (i == 1) q36_session_invalidate(s);
-        if (i) ok = text_load(s, t, prompt, size);
+        if (i == 3 || i == 5) ok = q36_session_room(s, o->room);
+        else if (i == 4) ok = q36_session_rest(s);
+        if (i == 5) q36_session_begin(s, size + 1024);
+        if (!ok) { printf("FAIL %s: no memory\n", way[i]); break; }
+        if (i == 1 || i == 2 || i == 5) ok = text_load(s, t, prompt, size);
         else if (q36_session_reusable_prefix(s, &all) < size - 1) continue; /* a prompt that came from the drive was not kept */
         ok = ok && !q36_session_sync(s, &all, err, sizeof err);
+        q36_session_keep(s);
         const double ready = now();
         if (!ok) { printf("FAIL %s: a text of %d tokens is not there %s\n", way[i], size, err); break; }
         const float *got = q36_session_logits(s, &vocab);

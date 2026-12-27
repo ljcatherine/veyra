@@ -704,6 +704,7 @@ struct q36_session {
     q36_engine *engine;
     int ctx_size;
     q36_tokens checkpoint;
+    uint32_t begins; /* the tokens of a prompt that comes next: q36_session_begin() */
     q36_tokens ink_batches; /* Start and length of each batched prompt segment. */
     bool checkpoint_valid;
     bool vision_state;
@@ -12961,6 +12962,27 @@ int q36_session_power(q36_session *s) {
     return s ? q36_engine_power(s->engine) : 100;
 }
 
+void q36_session_begin(q36_session *s, int need) {
+    if (s && need > 0) s->begins = need < s->ctx_size ? (uint32_t)need : (uint32_t)s->ctx_size;
+}
+
+bool q36_session_rest(q36_session *s) {
+#if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
+    if (!s || !s->engine->experts || s->engine->backend != Q36_BACKEND_VULKAN || !s->runtime || s->engine->live_sessions > 1) return false;
+    enum { ANSWER = 16384 }; /* what comes next should not take the memory again */
+    q36_q4_state *st = s->runtime;
+    const uint32_t rows = s->checkpoint_valid ? (uint32_t)s->checkpoint.len : 0;
+    const uint32_t want = q36_q4_context_round(s, rows + ANSWER < (uint32_t)s->ctx_size ? rows + ANSWER : (uint32_t)s->ctx_size);
+    if (st->cap < want || st->cap - want < Q36_Q4_CONTEXT_STEP) return false;
+    q36_q4_gpu_ple_discard(st->gpu); /* made for the old batch */
+    if (q36_q4_gpu_resize(s, want, rows)) return true;
+    q36_session_invalidate(s);
+#else
+    (void)s;
+#endif
+    return false;
+}
+
 static bool q36_session_reserve_kv(q36_session *s, uint32_t need,
                                    uint32_t rows) {
     if (!s || need > (uint32_t)s->ctx_size) return false;
@@ -14876,6 +14898,10 @@ static void ink_encode_prefix(const q36_session *s,int *ids,int n) {
         }
     }
 #endif
+}
+
+bool q36_session_room(q36_session *s, int need) {
+    return s && need > 0 && q36_session_reserve_kv(s, (uint32_t)need, s->checkpoint_valid ? (uint32_t)s->checkpoint.len : 0);
 }
 
 void q36_session_rewind(q36_session *s, int pos) {

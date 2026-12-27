@@ -19,7 +19,9 @@ enum {
     TEXT_END_S = 60,   /* what saving may take when the server ends */
     TEXT_DEFAULT_MB = 16384
 };
-static const double text_pause[] = {3, 10}; /* seconds without a request, before the rows and before a mark */
+/* Seconds without a request, before the rows, before a mark, and before memory the text does not need goes back to experts. */
+static const double text_pause[] = {3, 10, 10};
+enum { TEXT_STEPS = sizeof(text_pause) / sizeof(*text_pause) };
 
 static int g_status_texts;
 static uint64_t g_status_texts_done, g_status_texts_size;
@@ -180,18 +182,23 @@ static bool texts_keep(server *s, server_slot *slot, bool only_rows, struct text
 
 /* For a slot without a request. Returns when to come again, by now_sec(), or 0 if there is nothing left to do. */
 static double texts_idle(server *s, server_slot *slot) {
-    if (!s->texts || slot->texts_step > 1) return 0;
+    if (slot->texts_step < 2 && !s->texts) slot->texts_step = 2;
+    if (slot->texts_step >= TEXT_STEPS) return 0;
     const double at = slot->idle_since + text_pause[slot->texts_step], now = now_sec();
     if (now < at) return at;
     if (texts_work(s)) return now + 1;
     struct texts_stop w = {.s = s};
     pthread_mutex_lock(&s->inference_mu);
-    pthread_mutex_lock(&s->texts_mu);
-    const bool done = texts_keep(s, slot, !slot->texts_step, &w);
-    pthread_mutex_unlock(&s->texts_mu);
+    bool done = true;
+    if (slot->texts_step == 2) q36_session_rest(slot->session);
+    else {
+        pthread_mutex_lock(&s->texts_mu);
+        done = texts_keep(s, slot, !slot->texts_step, &w);
+        pthread_mutex_unlock(&s->texts_mu);
+    }
     pthread_mutex_unlock(&s->inference_mu);
     if (!done) return now_sec() + 0.5;
-    return ++slot->texts_step > 1 ? 0 : slot->idle_since + text_pause[1];
+    return ++slot->texts_step >= TEXT_STEPS ? 0 : slot->idle_since + text_pause[slot->texts_step];
 }
 
 /* Waits on s->cv, with s->mu, until there is something to do or time to save. */

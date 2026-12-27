@@ -16,6 +16,9 @@ Veyra follows [semantic versioning](https://semver.org). Breaking changes are ma
 
 - `veyra ps5 unload` waits until the memory is free, and `load` right after an answer no longer fails with "inference is active".
 - Closing Veyra or changing the model saves the last text first, and the screen shows it: 1 second for 10,000 tokens.
+- A short question after a long text no longer runs at the long text's speed. The long text's memory goes back to the model's
+  experts at once, or after 10 seconds without a question. After a text of 101,000 tokens, which wrote 40 tokens per second, a
+  short one started at 53 and went on at 77. The long text was back from the drive in 3.4 seconds.
 
 ### Fixed
 

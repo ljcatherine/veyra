@@ -1184,9 +1184,19 @@ static bool q36_q4_gpu_resize(q36_session *s, uint32_t cap, uint32_t rows) {
     return ok && grown;
 }
 
+/* The size of the cache for a text of need tokens. */
+static uint32_t q36_q4_context_round(const q36_session *s, uint32_t need) {
+    const uint64_t want=((uint64_t)need+Q36_Q4_CONTEXT_ROOM+Q36_Q4_CONTEXT_LESS+Q36_Q4_CONTEXT_STEP-1)/Q36_Q4_CONTEXT_STEP*Q36_Q4_CONTEXT_STEP-Q36_Q4_CONTEXT_LESS;
+    const uint32_t start=q36_q4_context_start(s->ctx_size), ctx=(uint32_t)s->ctx_size;
+    return want<start ? start : want>ctx ? ctx : (uint32_t)want;
+}
+
 /* Before a step that ends at token need, of which the cache holds rows. */
 static bool q36_q4_gpu_room(q36_session *s, uint32_t need, uint32_t rows) {
     const uint32_t cap=((q36_q4_state *)s->runtime)->cap, ctx=(uint32_t)s->ctx_size, start=q36_q4_context_start(s->ctx_size);
+    const bool begins=s->begins || !rows; /* a prompt, not the next token of an answer */
+    const uint32_t whole=s->begins>need ? s->begins : need;
+    s->begins=0;
     /* The step before ran out of memory and failed: from now on the experts have less. */
     const bool less=s->engine->expert_budget>2ull<<30 && vy_memory_short_now();
     if (less) {
@@ -1195,20 +1205,19 @@ static bool q36_q4_gpu_room(q36_session *s, uint32_t need, uint32_t rows) {
         fprintf(stderr,"veyra: memory ran out, so the experts get %d MiB less\n",VY_SHORT_STEP);
         if (need<=cap) return q36_q4_gpu_resize(s,cap,rows);
     }
-    if (need<=cap && (rows || cap<=start)) return true;
-    uint64_t want=((uint64_t)need+Q36_Q4_CONTEXT_ROOM+Q36_Q4_CONTEXT_LESS+Q36_Q4_CONTEXT_STEP-1)/Q36_Q4_CONTEXT_STEP*Q36_Q4_CONTEXT_STEP-Q36_Q4_CONTEXT_LESS;
-    if (want<start) want=start;
-    if (want>ctx) want=ctx;
+    if (need<=cap && (!begins || cap<=start)) return true;
+    uint32_t want=q36_q4_context_round(s,need<=cap ? whole : need);
     /* A cache moves with a copy of its rows beside it. Near the end a size may fit, but not the step from it to the next
      * one, so the whole context is taken a step early, while the copy is smaller. */
     const q36_engine *e=s->engine;
     if (need>cap && want<ctx) {
-        const uint32_t next=ctx-want>2*Q36_Q4_CONTEXT_STEP ? (uint32_t)want+2*Q36_Q4_CONTEXT_STEP : ctx;
-        if (q36_q4_cache_bytes(e,next)+(64ull<<20)>q36_q4_paged_budget(e,(uint32_t)want)) want=ctx;
+        const uint32_t next=ctx-want>2*Q36_Q4_CONTEXT_STEP ? want+2*Q36_Q4_CONTEXT_STEP : ctx;
+        if (q36_q4_cache_bytes(e,next)+(64ull<<20)>q36_q4_paged_budget(e,want)) want=ctx;
     }
-    /* A new text that needs far less gives memory back. */
-    if (need<=cap && (cap<2*want || cap-want<2*Q36_Q4_CONTEXT_STEP)) return true;
-    return q36_q4_gpu_resize(s,(uint32_t)want,rows) || need<=((q36_q4_state *)s->runtime)->cap;
+    /* A prompt that needs far less gives memory back at once: 96k are a gigabyte of experts, and what they save makes up
+     * for the 3 seconds within half a minute of work. Less than that waits for q36_session_rest(). */
+    if (need<=cap && (cap<=want || (cap-want<3*Q36_Q4_CONTEXT_STEP && (cap<2*want || cap-want<2*Q36_Q4_CONTEXT_STEP)))) return true;
+    return q36_q4_gpu_resize(s,want,rows) || need<=((q36_q4_state *)s->runtime)->cap;
 }
 
 static void q36_q4_gpu_block_free(q36_q4_verify_gpu *d) {

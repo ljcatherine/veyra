@@ -8062,6 +8062,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     /* A short shared template can coexist with a much longer disk hit. */
     int rewind = !cached && !multimodal && common > 0 ?
         q36_session_reusable_prefix(slot->session, &j->req.prompt) : 0;
+    q36_session_begin(slot->session, j->req.prompt.len + TEXT_KEPT);
     if (!multimodal && s->texts) {
         /* What is in memory may be a start of something longer on the drive. */
         disk_cached = texts_fetch(s, slot, j, cached ? cached : rewind, &effective_prompt);

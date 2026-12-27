@@ -455,6 +455,13 @@ void q36_session_keep(q36_session *s);
  * again. */
 bool q36_session_text_load(q36_session *s, const int *tokens, uint32_t count, uint64_t state, uint32_t need, struct vy_text_memory *m, uint32_t *have);
 bool q36_session_text_loaded(q36_session *s, const int *tokens, uint32_t count, bool ok);
+/* The memory of a text beside experts from the drive. _begin: a prompt comes next that needs room for so many tokens, so what
+ * the last text had beyond that goes back to the experts before it is read, if that is worth it. _rest: there is nothing to
+ * do, so all this text does not need goes back now, which takes about 3 seconds. True if it did. _room: for tests, takes the
+ * memory for need tokens at once. */
+void q36_session_begin(q36_session *s, int need);
+bool q36_session_rest(q36_session *s);
+bool q36_session_room(q36_session *s, int need);
 /* For measurements: the first n tokens count as read, with zeros in the cache. What follows takes the memory and the time
  * of a real text of that length; its answers mean nothing. */
 bool q36_session_pretend(q36_session *s, const q36_tokens *text, int n);
