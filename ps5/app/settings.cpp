@@ -31,6 +31,7 @@ Settings load_settings(const char * path) {
     s.debug_report_seen = pick(j, "debug_report_seen", s.debug_report_seen);
     s.updates       = pick(j, "updates", s.updates);
     s.updates_asked = pick(j, "updates_asked", s.updates_asked);
+    s.updates_told  = pick(j, "updates_told", s.updates_told);
     s.startup_animation = pick(j, "startup_animation", s.startup_animation);
     s.startup_sound  = pick(j, "startup_sound", s.startup_sound);
     s.reduced_motion = pick(j, "reduced_motion", s.reduced_motion);
@@ -47,7 +48,7 @@ bool save_settings(const char * path, const Settings & s) {
         { "kv_type", s.kv_type },     { "sounds", s.sounds },       { "tools", s.tools },
         { "scratch_limit_gib", s.scratch_limit_gib }, { "download_dir", s.download_dir },
         { "kernel_log", s.kernel_log }, { "debug_report_seen", s.debug_report_seen },
-        { "updates", s.updates }, { "updates_asked", s.updates_asked },
+        { "updates", s.updates }, { "updates_asked", s.updates_asked }, { "updates_told", s.updates_told },
         { "startup_animation", s.startup_animation }, { "startup_sound", s.startup_sound },
         { "reduced_motion", s.reduced_motion }, { "thinking", s.thinking }, { "drafts", s.drafts },
         { "muse_on_veyra", s.muse_on_veyra }, { "saved_texts_gib", s.saved_texts_gib },

@@ -1,5 +1,5 @@
-// Is there a newer Veyra? Asked only if the user wants to be told: when the app starts and once a day, at GitHub, which
-// gets the bare request and nothing else.
+// Is there a newer Veyra? Asked only by the app with a screen, and only if the user wants to be told: when it starts and
+// once a day, at Veyra's website, which gets the bare request and nothing else.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
@@ -9,7 +9,10 @@
 
 namespace veyra {
 
-// The version, such as "1.3.0", that GitHub's answer names, if it is newer than `ours`; else empty.
+// The site follows the releases by itself. Its answer has the newest one's number as "version".
+constexpr const char * kSite = "veyra.liamjc.dev", * kNewest = "https://veyra.liamjc.dev/release.json";
+
+// The version, such as "1.3.0", that the site's answer names, if it is newer than `ours`; else empty.
 std::string newer_version(const std::string & answer, const std::string & ours);
 
 class Updates {

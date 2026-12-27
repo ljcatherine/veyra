@@ -15,7 +15,9 @@ Qwen4 and its variants go straight onto the console: no computer, no preparation
   has speeds and losses of seven, measured on a PS5.
 - Every file in Discover and in `veyra ps5 files` shows how fast it should write on this console, or why it cannot run.
 - The screen and `veyra ps5 status` say how much of a question is read and how long the rest takes, with both engines.
-- A notice when a new version is out, on the television and in `veyra version`. The app asks once, and looks only after a yes.
+- The app on the television says when a new version is out. It learns that from veyra.liamjc.dev, and only after you said yes
+  to its one question. Veyra Engine and the program on a computer never look.
+- Settings, About has a button to star Veyra on GitHub, with a code for your phone.
 - `veyra ps5 pack NAME` takes a Qwen4 apart that is on the console already. `veyra ps5 delete NAME` removes a model.
 - Tests on every push, on Linux and Windows.
 - A [form](https://github.com/ljcatherine/veyra/issues/new/choose) for results from other consoles, and

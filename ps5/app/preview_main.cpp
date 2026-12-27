@@ -383,6 +383,7 @@ int main(int argc, char ** argv) {
     for (int i = 0; i < 7; i++) step(12, nav(Direction::down), true);
     step(40, {}, true), shot("21-settings-more");
     dash.go(Page::about), step(40, {}, true), shot("22-about");
+    step(30, press(Action::confirm), true), shot("27-star"), step(10, press(Action::back), true);
     step(30, press(Action::back), true), shot("23-rail");
     dash.set_busy("Switching models", "Unloading Qwen4-35B-A3B-UD-IQ3_XXS, then the app restarts with gpt-oss-20b-MXFP4"), step(30, {}, true), shot("24-busy"), dash.set_busy("");
     dash.ask_updates(), step(30, {}, true), shot("25-updates"), step(10, press(Action::back), true);

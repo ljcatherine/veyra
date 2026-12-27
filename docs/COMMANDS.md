@@ -12,7 +12,7 @@
 | [`veyra run`, `veyra serve`](#run-and-serve) | runs a model on this computer |
 | `veyra models`, `veyra doctor` | lists the models here; says what this computer can run |
 | `veyra bench`, [`veyra job`](#job) | measures; prepares models |
-| `veyra version` | the version. At a terminal it asks once whether it may look for a newer one, and looks up nothing without a yes |
+| `veyra version` | the version |
 
 ## Install
 
@@ -82,7 +82,7 @@ Works Veyra on the console from a computer. Veyra Engine always answers. Veyra w
 | `veyra ps5 close` | ends Veyra on the console |
 
 The settings are `longest_context`, `kv_type` (`auto`, `f16`, `q8_0`, `q4_0`), `drafts`, `tools`, `scratch_limit_gib`,
-`auto_load`, `default_model` and `updates` (look for a newer version once a day).
+`auto_load` and `default_model`.
 
 ## run and serve
 

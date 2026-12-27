@@ -21,8 +21,9 @@ struct Settings {
     std::string download_dir = "/data/veyra/models";  // where the market saves models
     bool        kernel_log = false; // debug reports add the kernel log from klogsrv, when it runs
     bool        debug_report_seen = false;  // the first debug report's popup was confirmed
-    bool        updates = false;    // ask GitHub for a newer version
+    bool        updates = false;    // ask veyra.liamjc.dev for a newer version
     bool        updates_asked = false;  // the user was asked whether it may
+    std::string updates_told;       // the newer version that was announced last
 
     // The screen.
     bool        startup_animation = true;

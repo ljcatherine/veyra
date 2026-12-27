@@ -42,61 +42,6 @@ class Cli(Base):
         header = (ROOT / "engine/src/veyra_version.h").read_text()
         self.assertEqual((code, out.strip()), (0, "veyra " + header.split('VEYRA_VERSION "')[1].split('"')[0]))
 
-    @unittest.skipIf(os.name == "nt", "needs a terminal that a program can type into")
-    def test_a_newer_version(self):
-        """The question comes once, only at a terminal, and nothing is looked up without a yes."""
-        import pty
-
-        class Releases(http.server.BaseHTTPRequestHandler):
-            tag, asked = "v99.1.0", []
-
-            def do_GET(self):
-                self.asked.append(self.path)
-                raw = json.dumps({"url": "x", "tag_name": self.tag}, indent=1).encode()
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
-
-            def log_message(self, *args):
-                pass
-
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Releases)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-
-        def typed(answer, home):
-            env = dict(os.environ, VEYRA_HOME=str(self.home / home), VEYRA_RELEASES=f"http://127.0.0.1:{server.server_port}/latest")
-            env.pop("VEYRA_CONFIG", None)
-            ours, theirs = pty.openpty()
-            program = subprocess.Popen([str(VEYRA), "version"], stdin=theirs, stdout=theirs, stderr=theirs, env=env)
-            os.close(theirs)
-            os.write(ours, answer.encode())
-            out = b""
-            try:
-                while piece := os.read(ours, 4096):
-                    out += piece
-            except OSError:  # how a terminal ends on Linux
-                pass
-            os.close(ours)
-            self.assertEqual(program.wait(), 0)
-            return out.decode()
-
-        self.assertIn("[y/N]", typed("n\n", "no"))
-        self.assertNotIn("[y/N]", typed("", "no"))
-        self.assertEqual(Releases.asked, [])
-        out = typed("y\n", "yes")
-        self.assertIn("[y/N]", out)
-        self.assertIn("Version 99.1.0 is out: https://github.com/", out)
-        self.assertRegex((self.home / "yes" / "veyra.conf").read_text(), r"\[client\]\nupdates = yes\n")
-        Releases.tag = "v0.9.0"
-        out = typed("", "yes")
-        self.assertNotIn("[y/N]", out)
-        self.assertIn("This is the newest version", out)
-        code, out, _ = self.veyra("version", VEYRA_HOME=str(self.home / "yes"))  # not at a terminal: only the version
-        self.assertEqual((code, out.count("\n"), len(Releases.asked)), (0, 1, 2))
-
     def test_help_names_every_command(self):
         code, out, _ = self.veyra("help")
         self.assertEqual(code, 0)

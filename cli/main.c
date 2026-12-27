@@ -3,7 +3,7 @@
  * Settings come from veyra.conf, then the environment, then the command line; the later ones win. A line of veyra.conf is
  * the long name of an option and its value, "ctx = 32768", or "on" for an option without one, "warm-weights = on". Lines
  * before the first section hold for run and serve, those below [run] or [serve] for one of them, and [client] holds url and
- * key-file of the server that status and claude talk to, and in updates whether veyra version may look for a newer one.
+ * key-file of the server that status and claude talk to.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "cli.h"
 
@@ -39,7 +39,7 @@ static const struct command {
     {"models", "List the models on this computer", cmd_models, PLAIN},
     {"doctor", "Check what this computer can run, and what is missing", cmd_doctor, PLAIN},
     {"bench", "Measure prompt and generation speed over context sizes", veyra_bench_main, ENGINE},
-    {"version", "Print the version, and if you want it, whether there is a newer one", cmd_version, PLAIN},
+    {"version", "Print the version", cmd_version, PLAIN},
     {"job", "Developer jobs: bench for exact token counts, pack to prepare paged experts", cmd_job, PLAIN},
 };
 enum { COMMANDS = sizeof commands / sizeof *commands };

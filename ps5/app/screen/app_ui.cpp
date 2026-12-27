@@ -30,7 +30,7 @@ const std::vector<SettingRow> & setting_rows() {
         { "", Set::startup_sound, "Startup sound", "A short chime when the logo comes together." },
         { "", Set::sounds, "Interface sounds", "Quiet clicks and tones while you move." },
         { "", Set::reduced_motion, "Reduced motion", "Pages and highlights change at once, and the startup is a short fade." },
-        { "Support", Set::updates, "Tell me about new versions", "Asks github.com for the newest version's number when Veyra opens and once a day. Installs nothing." },
+        { "Support", Set::updates, "Tell me about new versions", "Asks veyra.liamjc.dev for the newest version's number when Veyra opens and once a day. Installs nothing." },
         { "", Set::kernel_log, "Kernel log in debug reports", "Collected while the app runs. It can show network addresses and account IDs." },
     };
     return rows;
@@ -114,7 +114,7 @@ void Ui::ask_storage(std::string title_id, std::string room, std::string firmwar
 void Ui::ask_updates() {
     Dialog d;
     d.title = "Should Veyra tell you about new versions?";
-    d.body = "It would ask github.com for the number of the newest version when it opens and once a day. GitHub sees your network address and this version, as with every visit there. Nothing is installed.";
+    d.body = "It would ask veyra.liamjc.dev, its own website, for the number of the newest version when it opens and once a day. The site sees your network address and this version, as with every visit. Nothing is installed.";
     d.note = "This question comes once. The answer can be changed under Settings.";
     d.yes = "Yes", d.no = "No", d.updates = d.open = true;
     dialog_ = std::move(d);
@@ -219,7 +219,7 @@ std::vector<Ui::Item> Ui::layout() const {
             }
             break;
         }
-        case Page::about: v.push_back({ 1, { x, y + 740, 360, 72 }, false }); break;
+        case Page::about: v.push_back({ 1, { x, y + 740, 360, 72 }, false }), v.push_back({ 2, { x + 384, y + 740, 360, 72 }, false }); break;
     }
     return v;
 }
@@ -395,7 +395,15 @@ void Ui::press(int id, Action a) {
             return step(id - kRow, 1, false);  // a choice: the next one
         }
         case Page::about:
-            if (cross) startup_.start(settings_.reduced_motion);
+            if (!cross) return;
+            if (id == 1) {
+                Dialog d;
+                d.title = "Star Veyra on GitHub", d.no = "Close", d.code = true;
+                d.body = "Point your phone's camera at the code. It opens github.com/ljcatherine/veyra, and the star is at the top of the page.";
+                d.note = "A star helps others to find Veyra. It needs a GitHub account.";
+                return ask(d);
+            }
+            startup_.start(settings_.reduced_motion);
             return;
         case Page::library: case Page::discover: case Page::downloads: break;
         default: return;

@@ -2,7 +2,6 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "cli.h"
 #include "veyra_version.h"
-#include "vy_newer.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -507,7 +506,6 @@ int cmd_ps5(int argc, char **argv) {
             {"requests", "requests", ""}, {"soc_temperature", "chip", " C"}, {"soc_power_w", "power", " W"}};
         for (size_t i = 0; i < sizeof lines / sizeof *lines; i++)
             if (json_value(body, lines[i].name, text, sizeof text) && strcmp(text, "null")) printf("%-12s %s%s\n", lines[i].shown, text, lines[i].unit);
-        if (json_value(body, "newer_version", text, sizeof text) && strcmp(text, "null")) printf("%-12s version %s is out: https://" VY_RELEASES "\n", "news", text);
         if (json_value(body, "kernels_total", size, sizeof size) && atof(size) > 0 && json_value(body, "kernels_made", more, sizeof more))
             printf("%-12s %s of %s programs for the GPU are ready, which happens once\n", "first start", more, size);
         if (json_value(body, "reading_total", size, sizeof size) && atof(size) > 0 && json_value(body, "reading_tokens", more, sizeof more)) {
@@ -590,7 +588,7 @@ int cmd_ps5(int argc, char **argv) {
             snprintf(path + strlen(path), sizeof path - strlen(path), "="), add_query(path, sizeof path, value);
         }
         if (!(body = control(&c, first ? "POST" : "GET", path))) return 1;
-        static const char *const names[] = {"longest_context", "kv_type", "drafts", "tools", "scratch_limit_gib", "auto_load", "default_model", "updates"};
+        static const char *const names[] = {"longest_context", "kv_type", "drafts", "tools", "scratch_limit_gib", "auto_load", "default_model"};
         for (size_t i = 0; i < sizeof names / sizeof *names; i++) printf("%-18s %s\n", names[i], json_value(body, names[i], text, sizeof text) ? text : "-");
     } else if (!strcmp(what, "log")) {
         if (first && strcmp(first, "app") && strcmp(first, "engine")) { fprintf(stderr, "veyra ps5 log: app or engine\n"); return 2; }
@@ -615,48 +613,13 @@ int cmd_ps5(int argc, char **argv) {
 
 /* ----------------------------------------------------------- the version */
 
-/* The newest version there is, asked with curl: this program speaks no HTTPS itself. */
-static bool newest_version(char out[32]) {
-    const char *url = getenv("VEYRA_RELEASES"); /* for the tests */
-    if (!url || strspn(url, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:/._-") != strlen(url)) url = VY_NEWEST_VERSION;
-    char command[512];
-    snprintf(command, sizeof command, "curl -fsSL --max-time 10 -A veyra/" VEYRA_VERSION " %s", url);
-    FILE *f = popen(command, "r");
-    if (!f) return false;
-    static char answer[1 << 18];
-    const size_t n = fread(answer, 1, sizeof answer - 1, f);
-    answer[n] = '\0';
-    return !pclose(f) && json_value(answer, "tag_name", out, 32) && strspn(out, "v0123456789.") == strlen(out);
-}
-
-/* Whether there is a newer one it looks up only if it may. It asks for that once, and only a person at a terminal. */
 int cmd_version(int argc, char **argv) {
-    char may[16], line[16], newest[32], path[PATH_ROOM];
     if (argc > 1) {
         const bool help = !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h");
-        fputs("Usage: veyra version\n\n"
-              "The first time it asks whether it may look for a newer version at github.com, each time you type it. The answer is\n"
-              "kept as updates = yes or no below [client] in veyra.conf. Nothing is looked up without a yes, or in a script.\n", help ? stdout : stderr);
+        fputs("Usage: veyra version\n", help ? stdout : stderr);
         return help ? 0 : 2;
     }
     puts("veyra " VEYRA_VERSION);
-    fflush(stdout);
-    if (!isatty(0) || !isatty(1)) return 0;
-    client_setting("updates", may, sizeof may);
-    if (!may[0]) {
-        printf("\nMay it look for a newer version at github.com each time you type this? GitHub sees your network address\n"
-               "and this version, as with every visit there. Nothing is installed. The question comes once. [y/N] ");
-        fflush(stdout);
-        if (!fgets(line, sizeof line, stdin)) { puts(""); return 0; }
-        snprintf(may, sizeof may, "%s", *line == 'y' || *line == 'Y' ? "yes" : "no");
-        if (!save_client((struct setting[]){{"updates", may}}, 1)) return 1;
-        settings_path(path);
-        printf("Kept in %s\n", path);
-    }
-    if (strcmp(may, "yes")) return 0;
-    if (!newest_version(newest)) fprintf(stderr, "veyra: no answer about newer versions. This needs the program curl, and github.com\n");
-    else if (vy_newer(newest, VEYRA_VERSION)) printf("Version %s is out: https://" VY_RELEASES "\n", newest + (*newest == 'v'));
-    else puts("This is the newest version");
     return 0;
 }
 

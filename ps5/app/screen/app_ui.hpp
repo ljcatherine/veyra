@@ -88,7 +88,7 @@ class Ui {
         std::string title, body, note, yes, no, third;
         Request on_yes, on_third;
         int  on_no = 0;           // 1: storage_app
-        bool open = false, seen = false, klog = false, updates = false;
+        bool open = false, seen = false, klog = false, updates = false, code = false;  // code: the QR code of star_code.hpp
     };
     struct Keyboard { bool open = false, shift = false, symbols = false, search = false; int row = 1, col = 4; std::string text; size_t at = 0; };
     struct Line { enum Kind { text, head, code, gap, quiet } kind; std::string s; };

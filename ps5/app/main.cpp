@@ -77,7 +77,6 @@
 #include "../../engine/src/vy_status.h"
 extern "C" {
 #include "../../engine/src/vy_files.h"
-#include "../../engine/src/vy_newer.h"
 }
 
 int  llama_server(int argc, char ** argv);
@@ -1213,11 +1212,14 @@ int main(int, char **) {
         Live live = stats.snapshot();
         live.newer = newer;
         if (ready && n % 30 == 0) {
-            updates.tick(models.settings.updates, now / 1e6);
-            if (const std::string v = updates.newer(); v != newer) {
-                newer = v;
-                if (engine_only && !v.empty()) {  // it has no screen to say so
-                    notify(("Veyra Engine: version " + v + " is out. See " VY_RELEASES).c_str());
+            if (!engine_only) {
+                updates.tick(models.settings.updates, now / 1e6);
+                newer = updates.newer();
+                if (!newer.empty() && newer != models.settings.updates_told) {  // once; the menu goes on showing it
+                    notify(("Veyra " + newer + " is out. Get it at " + kSite).c_str());
+                    models.settings.updates_told = newer;
+                    save_settings(kSettings.c_str(), models.settings);
+                    screen.set_settings(models.settings);
                 }
             }
             control.publish(live, models.rows);

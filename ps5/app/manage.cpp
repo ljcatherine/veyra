@@ -97,7 +97,7 @@ std::string Manage::take_delete() { std::lock_guard<std::mutex> lock(mutex_); re
 std::string Manage::settings_json() const {
     const Settings & s = wanted_ ? *wanted_ : settings_;
     return text_of({ { "longest_context", s.ctx_cap }, { "kv_type", s.kv_type }, { "drafts", s.drafts }, { "tools", s.tools },
-                     { "scratch_limit_gib", s.scratch_limit_gib }, { "auto_load", s.auto_load }, { "updates", s.updates },
+                     { "scratch_limit_gib", s.scratch_limit_gib }, { "auto_load", s.auto_load },
                      { "default_model", s.default_model.empty() ? std::string() : Control::model_id(s.default_model) } });
 }
 
@@ -111,7 +111,6 @@ Manage::Reply Manage::change_settings(const std::map<std::string, std::string> &
         else if (name == "drafts") ok = on_off(value, &s.drafts);
         else if (name == "tools") ok = on_off(value, &s.tools);
         else if (name == "auto_load") ok = on_off(value, &s.auto_load);
-        else if (name == "updates") ok = on_off(value, &s.updates), s.updates_asked = true;
         else if (name == "kv_type") ok = value == "auto" || value == "f16" || value == "q8_0" || value == "q4_0", s.kv_type = value;
         else if (name == "default_model") {
             // By its id, like everything here: a caller never names a path.

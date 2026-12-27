@@ -459,7 +459,7 @@ void Control::handle(int fd) {
         }
         if (path == "/v1/control/status" && method == "GET") {
             const bool ready = live_.state == ServerState::ready || live_.state == ServerState::generating;
-            reply(200, "{\"version\":" + json_string(VEYRA_APP_VERSION) + ",\"newer_version\":" + (live_.newer.empty() ? "null" : json_string(live_.newer)) +
+            reply(200, "{\"version\":" + json_string(VEYRA_APP_VERSION) +
                 ",\"state\":" + json_string(restart_failed_ ? "restart_failed" : (switching_ ? "switching" : state_name(live_.state))) +
                 ",\"model_id\":" + json_string(live_.model_file.empty() ? "" : model_id(live_.model_file)) +
                 ",\"model\":" + json_string(live_.model_label) +

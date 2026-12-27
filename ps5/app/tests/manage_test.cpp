@@ -4,7 +4,7 @@
 #include "fake_hub.hpp"
 #include "manage.hpp"
 #include "updates.hpp"
-#include "vy_newer.h"
+#include "screen/star_code.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -37,18 +37,40 @@ static std::string over_http(unsigned short port, const std::string & line) {
     return all;
 }
 
-// Whether there is a newer version: asked only if it may, once a day, and an hour after GitHub did not answer.
+// What a phone reads in the code of the star button. Its first bytes are the text; the correction behind them is not checked.
+static std::string star_address() {
+    using ui::kStarCode, ui::star_dot;
+    std::vector<int> bits;
+    bool up = true;
+    for (int right = kStarCode - 1; right > 0; right -= 2, up = !up) {
+        if (right == 6) right--;  // the column of the timing dots
+        for (int i = 0; i < kStarCode; i++)
+            for (int at : { right, right - 1 }) {
+                const int row = up ? kStarCode - 1 - i : i;
+                const bool corner = (row < 9 && (at < 9 || at > 20)) || (row > 20 && at < 9), mark = std::abs(row - 22) < 3 && std::abs(at - 22) < 3;
+                if (!corner && !mark && row != 6) bits.push_back(star_dot(row, at) != (((row + at) % 2 + row * at % 3) % 2 == 0));
+            }
+    }
+    size_t next = 0;
+    const auto read = [&](int count) { int v = 0; while (count--) v = v * 2 + bits.at(next++); return v; };
+    std::string text;
+    if (read(4) == 4) for (int n = read(8); n--;) text += (char) read(8);
+    return text;
+}
+
+// Whether there is a newer version: asked only if it may, once a day, and an hour after the site did not answer.
 static void test_updates() {
-    assert(vy_newer("v1.10.0", "1.9.9") && vy_newer("2.0", "1.9.9") && !vy_newer("1.2.0", "1.2.0") && !vy_newer("1.1.9", "1.2.0") && !vy_newer("nightly", "1.2.0"));
-    const auto answer = [](const std::string & tag) { return "{\"tag_name\": \"" + tag + "\", \"name\": \"Veyra\"}"; };
-    assert(newer_version(answer("v99.1.0"), "1.2.0") == "99.1.0" && newer_version(answer("v1.2.0"), "1.2.0").empty() && newer_version(answer("9.9 <b>"), "1.2.0").empty());
-    assert(newer_version("", "1.2.0").empty() && newer_version("[]", "1.2.0").empty() && newer_version("{\"tag_name\":5}", "1.2.0").empty());
+    const auto newer = [](const std::string & v, const std::string & ours) { return !newer_version("{\"version\": \"" + v + "\"}", ours).empty(); };
+    assert(newer("1.10.0", "1.9.9") && newer("2.0", "1.9.9") && !newer("1.2.0", "1.2.0") && !newer("1.1.9", "1.2.0") && !newer("nightly", "1.2.0"));
+    const auto answer = [](const std::string & v) { return "{\"version\": \"" + v + "\", \"date\": \"2099-01-01\", \"files\": {}}"; };
+    assert(newer_version(answer("99.1.0"), "1.2.0") == "99.1.0" && newer_version(answer("9.9 <b>"), "1.2.0").empty());
+    assert(newer_version("", "1.2.0").empty() && newer_version("[]", "1.2.0").empty() && newer_version("{\"version\":5}", "1.2.0").empty());
 
     Updates updates;
     const auto asked = [] {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         std::lock_guard<std::mutex> hold(fake::lock);
-        return std::count(fake::asked.begin(), fake::asked.end(), std::string(VY_NEWEST_VERSION));
+        return std::count(fake::asked.begin(), fake::asked.end(), std::string(kNewest));
     };
     updates.tick(false, 100);
     assert(asked() == 0);
@@ -56,7 +78,7 @@ static void test_updates() {
     assert(asked() == 1 && updates.newer().empty());
     updates.tick(true, 200), updates.tick(true, 3700);
     assert(asked() == 1);
-    fake::pages[VY_NEWEST_VERSION] = answer("v99.1.0");
+    fake::pages[kNewest] = answer("99.1.0");
     updates.tick(true, 3900);
     assert(asked() == 2 && updates.newer() == "99.1.0");
     updates.tick(true, 3900 + 23 * 3600);
@@ -68,6 +90,7 @@ static void test_updates() {
 }
 
 int main() {
+    assert(star_address() == "https://github.com/ljcatherine/veyra");
     test_updates();
     const auto folder = std::filesystem::current_path() / "models";
     Market market;
@@ -104,14 +127,14 @@ int main() {
 
     // Settings: a change waits for the main thread, and is all or nothing.
     assert(json::parse(ask("GET", "settings")->second)["longest_context"] == 524288);
-    auto r = ask("POST", "settings", "longest_context=131072&drafts=off&updates=on&default_model=" + id);
+    auto r = ask("POST", "settings", "longest_context=131072&drafts=off&default_model=" + id);
     assert(r->first == 200 && json::parse(r->second)["drafts"] == false && json::parse(r->second)["default_model"] == id);
     for (const char * bad : { "longest_context=12", "longest_context=9999999", "longest_context=1e5", "kv_type=f32", "drafts=maybe", "default_model=/etc/passwd",
                               "download_dir=/data", "kv_type=q4_0&nothing=1", "scratch_limit_gib=-1" }) {
         assert(ask("POST", "settings", bad)->first == 400);
     }
     const auto wanted = manage.take_settings();
-    assert(wanted && wanted->ctx_cap == 131072 && !wanted->drafts && wanted->kv_type == "auto" && wanted->default_model == row.file && wanted->updates && wanted->updates_asked);
+    assert(wanted && wanted->ctx_cap == 131072 && !wanted->drafts && wanted->kv_type == "auto" && wanted->default_model == row.file);
     assert(wanted->download_dir == settings.download_dir && !manage.take_settings());
 
     // One question each.

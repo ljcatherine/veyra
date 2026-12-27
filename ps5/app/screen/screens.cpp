@@ -3,7 +3,8 @@
 #include "screen/app_ui.hpp"
 #include "screen/rows.hpp"
 #include "version.hpp"
-#include "vy_newer.h"
+#include "screen/star_code.hpp"
+#include "updates.hpp"
 
 #include <cmath>
 #include <ctime>
@@ -208,7 +209,7 @@ void Ui::draw_hints(DrawList & l) const {
         case Page::connect: if (id == 2) h = { { B::cross, key_shown_ ? "Hide the key" : "Show the key" } }; break;
         case Page::log: h = { id == 4 ? hui::ui::Hint{ B::right_stick, "Scroll" } : hui::ui::Hint{ B::cross, id == 1 ? "Create" : "Change" } }; break;
         case Page::settings: h = { { B::cross, "Change" } }; break;
-        case Page::about: h = { { B::cross, "Play" } }; break;
+        case Page::about: h = { { B::cross, id == 1 ? "Show the code" : "Play" } }; break;
         default: break;
     }
     if (!rail_ && !(page_ == Page::discover && id >= kFile)) h.push_back({ B::circle, "Menu" });  // back to the models there
@@ -774,7 +775,7 @@ void Ui::draw_about(DrawList & l) const {
     float at = y + 250;
     const auto row = [&](const char * k, const std::string & v) { text(l, f_.regular, k, x, at, 23, kMuted), text(l, f_.semibold, v, x + 300, at, 23, kInk), at += 46; };
     row("Version", VEYRA_APP_VERSION);
-    if (!live_.newer.empty()) row("Newest version", live_.newer + ", at " VY_RELEASES);
+    if (!live_.newer.empty()) row("Newest version", live_.newer + ", at " + kSite);
     row("Made by", "ljcatherine");
     row("Source", "github.com/ljcatherine/veyra");
     row("Running", duration(live_.uptime_s));
@@ -787,9 +788,11 @@ void Ui::draw_about(DrawList & l) const {
         "Typefaces Inter, Montserrat and DejaVu Sans Mono. Every licence is in the app's folder and its source.",
     };
     for (const char * c : credits) text(l, f_.regular, c, x, at, 22, kMuted), at += 38;
-    const Rect b{ x, y + 740, 360, 72 };
-    panel(l, b, true);
-    text(l, f_.semibold, "Play the startup again", b.cx(), b.y + 45, 23, kInk, Align::center);
+    for (const char * s : { "Star on GitHub", "Play the startup again" }) {
+        const Rect b{ x + (*s == 'S' ? 0.0f : 384.0f), y + 740, 360, 72 };
+        panel(l, b, true);
+        text(l, f_.semibold, s, b.cx(), b.y + 45, 23, kInk, Align::center);
+    }
 }
 
 // ---- over the pages -------------------------------------------------------------------------------------------------
@@ -797,10 +800,11 @@ void Ui::draw_about(DrawList & l) const {
 void Ui::draw_dialog(DrawList & l, std::uint32_t glass) const {
     l.glass(glass, { 0, 0, 1920, 1080 }, 0, Color::rgb(0xFFFFFF)), l.rounded_rect({ 0, 0, 1920, 1080 }, 0, kObsidian.with_alpha(0.7f));
     const Dialog & d = dialog_;
-    const float w = 960, x = 960 - w / 2;
-    const auto lines = f_.regular.font->wrap(d.body, 25, w - 112);
-    const auto notes = d.note.empty() ? std::vector<std::string>{} : f_.regular.font->wrap(d.note, 22, w - 112);
-    const float h = 236 + 37 * (float) lines.size() + (notes.empty() ? 0 : 18 + 32 * (float) notes.size());
+    constexpr float kCell = 11, kCode = kCell * (kStarCode + 8);  // a QR code has four dots of white around it
+    const float w = d.code ? 1080 : 960, x = 960 - w / 2, room = w - 112 - (d.code ? kCode + 48 : 0);
+    const auto lines = f_.regular.font->wrap(d.body, 25, room);
+    const auto notes = d.note.empty() ? std::vector<std::string>{} : f_.regular.font->wrap(d.note, 22, room);
+    const float h = std::max(d.code ? kCode + 112 : 0, 236 + 37 * (float) lines.size() + (notes.empty() ? 0 : 18 + 32 * (float) notes.size()));
     const Rect r{ x, 540 - h / 2, w, h };
     l.shadow({ r.x, r.y + 14, r.w, r.h }, 22, 50, Color{ 0, 0, 0, 0.5f });
     l.bordered_rect(r, 22, kPanel, 1.5f, kEdge);
@@ -808,6 +812,15 @@ void Ui::draw_dialog(DrawList & l, std::uint32_t glass) const {
     float at = r.y + 128;
     for (const auto & s : lines) text(l, f_.regular, s, x + 56, at, 25, kMuted), at += 37;
     for (const auto & s : notes) text(l, f_.regular, s, x + 56, at + 14, 22, kFaint), at += 32;
+    if (d.code) {
+        const Rect c{ x + w - 56 - kCode, std::round(r.y + 56), kCode, kCode };
+        l.rounded_rect(c, 14, Color::rgb(0xFFFFFF));
+        for (int row = 0; row < kStarCode; row++)
+            for (int at = 0, end; at < kStarCode; at = end + 1) {  // a run of dark dots at a time
+                for (end = at; end < kStarCode && star_dot(row, end); end++) {}
+                if (end > at) l.rounded_rect({ c.x + kCell * (float) (at + 4), c.y + kCell * (float) (row + 4), kCell * (float) (end - at), kCell }, 0, Color::rgb(0x000000));
+            }
+    }
     std::vector<hui::ui::Hint> hints;
     if (!d.yes.empty()) hints.push_back({ Button::cross, d.yes.c_str() });
     if (!d.third.empty()) hints.push_back({ Button::triangle, d.third.c_str() });
