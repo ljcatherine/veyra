@@ -1,0 +1,92 @@
+diff --git a/common/log.cpp b/common/log.cpp
+--- a/common/log.cpp
++++ b/common/log.cpp
+@@ -75,6 +75,16 @@
+     }
+ }
+ 
++// PS5: after two minutes of answers, each small write took up to a second
++// instead of 0.7 ms, and an answer that waits for the full queue stood still.
++// So lines are put together and written once a second, only to the log file if
++// there is one. Where the drive cannot follow, lines are lost and not the time.
++#if defined(__PROSPERO__)
++static constexpr bool LOG_SPARSE = true;
++#else
++static constexpr bool LOG_SPARSE = false;
++#endif
++
+ struct common_log_entry {
+     enum ggml_log_level level {GGML_LOG_LEVEL_INFO};
+ 
+@@ -154,7 +164,9 @@
+ 
+         fprintf(fcur, "%.*s%s%s", (int) end, msg.data(), reset ? g_col[COMMON_LOG_COL_DEFAULT] : "", msg.data() + end);
+ 
+-        fflush(fcur);
++        if (!LOG_SPARSE || !file) {
++            fflush(fcur);
++        }
+     }
+ };
+ 
+@@ -207,7 +219,7 @@
+     bool print_entry(const common_log_entry & e) const {
+         if (e.is_end) return true;
+ 
+-        if (stdo) {
++        if (stdo && !(LOG_SPARSE && file)) {
+             e.print();
+         }
+         if (file) {
+@@ -240,9 +252,9 @@
+         std::unique_lock<std::mutex> lock(mtx);
+ 
+         // block if the queue is full
+-        cv_full.wait(lock, [this]() { return !running || !is_full(); });
++        cv_full.wait(lock, [this]() { return !running || !is_full() || LOG_SPARSE; });
+ 
+-        if (!running) {
++        if (!running || is_full()) {
+             // discard messages while the worker thread is paused
+             return;
+         }
+@@ -307,9 +319,9 @@
+         std::unique_lock<std::mutex> lock(mtx);
+ 
+         // block if the queue is full
+-        cv_full.wait(lock, [this]() { return !running || !is_full(); });
++        cv_full.wait(lock, [this]() { return !running || !is_full() || LOG_SPARSE; });
+ 
+-        if (!running) {
++        if (!running || is_full()) {
+             // discard messages while the worker thread is paused
+             return;
+         }
+@@ -358,6 +370,17 @@
+                 head = next_head;
+                 cv_full.notify_all();
+ 
++                if (LOG_SPARSE && file) {
++                    lock.unlock();
++                    fflush(file);
++                    lock.lock();
++                    if (!stop) {
++                        cv_new.wait_for(lock, std::chrono::seconds(1), [this]() {
++                            return !running || (tail + queue.size() - head) % queue.size() > queue.size() / 2;
++                        });
++                    }
++                }
++
+                 if (stop) {
+                     break;
+                 }
+@@ -397,6 +420,9 @@
+ 
+         if (path) {
+             file = fopen(path, "w");
++            if (LOG_SPARSE && file) {
++                setvbuf(file, nullptr, _IOFBF, 64 * 1024);
++            }
+         } else {
+             file = nullptr;
+         }

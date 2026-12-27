@@ -4,7 +4,7 @@
 set -euo pipefail
 here="$(cd -- "$(dirname -- "$0")" && pwd)"; set -- "$here"/*.patch
 W=${VEYRA_WORK:-$HOME/veyra-ps5build/work}; V=$W/src/PS5_Vulkan/.deps; B=$V/work/radv-build-ps5-release; O=$W/radv-veyra
-mkdir -p $O/src $O/lib; cd $O/src
+mkdir -p $O/src $O/lib; cd $O/src; find . -type f -delete  # nothing stays of a patch that is gone
 for p in "$@"; do for f in $(grep '^+++ b/' "$p" | sed 's|^+++ b/||'); do [ -f "$f.kept" ] || { mkdir -p $(dirname $f); cp $V/work/radv-src/$f $f.kept; }; cp $f.kept $f; done; done
 for p in "$@"; do patch -p1 --no-backup-if-mismatch < "$p"; done
 cp $V/native/radv-release/lib/libvulkan_radeon.ps5.a $O/lib/; ln -sfn $V/native/radv-release/include $O/include

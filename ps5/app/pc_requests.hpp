@@ -51,7 +51,7 @@ class PcRequests {
     }
 
   private:
-    static constexpr std::array<std::string_view, 11> kNames = { "quit", "press", "screenshot", "load", "unload", "debug-report", "say", "fetch", "bench-write", "search", "pace" };
+    static constexpr std::array<std::string_view, 12> kNames = { "quit", "press", "screenshot", "load", "unload", "debug-report", "say", "fetch", "bench-write", "bench-log", "search", "pace" };
 
     // Reads and removes a file, unless the last request of this name still waits.
     void look(size_t i) {

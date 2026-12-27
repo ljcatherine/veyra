@@ -933,7 +933,7 @@ int main(int, char **) {
     mkdir(kDir.c_str(), 0777);
     mkdir(kModels.c_str(), 0777);
     // stdout and stderr to a file the PC can fetch over FTP.
-    if (std::freopen(kLog.c_str(), "w", stdout) != nullptr) {
+    if (std::freopen(kLog.c_str(), "w", stdout) != nullptr && std::freopen(kLog.c_str(), "a", stdout) != nullptr) {  // "a": two write to it
         setvbuf(stdout, nullptr, _IOLBF, 0);
     }
     if (std::freopen(kLog.c_str(), "a", stderr) != nullptr) {
@@ -1376,6 +1376,8 @@ int main(int, char **) {
                 std::thread(probe_fetch, u, kDir).detach();
             } else if (std::string w = asked("bench-write"); !w.empty()) {
                 std::thread(probe_write, w, kDir).detach();
+            } else if (std::string l = asked("bench-log"); !l.empty()) {
+                std::thread(probe_log, l, kDir).detach();
             } else if (std::string q = asked("search"); !q.empty()) {
                 market.search(q == "-" ? std::string() : q);  // a query typed on the PC
             } else if (!asked("pace").empty()) {

@@ -84,6 +84,45 @@ void probe_fetch(std::string url, const std::string & folder) {
                 r.seconds > 0 ? r.bytes / 1e6 / r.seconds : 0.0, r.error.empty() ? "" : ", ", r.error.c_str());
 }
 
+void probe_log(const std::string & what, const std::string & folder) {
+    double each = 0;
+    int    seconds = 0, bytes = 0, at = 0, n = 0;
+    const std::string name = folder + "/log-probe";
+    const int fd = open(name.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    std::vector<char> line(65536, '.');
+    line[0] = '\n';
+    off_t end = 0;
+    for (uint64_t all = 0; std::sscanf(what.c_str() + at, "%lf %d %d %n", &each, &seconds, &bytes, &n) == 3 && each > 0 && bytes && std::abs(bytes) <= 65536; at += n) {
+        const size_t one = (size_t) std::abs(bytes);
+        std::string  means, longests;
+        const auto t0 = Clock::now();
+        fcntl(fd, F_SETFL, seconds < 0 ? O_APPEND : 0);
+        while (since(t0) < std::abs(seconds)) {
+            double sum = 0, longest = 0;
+            int    count = 0;
+            for (const auto t = Clock::now(); since(t) < std::abs(seconds) / 12.0;) {
+                const auto w = Clock::now();
+                const off_t place = bytes > 0 ? 0 : all % 2 << 20;  // in turns at two places, a MiB apart
+                if (pwrite(fd, line.data(), one, place + (off_t) (end += one)) != (ssize_t) one) {
+                    std::printf("veyra: bench-log: %s\n", strerror(errno));
+                }
+                const double s = since(w);
+                sum += s, longest = std::max(longest, s), count++, all++;
+                if (s < 1 / each) {
+                    std::this_thread::sleep_for(std::chrono::duration<double>(1 / each - s));
+                }
+            }
+            char text[32];
+            std::snprintf(text, sizeof(text), " %.2f", sum / count * 1000), means += text;
+            std::snprintf(text, sizeof(text), " %.0f", longest * 1000), longests += text;
+        }
+        std::printf("veyra: bench-log %g a second, %d bytes, %d s, %llu writes so far. ms a write:%s; longest:%s\n", each, bytes, seconds, (unsigned long long) all, means.c_str(), longests.c_str());
+    }
+    close(fd);
+    unlink(name.c_str());
+    std::printf("veyra: bench-log done\n");
+}
+
 void probe_write(std::string what, const std::string & folder) {
     char mode[8] = "", source[512] = "";
     int  mib = 0, chunk_kib = 0, sync_mib = 0, threads = 1;

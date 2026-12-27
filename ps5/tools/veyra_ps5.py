@@ -14,6 +14,7 @@
   report | pace | search WORDS
   fetch ADDRESS     how fast the console downloads, in app.log: "8 45 https://..." counts for 45 s over 8 connections
   bench-write HOW   how the drive takes writes, in app.log: "s 4096 8192 512", see ps5/app/probes.hpp
+  bench-log HOW     the same for a log's small writes: "10 300 100 1 120 100"
 
 HOST may be the environment variable PS5_HOST instead. The app is asked to end and never killed: killing a title that is
 drawing has been followed by consoles that stopped answering. Needs an FTP server (port 2121) and elfldr (port 9021).
@@ -162,13 +163,13 @@ def end(console):
 
 def main():
     args = sys.argv[1:]
-    known = "deploy copy launch quit cycle press screenshot say load unload log key report pace search fetch bench-write".split()
+    known = "deploy copy launch quit cycle press screenshot say load unload log key report pace search fetch bench-write bench-log".split()
     if args and args[0] in known and os.environ.get("PS5_HOST"):
         args.insert(0, os.environ["PS5_HOST"])
     if len(args) < 2 or args[1] not in known:
         sys.exit(__doc__)
     console, command, rest = Console(args[0]), args[1], args[2:]
-    if command in ("deploy", "copy", "launch", "cycle", "press", "screenshot", "say", "load", "key", "search", "fetch", "bench-write") and not rest:
+    if command in ("deploy", "copy", "launch", "cycle", "press", "screenshot", "say", "load", "key", "search", "fetch", "bench-write", "bench-log") and not rest:
         sys.exit(__doc__)
     taken = True
     if command == "deploy":
@@ -215,7 +216,7 @@ def main():
         with os.fdopen(file, "wb") as f:
             f.write(console.read(f"{HOME}/api-key"))
         print(f"saved in {rest[0]}")
-    elif command in ("say", "load", "search", "fetch", "bench-write"):
+    elif command in ("say", "load", "search", "fetch", "bench-write", "bench-log"):
         taken = console.ask(command, " ".join(rest))
     else:
         taken = console.ask({"report": "debug-report"}.get(command, command))

@@ -1,4 +1,4 @@
-// Measurements of the console that a computer can ask for (ps5/tools/veyra_ps5.py fetch and bench-write). The results go
+// Measurements of the console that a computer can ask for (ps5/tools/veyra_ps5.py fetch, bench-write and bench-log). The results go
 // to app.log.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -22,5 +22,10 @@ void probe_fetch(std::string what, const std::string & folder);
 // or - for none. The bytes go into files of 512 MiB. SYNC_MIB: fsync after so many MiB. READ: a file to read at the same
 // time, as much as is written. While it runs a second thread makes and deletes a small file, and says how long that took.
 void probe_write(std::string what, const std::string & folder);
+
+// How the drive takes many small writes, like a log's: "EACH SECONDS BYTES ..." appends so many bytes so many times a second,
+// for so long, and then does what the next three numbers say. With a minus before BYTES it writes in turns at two
+// places, with one before SECONDS the file is open for appending.
+void probe_log(const std::string & what, const std::string & folder);
 
 }  // namespace veyra

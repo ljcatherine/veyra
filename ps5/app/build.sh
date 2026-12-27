@@ -67,9 +67,9 @@ if [[ $(cat "$cache/llama.stamp" 2> /dev/null) != "$stamp" ]]; then
 fi
 
 # The screen: ps5-opengl (EGL, OpenGL 4.6) is a Mesa of its own, and shares thousands of symbol names with RADV's. Linked
-# into one object with only the GL and EGL functions left global, the two never meet.
+# into one object with only the GL and EGL functions left global, the two never meet. What it prints goes through gl_log.c.
 gl=$cache/gl/gl_api.o
-if [[ ! -f $gl || $glsdk/lib/libPS5OpenGL.a -nt $gl ]]; then
+if [[ ! -f $gl || $glsdk/lib/libPS5OpenGL.a -nt $gl || $app/gl_log.c -nt $gl ]]; then
     gllibs=()
     for l in $(sed -n '/GROUP (/,/)/p' "$glsdk/lib/libPS5OpenGL.a" | grep -oE 'lib[a-z0-9_.]+\.a'); do gllibs+=("$glsdk/lib/$l"); done
     "$sdk/bin/llvm-nm" --defined-only -g "$glsdk"/lib/lib{ps5_opengl_core33,glapi_bridge,glapi}.a 2> /dev/null |
@@ -77,7 +77,8 @@ if [[ ! -f $gl || $glsdk/lib/libPS5OpenGL.a -nt $gl ]]; then
     us=()
     while read -r name; do us+=(-u "$name"); done < "$cache/gl/api.txt"
     "$sdk/bin/ld.lld" -r "${us[@]}" -u ps5_agc_gate2_run --start-group "${gllibs[@]}" --end-group -o "$cache/gl/all.o"
-    "$sdk/bin/llvm-objcopy" --keep-global-symbols="$cache/gl/api.txt" "$cache/gl/all.o" "$gl"
+    "$sdk/bin/llvm-objcopy" --keep-global-symbols="$cache/gl/api.txt" --redefine-sym printf=veyra_gl_printf \
+        --redefine-sym fprintf=veyra_gl_fprintf "$cache/gl/all.o" "$gl"
     rm -f "$cache/gl/all.o"
 fi
 
@@ -134,13 +135,14 @@ for f in display stats screen/app_ui screen/screens screen/startup screen/theme;
 done
 cc -I "$llama/vendor/hash" -c "$llama/vendor/hash/sha256/sha256.c" -o "$obj/sha256.o" & pids+=($!)
 cc -c "$app/compat_app.c" -o "$obj/compat_app.o" & pids+=($!)
+cc -Wall -Wextra -c "$app/gl_log.c" -o "$obj/gl_log.o" & pids+=($!)
 cxx -fno-exceptions -fno-rtti -c "$vk/tooling/native/app_crt.cpp" -o "$obj/app_crt.o" & pids+=($!)
 cxx -c "$app/cpp_runtime.cpp" -o "$obj/app_cpp_runtime.o" & pids+=($!)
 for p in "${pids[@]}"; do wait "$p"; done
 # In archives, so that --exclude-libs keeps their names local: the SDK's stub modules define some of the same ones, and
 # lld would otherwise export ours to interpose them, which the title converter refuses.
 rm -f "$obj"/lib*.a
-"$sdk/bin/llvm-ar" rcs "$obj/libcompat.a" "$obj/compat_app.o"
+"$sdk/bin/llvm-ar" rcs "$obj/libcompat.a" "$obj/compat_app.o" "$obj/gl_log.o"
 "$sdk/bin/llvm-ar" rcs "$obj/libgl.a" "$gl"
 "$sdk/bin/llvm-ar" rcs "$obj/libkit.a" "${kit_objects[@]}"
 "$sdk/bin/llvm-ar" rcs "$obj/libengine.a" "$obj/engine.o"
