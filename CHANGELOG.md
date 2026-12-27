@@ -29,7 +29,8 @@ Qwen4 and its variants go straight onto the console: no computer, no preparation
   second for them. Before, some were made in the middle of an answer.
 - More memory stays free while the model writes, so Qwen4 at 3 bits (UD-IQ3_XXS) writes 3 to 6 % slower than with 1.1.0: 51, 54
   and 65 tokens per second. The faster variants more than make up for it.
-- `benchmarks/speed.py` counts thinking as text. It gave too high a speed for models that think.
+- `benchmarks/speed.py` counts the time a model thinks, also when the server hides it. It gave too high a speed for such
+  models.
 
 ### Fixed
 

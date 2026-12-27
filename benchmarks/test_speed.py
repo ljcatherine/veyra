@@ -9,13 +9,13 @@ import speed
 
 
 class Speed(unittest.TestCase):
-    def test_thinking_counts_as_text(self):
+    def test_all_thinking_counts(self):
         class Slow(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 self.rfile.read(int(self.headers["Content-Length"]))
                 self.send_response(200)
                 self.end_headers()
-                for delta in ({"role": "assistant"}, {"reasoning_content": "Hm"}, {"reasoning_content": "so"}, {"content": "Yes"}):
+                for delta in ({"role": "assistant"}, {"reasoning_content": "Hm"}, {"content": "Yes"}, {"content": "."}):
                     self.say({"choices": [{"delta": delta}]})
                     time.sleep(0.2)
                 self.say({"choices": [], "usage": {"completion_tokens": 40}})
@@ -32,7 +32,8 @@ class Speed(unittest.TestCase):
         self.addCleanup(server.shutdown)
         got = speed.ask(f"http://127.0.0.1:{server.server_port}", None, "?", 40)
         self.assertEqual(got["tokens"], 40)
-        self.assertTrue(70 < got["tokens_per_second"] <= 100.5, got)  # 0.4 s from "Hm" to "Yes", not nothing
+        self.assertTrue(45 < got["tokens_per_second"] <= 67, got)  # 0.6 s from the role to the end: thinking may be hidden before "Hm"
+        self.assertTrue(0.2 <= got["first_token_s"] < 0.35, got)
 
 
 if __name__ == "__main__":
