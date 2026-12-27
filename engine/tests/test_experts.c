@@ -10,7 +10,6 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include <fcntl.h>
 #include <pthread.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -179,13 +178,14 @@ static struct vy_experts *served;
 static struct vy_pager *asked;
 static int wrong;
 
-/* Too long: who waits for what? */
-static void stuck(int signal) {
-    (void)signal;
+/* It reads some 40 GB, so the drive decides how long it takes: 40 to 160 s here. After 14 minutes: who waits for what? */
+static void *watch(void *unused) {
+    for (int s = 0; s < 840; s++) usleep(999999);
     printf("FAIL still running: %u steps announced, %u passed\n", announced, passed);
     if (asked) vy_pager_report(asked, stdout);
     fflush(stdout);
     _exit(1);
+    return unused;
 }
 
 static void *gpu_main(void *unused) {
@@ -252,7 +252,8 @@ static double seconds(void);
 static int random_test(void) {
     uint64_t most, budget = 0;
     const double begin = seconds();
-    signal(SIGALRM, stuck), alarm(840); /* it reads some 40 GB, so the drive decides: 40 to 160 s here */
+    pthread_t watcher;
+    CHECK(!pthread_create(&watcher, NULL, watch, NULL) && !pthread_detach(watcher));
     if (make()) return 1;
     printf("made after %.0f s\n", seconds() - begin);
     CHECK(!vy_experts_open(folder, 999)); /* of another model */
