@@ -454,7 +454,7 @@ std::vector<MarketFile> Market::files_of(const std::string & repo, std::string *
     // What to take first: of a Qwen4 the fastest, which is the smallest; of the others the best that fits, the largest.
     std::stable_sort(files.begin(), files.end(), [&](const MarketFile & a, const MarketFile & b) {
         const bool big = a.fits == 0, model = says_type(a.name);
-        return a.best != b.best ? a.best : model != says_type(b.name) ? model : big != (b.fits == 0) ? !big : big || about.qwen4() ? a.all_bytes() < b.all_bytes() : a.all_bytes() > b.all_bytes();
+        return a.best != b.best ? a.best : model != says_type(b.name) ? model : big != (b.fits == 0) ? !big : big ? a.all_bytes() < b.all_bytes() : about.qwen4() ? a.bytes < b.bytes : a.all_bytes() > b.all_bytes();
     });
     return files;
 }
@@ -1045,7 +1045,8 @@ void Market::fetch(Download & d) {
         return stop_ == 0 && patient;
     };
     std::string error;
-    const bool ok = d.repo.empty() ? file_stream(d.file, from, d.bytes, take, tick, &error) : https_stream(address(d.repo, d.file), from, d.bytes, take, tick, &error);
+    const bool ok = d.repo.empty() ? file_stream(d.file, from, d.bytes, take, tick, &error)
+                                   : https_stream(address(d.repo, d.file), from, d.bytes, take, tick, &error, loaded_ ? 4u << 20 : 8u << 20);
     const std::string broke = vy_pack_why(pack);
     d.mbps = 0;
     if (!ok) {
