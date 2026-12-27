@@ -30,8 +30,8 @@ for f in "$archive" "$tool" "$vk/runtime/libc.prx" "$sdk/bin/prospero-lld" "$gls
     [[ -e $f ]] || { echo "ps5/app: missing $f: run ps5/toolchain/local.sh" >&2; exit 2; }
 done
 mkdir -p "$obj" "$out/stubs" "$cache/gl" "$cache/kit"
-cc() { sh "$app/ps5cc" -march=znver2 -O2 -ffunction-sections -fdata-sections "$@"; }
-cxx() { sh "$app/ps5cxx" -march=znver2 -std=c++20 -O2 -ffunction-sections -fdata-sections -fexceptions -fcxx-exceptions "$@"; }
+cc() { sh "$app/ps5cc" -march=znver2 -O2 -ffile-prefix-map="$root/"= -ffunction-sections -fdata-sections "$@"; }
+cxx() { sh "$app/ps5cxx" -march=znver2 -std=c++20 -O2 -ffile-prefix-map="$root/"= -ffunction-sections -fdata-sections -fexceptions -fcxx-exceptions "$@"; }
 
 # ---- what seldom changes
 
@@ -45,12 +45,13 @@ if [[ ! -f $headers/include/vulkan/vulkan.hpp ]]; then
         "$headers/include" > "$headers/cmake/SPIRV-HeadersConfig.cmake"
 fi
 
-# llama.cpp with our patches, built again when the commit or a patch changes.
-stamp=$({ git -C "$llama" rev-parse HEAD; cat "$app"/patches/llama.cpp/*.patch; } | sha256sum | cut -d' ' -f1)
+# llama.cpp with our patches, built again when the commit, a patch or a flag changes. Its messages name files from its own
+# folder on, not where it was built.
+flags="-DSUBPROCESS_HAVE_CWD=0 -I$headers/include -ffile-prefix-map=$llama/="
+stamp=$({ git -C "$llama" rev-parse HEAD; echo "$flags"; cat "$app"/patches/llama.cpp/*.patch; } | sha256sum | cut -d' ' -f1)
 if [[ $(cat "$cache/llama.stamp" 2> /dev/null) != "$stamp" ]]; then
     git -C "$llama" checkout -q -- .
     for p in "$app"/patches/llama.cpp/*.patch; do git -C "$llama" apply "$p"; done
-    flags="-DSUBPROCESS_HAVE_CWD=0 -I$headers/include"
     # It throws, catches and uses dynamic_cast; the PS5 target turns exceptions and RTTI off by default.
     cmake -S "$llama" -B "$cache/llama" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$app/toolchain.cmake" -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags -fexceptions -fcxx-exceptions -frtti" \
