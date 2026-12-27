@@ -30,7 +30,8 @@ const std::vector<SettingRow> & setting_rows() {
         { "", Set::startup_sound, "Startup sound", "A short chime when the logo comes together." },
         { "", Set::sounds, "Interface sounds", "Quiet clicks and tones while you move." },
         { "", Set::reduced_motion, "Reduced motion", "Pages and highlights change at once, and the startup is a short fade." },
-        { "Support", Set::kernel_log, "Kernel log in debug reports", "Collected while the app runs. It can show network addresses and account IDs." },
+        { "Support", Set::updates, "Tell me about new versions", "Asks github.com for the newest version's number when Veyra opens and once a day. Installs nothing." },
+        { "", Set::kernel_log, "Kernel log in debug reports", "Collected while the app runs. It can show network addresses and account IDs." },
     };
     return rows;
 }
@@ -45,6 +46,7 @@ bool * setting_switch(Settings & s, Set id) {
         case Set::startup_sound: return &s.startup_sound;
         case Set::sounds: return &s.sounds;
         case Set::reduced_motion: return &s.reduced_motion;
+        case Set::updates: return &s.updates;
         case Set::kernel_log: return &s.kernel_log;
         default: return nullptr;
     }
@@ -106,6 +108,15 @@ void Ui::ask_storage(std::string title_id, std::string room, std::string firmwar
     d.note = "Or go on with the app's own space of " + room + ". Deleting the app deletes the models in it.";
     d.yes = "Close Veyra", d.no = "Use the app's own space";
     d.on_yes.kind = Request::storage_hen, d.on_no = 1, d.open = true;
+    dialog_ = std::move(d);
+}
+
+void Ui::ask_updates() {
+    Dialog d;
+    d.title = "Should Veyra tell you about new versions?";
+    d.body = "It would ask github.com for the number of the newest version when it opens and once a day. GitHub sees your network address and this version, as with every visit there. Nothing is installed.";
+    d.note = "This question comes once. The answer can be changed under Settings.";
+    d.yes = "Yes", d.no = "No", d.updates = d.open = true;
     dialog_ = std::move(d);
 }
 
@@ -393,7 +404,22 @@ void Ui::press(int id, Action a) {
     const auto no = [&] { cue_->play(Cue::error), refusal_.trigger(); };
     if (page_ == Page::library) {
         const ModelRow * m = model(id);
+        if (m && square) {
+            if (m->current || !m->own) return refuse();
+            Dialog d;
+            d.title = "Delete this model?", d.body = m->label, d.note = fmt("%.1f GiB on ", m->size_gib) + m->drive + ". This cannot be undone.";
+            d.yes = "Delete", d.no = "Keep it", d.on_yes.kind = Request::delete_model, d.on_yes.path = m->file;
+            return ask(d);
+        }
         if (!m || !cross) return;
+        if (m->whole) {
+            Dialog d;
+            d.title = "Take this model apart?";
+            d.body = "Veyra reads this kind of model in pieces, which it makes from the file. They need as much room as the file does.";
+            d.note = "The file stays. Once the model runs you can delete it here.";
+            d.yes = "Start", d.no = "Cancel", d.on_yes.kind = Request::take_apart, d.on_yes.path = m->file;
+            return ask(d);
+        }
         if (!m->current && !m->fits) return no();
         request_.kind = m->current ? Request::unload : Request::load, request_.path = m->file;
         cue_->play(m->current ? Cue::back : Cue::launch);
@@ -415,7 +441,8 @@ void Ui::press(int id, Action a) {
             }
             if (!cross) return;
             if (file.fits == 0) return no();
-            const double need = (double) file.bytes / 1073741824.0 + 1;  // and 1 GiB to spare, as the download wants
+            const uint64_t table = market_.repos[(size_t) market_.open].qwen4() ? market_.table_bytes : 0;
+            const double need = (double) (file.all_bytes() + table) / 1073741824.0 + 1;  // and 1 GiB to spare, as the download wants
             const Drive * to = nullptr, * other = nullptr;
             for (const auto & d : live_.drives) {
                 if (d.models == settings_.download_dir) to = &d;
@@ -451,7 +478,7 @@ void Ui::press(int id, Action a) {
             r.kind = Request::download_remove, r.repo = i;
             if (d.state == DownloadState::done) { request_ = r, cue_->play(Cue::back); return; }
             Dialog q;
-            q.title = "Cancel this download?", q.body = d.file, q.note = fmt("%.1f GiB that were fetched are deleted.", (double) d.done / 1073741824.0);
+            q.title = "Cancel this download?", q.body = d.name(), q.note = fmt("%.1f GiB that were fetched are deleted.", (double) d.done / 1073741824.0);
             q.yes = "Cancel it", q.no = "Keep it", q.on_yes = r;
             ask(q);
         }
@@ -525,10 +552,12 @@ void Ui::update(const hui::InputFrame & in, float dt, hui::ui::Feedback & feedba
             dialog_.open = false, request_ = d.on_yes, feedback.play(Cue::saved);
             if (d.seen) settings_.debug_report_seen = true;
             if (d.klog) settings_.kernel_log = true;
+            if (d.updates) settings_.updates = settings_.updates_asked = true, request_.kind = Request::settings;
         } else if (in.is_pressed(Action::north) && !d.third.empty()) dialog_.open = false, request_ = d.on_third, feedback.play(Cue::saved);
         else if (in.is_pressed(Action::back)) {
             dialog_.open = false, feedback.play(Cue::modal_close);
             if (d.on_no) request_.kind = Request::storage_app;
+            if (d.updates) settings_.updates_asked = true, request_.kind = Request::settings;
         }
     } else if (!busy() && keys_.open) type(in);
     else if (!busy()) {
@@ -591,6 +620,8 @@ void Ui::update(const hui::InputFrame & in, float dt, hui::ui::Feedback & feedba
         if (!rail_ && it->scrolls) to.y -= s.offset();
         if (!ring_set_ || settings_.reduced_motion) ring_.snap(to), ring_set_ = true;
         ring_.target(to), ring_.update(dt, 26);
+    } else {
+        ring_set_ = false;  // a list on its way
     }
     cue_ = nullptr;
 }

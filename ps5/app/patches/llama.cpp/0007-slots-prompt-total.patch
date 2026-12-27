@@ -1,0 +1,13 @@
+Veyra: /slots also says how long the question at work is, so that the screen can tell how far it is read.
+
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -745,6 +745,7 @@
+         if (ptask) {
+             res["id_task"] = ptask->id;
+             res["n_prompt_tokens"]           = (int32_t) prompt.tokens.size();
++            res["n_prompt_tokens_total"]     = (int32_t) ptask->tokens.size();
+             res["n_prompt_tokens_processed"] = stats.n_prompt_processed;
+             res["n_prompt_tokens_cache"]     = stats.n_prompt_cached;
+             res["params"] = ptask->params.to_json(only_metrics);

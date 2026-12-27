@@ -12,6 +12,8 @@
   log [NAME]        app.log, or engine.log
   key FILE          save the server's key in a file here: veyra connect HOST --key-file FILE
   report | pace | search WORDS
+  fetch ADDRESS     how fast the console downloads, in app.log: "8 45 https://..." counts for 45 s over 8 connections
+  bench-write HOW   how the drive takes writes, in app.log: "s 4096 8192 512", see ps5/app/probes.hpp
 
 HOST may be the environment variable PS5_HOST instead. The app is asked to end and never killed: killing a title that is
 drawing has been followed by consoles that stopped answering. Needs an FTP server (port 2121) and elfldr (port 9021).
@@ -160,13 +162,13 @@ def end(console):
 
 def main():
     args = sys.argv[1:]
-    known = "deploy copy launch quit cycle press screenshot say load unload log key report pace search".split()
+    known = "deploy copy launch quit cycle press screenshot say load unload log key report pace search fetch bench-write".split()
     if args and args[0] in known and os.environ.get("PS5_HOST"):
         args.insert(0, os.environ["PS5_HOST"])
     if len(args) < 2 or args[1] not in known:
         sys.exit(__doc__)
     console, command, rest = Console(args[0]), args[1], args[2:]
-    if command in ("deploy", "copy", "launch", "cycle", "press", "screenshot", "say", "load", "key", "search") and not rest:
+    if command in ("deploy", "copy", "launch", "cycle", "press", "screenshot", "say", "load", "key", "search", "fetch", "bench-write") and not rest:
         sys.exit(__doc__)
     taken = True
     if command == "deploy":
@@ -190,10 +192,22 @@ def main():
             taken = taken and console.ask("press", button)
             time.sleep(0.35)
     elif command == "screenshot":
+        try:
+            console.ftp.delete(f"{HOME}/screen.bmp")  # an older one
+        except ftplib.error_perm:
+            pass
         taken = console.ask("screenshot")
-        time.sleep(1.5)
+        picture = b""
+        for _ in range(20 if taken else 0):  # its header says how long it is, and a busy drive takes a while
+            time.sleep(1.5)
+            try:
+                picture = console.read(f"{HOME}/screen.bmp")
+            except ftplib.error_perm:
+                continue
+            if len(picture) > 6 and len(picture) >= int.from_bytes(picture[2:6], "little"):
+                break
         if taken:
-            pathlib.Path(rest[0]).write_bytes(console.read(f"{HOME}/screen.bmp"))
+            pathlib.Path(rest[0]).write_bytes(picture)
     elif command == "log":
         print(console.read(f"{HOME}/{rest[0] if rest else 'app.log'}").decode("utf-8", "replace"))
     elif command == "key":
@@ -201,7 +215,7 @@ def main():
         with os.fdopen(file, "wb") as f:
             f.write(console.read(f"{HOME}/api-key"))
         print(f"saved in {rest[0]}")
-    elif command in ("say", "load", "search"):
+    elif command in ("say", "load", "search", "fetch", "bench-write"):
         taken = console.ask(command, " ".join(rest))
     else:
         taken = console.ask({"report": "debug-report"}.get(command, command))

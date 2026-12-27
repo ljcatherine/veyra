@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "model_plan.hpp"
 
+extern "C" {
+#include "vy_experts.h"
+}
+
 #include <dirent.h>
 #include <sys/stat.h>
 
@@ -194,14 +198,14 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
     m.name      = m.file_name;
 
     if (!f && !r.mem) {
-        m.error = "cannot open";
+        m.error = "Cannot open the file";
         return m;
     }
     if (r.get<uint32_t>() != 0x46554747u) {  // "GGUF"
         if (f) {
             std::fclose(f);
         }
-        m.error = "not a GGUF file";
+        m.error = "Not a GGUF file";
         return m;
     }
     r.get<uint32_t>();  // version
@@ -269,12 +273,12 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
         std::fclose(f);
     }
     if (r.bad) {
-        m.error = "metadata could not be read";
+        m.error = "Its metadata could not be read";
         return m;
     }
 
     if (f && !file_bytes && measured_bytes < 0) {
-        m.error = "file size unavailable";
+        m.error = "The file's size is not known";
         return m; // No optimistic zero-byte memory plan after a failed seek.
     }
     m.file_type = file_type;
@@ -300,6 +304,7 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
     m.full_attn_every = (uint32_t) std::max<uint64_t>(1, num("full_attention_interval", 1));
     m.n_ctx_train     = (uint32_t) num("context_length");
     m.n_expert        = (uint32_t) num("expert_count");
+    m.n_draft         = (uint32_t) num("nextn_predict_layers");
 
     // Recurrent layers (Gated DeltaNet, Mamba): a fixed f32 state each,
     // the recurrent matrix plus the convolution window.
@@ -314,7 +319,7 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
     }
     m.ok = m.n_layer > 0;
     if (!m.ok) {
-        m.error = "no layer count for architecture '" + m.arch + "'";
+        m.error = "No layer count for architecture '" + m.arch + "'";
     }
     return m;
 }
@@ -332,10 +337,28 @@ ModelInfo read_model_info(const std::string & path) {
     if (m.pack = is_pack(path); m.pack) {
         m.file_name = model_name(path);
         m.resident_bytes = m.file_bytes;
+        vy_expert_header head = {};
+        if (FILE * first = std::fopen((path.substr(0, path.find_last_of('/') + 1) + "part-000").c_str(), "rb"); first) {
+            if (std::fread(&head, sizeof(head), 1, first) == 1 && std::memcmp(head.magic, "NXEXPRT1", 8) == 0) {
+                m.embedding_bytes = (uint64_t) head.embedding_row * head.embedding_rows;
+            }
+            std::fclose(first);
+        }
         char part[16];
         struct stat st = {};
         for (int i = 0; std::snprintf(part, sizeof(part), "part-%03d", i), stat((path.substr(0, path.find_last_of('/') + 1) + part).c_str(), &st) == 0; i++) m.file_bytes += (uint64_t) st.st_size;
         return m;
+    }
+    // The other files of a split model.
+    int of = 0, end = 0;
+    if (const size_t at = path.rfind("-00001-of-"); at != std::string::npos && std::sscanf(path.c_str() + at, "-00001-of-%5d.gguf%n", &of, &end) == 1 && path.size() == at + end) {
+        for (int i = 2; i <= of; i++) {
+            char part[32];
+            struct stat st = {};
+            std::snprintf(part, sizeof(part), "-%05d-of-%05d.gguf", i, of);
+            if (stat((path.substr(0, at) + part).c_str(), &st) == 0) m.file_bytes += (uint64_t) st.st_size;
+            else if (!m.whole()) m.ok = false, m.error = "Part " + std::to_string(i) + " of " + std::to_string(of) + " is not there";
+        }
     }
     m.mmproj = find_mmproj(path);
     if (!m.mmproj.empty()) {
@@ -454,7 +477,7 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
     char why[160];
     if (!p.fits) {
         p.total_gib = p.weights_gib + p.state_gib + p.reserve_gib;
-        std::snprintf(why, sizeof(why), "needs %.1f GiB with a 4k context; %.1f GiB is free", p.total_gib, budget_gib);
+        std::snprintf(why, sizeof(why), "Needs %.1f GiB with a 4k context; %.1f GiB is free", p.total_gib, budget_gib);
         p.why = why;
         return p;
     }
@@ -495,6 +518,8 @@ std::string model_name(const std::string & path) {
     }
     p = p.substr(p.find_last_of('/') + 1);
     if (p.size() > 5 && lower(p.substr(p.size() - 5)) == ".gguf") p.resize(p.size() - 5);
+    int of = 0, end = 0;  // the first part of a split model
+    if (const size_t at = p.rfind("-00001-of-"); at != std::string::npos && at && std::sscanf(p.c_str() + at, "-00001-of-%5d%n", &of, &end) == 1 && p.size() == at + end) p.resize(at);
     return p;
 }
 
@@ -514,8 +539,12 @@ bool is_model_file(const std::string & n) {
 }
 }  // namespace
 
-std::string find_table(const std::vector<std::string> & dirs) {
+std::string find_table(const std::vector<std::string> & dirs, const std::string & pack) {
     struct stat st = {};
+    if (const size_t slash = pack.find_last_of('/'); slash != std::string::npos && slash > 0) {
+        const std::string folder = pack.substr(0, slash), own = folder.substr(0, folder.find_last_of('/') + 1) + model_name(pack) + "-ngram";
+        if (stat((own + "/part-000").c_str(), &st) == 0) return own;
+    }
     for (const auto & d : dirs)
         for (const auto & n : names_in(d)) {
             const std::string path = d + "/" + n;
@@ -524,6 +553,13 @@ std::string find_table(const std::vector<std::string> & dirs) {
             for (const auto & inner : names_in(path)) if (is_model_file(inner)) return path + "/" + inner;
         }
     return {};
+}
+
+// What was measured on the console (docs/BENCHMARKS.md): the time for a token depends on the share of the experts that is not
+// in memory, and hardly on the types of the weights. The mean of four kinds of text, so a real one may be 15 % off.
+static double pack_speed(double in_memory, bool drafts) {
+    const double ms = 12 + 74 * std::pow(1 - std::clamp(in_memory, 0.0, 1.0), 2.6);
+    return 1000 / (drafts ? ms : ms * 1.34);
 }
 
 Plan plan_pack(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const char * kv_force, bool drafts, const std::string & table) {
@@ -537,23 +573,24 @@ Plan plan_pack(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const c
     p.kv_gib = (kv_bytes_per_token(m, k) + kv_bytes_per_token(m, v)) / 2 * std::min(p.ctx, start) / kGiB;
     p.state_gib = m.state_bytes / kGiB;
     p.reserve_gib = 1.0;  // buffers and the CPU side, as the engine keeps back on the console
-    p.weights_gib = m.resident_bytes / kGiB;
-    const double fixed = p.weights_gib + p.kv_gib + p.state_gib + p.reserve_gib, experts = (m.file_bytes - m.resident_bytes) / kGiB;
+    p.weights_gib = (m.resident_bytes - m.embedding_bytes) / kGiB;
+    const double fixed = p.weights_gib + p.kv_gib + p.state_gib + p.reserve_gib, experts = (m.file_bytes - m.resident_bytes - m.embedding_bytes) / kGiB;
     const double room = budget_gib - fixed;
     char why[200];
-    if (m.arch != "qwen4exp" && m.arch != "qwen35moe") p.why = "the engine does not know this kind of model yet (" + m.arch + ")";
-    else if (m.arch == "qwen4exp" && table.empty()) p.why = "needs its n-gram table: copy the folder with ngram in its name next to it";
+    if (m.arch != "qwen4exp" && m.arch != "qwen35moe") p.why = "The engine does not know this kind of model yet (" + m.arch + ")";
+    else if (m.arch == "qwen4exp" && table.empty()) p.why = "Needs its table of n-grams, which is not there";
     else if (room < 1.5) {
-        std::snprintf(why, sizeof(why), "leaves %.1f GiB for its experts; %.1f GiB is free", std::max(0.0, room), budget_gib);
+        std::snprintf(why, sizeof(why), "Leaves %.1f GiB for its experts; %.1f GiB is free", std::max(0.0, room), budget_gib);
         p.why = why;
     } else {
         p.fits = true;
         p.total_gib = fixed + std::min(room, experts);
+        p.speed = pack_speed(room / experts, drafts && m.n_draft);
         std::snprintf(why, sizeof(why), "Up to %uk context, %s cache. %s", p.ctx / 1024, p.kv_type.c_str(),
                       room >= experts ? "All experts stay in memory." : "The experts it needs most stay in memory, the others are read from the drive.");
         p.why = why;
         p.args = { "-m", m.path, "--host", "0.0.0.0", "--port", "8081", "--ctx", std::to_string(p.ctx), "-ctk", k, "-ctv", v };
-        if (drafts) p.args.insert(p.args.end(), { "--mtp", "--mtp-draft", "4" });
+        if (drafts && m.n_draft) p.args.insert(p.args.end(), { "--mtp", "--mtp-draft", "4" });
     }
     return p;
 }
@@ -610,7 +647,7 @@ Plan plan_muse(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const c
     char why[240];
     if (!p.ctx) {
         p.total_gib = p.weights_gib + p.reserve_gib;
-        std::snprintf(why, sizeof(why), "needs %.1f GiB with a 4k context; %.1f GiB is free", p.total_gib + 4096 * token / kGiB, budget_gib);
+        std::snprintf(why, sizeof(why), "Needs %.1f GiB with a 4k context; %.1f GiB is free", p.total_gib + 4096 * token / kGiB, budget_gib);
         p.why = why;
         return p;
     }

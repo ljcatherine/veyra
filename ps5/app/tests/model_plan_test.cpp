@@ -58,13 +58,21 @@ static void test_packs() {
     fs::create_directories(dir / "Toy-ngram-Q8_0");
     std::ofstream(dir / "Toy-ngram-Q8_0" / "part-000") << 'x';
     const std::string table = veyra::find_table({ folder });
-    assert(table == (dir / "Toy-ngram-Q8_0").string());
+    assert(table == (dir / "Toy-ngram-Q8_0").string() && veyra::find_table({ folder }, pack) == table);
+    // A table of its own goes before any other.
+    fs::create_directories(dir / "Toy-35B-Q3-ngram");
+    std::ofstream(dir / "Toy-35B-Q3-ngram" / "part-000") << 'x';
+    assert(veyra::find_table({ folder }, pack) == (dir / "Toy-35B-Q3-ngram").string());
+    fs::remove_all(dir / "Toy-35B-Q3-ngram");
 
     veyra::ModelInfo m = veyra::read_model_info(pack);
     assert(m.ok && m.pack && m.file_name == "Toy-35B-Q3" && m.resident_bytes == 4096 && m.file_bytes == 5120 && m.n_kv_layers() == 12);
     assert(!veyra::read_model_info((dir / "plain.gguf").string()).pack);
     m.resident_bytes = 3ull << 30, m.file_bytes = 14ull << 30;  // the sizes of a real one
     m.n_ctx_train = 1048576;
+    const auto without = veyra::plan_pack(m, 11.4, 524288, nullptr, true, table);  // no layer for drafts
+    assert(without.fits && !std::count(without.args.begin(), without.args.end(), "--mtp"));
+    m.n_draft = 1;
     const veyra::Plan p = veyra::plan_pack(m, 11.4, 524288, nullptr, true, table);
     assert(p.fits && p.ctx == 524288 && p.kv_gib < 0.5 && p.total_gib <= 11.4 + 1e-9 && p.total_gib > 11.3);
     const auto has = [&](const char * name, const char * value) {
@@ -76,8 +84,16 @@ static void test_packs() {
     assert(plain.ctx == 8192 && std::count(plain.args.begin(), plain.args.end(), "f16") == 2 && !std::count(plain.args.begin(), plain.args.end(), "--mtp"));
     assert(!veyra::plan_pack(m, 4.5, 65536, nullptr, true, table).fits);  // no room for experts
     assert(!veyra::plan_pack(m, 11.4, 65536, nullptr, true, "").fits);    // no table
+    // Two that were measured with 32k tokens of room: 59 and 68 tokens a second, the mean of prose, code and tool calls.
+    const auto speed = [&](uint64_t rest, uint64_t embeddings, double experts, bool drafts) {
+        m.resident_bytes = rest, m.embedding_bytes = embeddings, m.file_bytes = rest + embeddings + (uint64_t) (experts * (1 << 30));
+        return veyra::plan_pack(m, 12.04, 65536, nullptr, drafts, table).speed;
+    };
+    const double ud = speed(2585235456, 286064640, 13.63, true), gsq = speed(2975977472, 1017118720, 11.70, true);
+    assert(ud > 59 * 0.9 && ud < 59 * 1.1 && gsq > 68 * 0.9 && gsq < 68 * 1.1);
+    assert(speed(2585235456, 286064640, 13.63, false) < ud * 0.8 && speed(2585235456, 286064640, 5, true) > 80);
     m.arch = "llama";
-    assert(!veyra::plan_pack(m, 11.4, 65536, nullptr, true, table).fits);
+    assert(!veyra::plan_pack(m, 11.4, 65536, nullptr, true, table).fits && veyra::plan_pack(m, 11.4, 65536, nullptr, true, table).speed == 0);
     fs::remove_all(dir);
 }
 

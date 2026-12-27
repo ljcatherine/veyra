@@ -2,8 +2,8 @@
  *
  * Settings come from veyra.conf, then the environment, then the command line; the later ones win. A line of veyra.conf is
  * the long name of an option and its value, "ctx = 32768", or "on" for an option without one, "warm-weights = on". Lines
- * before the first section hold for run and serve, those below [run] or [serve] for one of them, and [client] holds url and key-file
- * of the server that status and claude talk to.
+ * before the first section hold for run and serve, those below [run] or [serve] for one of them, and [client] holds url and
+ * key-file of the server that status and claude talk to, and in updates whether veyra version may look for a newer one.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "cli.h"
 
@@ -39,6 +39,7 @@ static const struct command {
     {"models", "List the models on this computer", cmd_models, PLAIN},
     {"doctor", "Check what this computer can run, and what is missing", cmd_doctor, PLAIN},
     {"bench", "Measure prompt and generation speed over context sizes", veyra_bench_main, ENGINE},
+    {"version", "Print the version, and if you want it, whether there is a newer one", cmd_version, PLAIN},
     {"job", "Developer jobs: bench for exact token counts, pack to prepare paged experts", cmd_job, PLAIN},
 };
 enum { COMMANDS = sizeof commands / sizeof *commands };
@@ -49,8 +50,7 @@ static void help(FILE *f) {
     char conf[PATH_ROOM], models[PATH_ROOM];
     home_path(conf, "veyra.conf");
     models_folder(0, models);
-    fprintf(f, "  version  Print the version\n\n"
-        "veyra COMMAND --help lists the options of a command.\n\n"
+    fprintf(f, "\nveyra COMMAND --help lists the options of a command.\n\n"
         "Examples:\n"
         "  veyra doctor\n"
         "  veyra run Qwen4-35B-A3B\n"
@@ -163,7 +163,7 @@ int main(int argc, char **argv) {
         help(argc < 2 ? stderr : stdout);
         return argc < 2 ? 2 : 0;
     }
-    if (!strcmp(argv[1], "version") || !strcmp(argv[1], "--version")) { puts("veyra " VEYRA_VERSION); return 0; }
+    if (!strcmp(argv[1], "--version")) { puts("veyra " VEYRA_VERSION); return 0; }
     for (int i = 0; i < COMMANDS; i++) {
         if (strcmp(argv[1], commands[i].name)) continue;
         return commands[i].kind == ENGINE ? start_engine(&commands[i], argc - 1, argv + 1) : commands[i].main(argc - 1, argv + 1);

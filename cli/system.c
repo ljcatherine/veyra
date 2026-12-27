@@ -186,6 +186,45 @@ static bool contains(const char *s, const char *part) {
     return false;
 }
 
+static void append(struct models *all, const struct model *m) {
+    if (all->n == all->room) {
+        all->room = all->room ? all->room * 2 : 16;
+        struct model *more = realloc(all->v, (size_t)all->room * sizeof *more);
+        if (!more) { fprintf(stderr, "veyra: out of memory\n"); exit(1); }
+        all->v = more;
+    }
+    all->v[all->n++] = *m;
+}
+
+/* The bytes in part-000, part-001 ... of a folder, 0 if there are none. */
+static uint64_t bytes_in_parts(const char *folder, int length) {
+    uint64_t bytes = 0;
+    char piece[PATH_ROOM + 32];
+    struct stat st;
+    for (int part = 0; part < 1000; part++) {
+        snprintf(piece, sizeof piece, "%.*s/part-%03d", length, folder, part);
+        if (stat(piece, &st)) break;
+        bytes += (uint64_t)st.st_size;
+    }
+    return bytes;
+}
+
+/* The folder a file lies in, and its length. */
+static size_t folder_of(const char *path, char out[PATH_ROOM]) {
+    const char *end = path;
+    for (const char *p = path; *p; p++) if (*p == '/' || *p == '\\') end = p;
+    snprintf(out, PATH_ROOM, "%.*s", end > path ? (int)(end - path) : 1, end > path ? path : ".");
+    return strlen(out);
+}
+
+/* A table of n-grams that veyra job pack or the PS5 cut in pieces. */
+static void add_table(struct models *all, const char *folder, const char *name) {
+    struct model m = {.parts = 1, .table = true, .bytes = bytes_in_parts(folder, (int)strlen(folder))};
+    if (snprintf(m.path, sizeof m.path, "%s/part-000", folder) >= (int)sizeof m.path || !read_header(&m)) return;
+    snprintf(m.path, sizeof m.path, "%s", folder), snprintf(m.name, sizeof m.name, "%s", name);
+    append(all, &m);
+}
+
 static void add_model(struct models *all, const char *path) {
     const char *name = path;
     for (const char *p = path; *p; p++) if (*p == '/' || *p == '\\') name = p + 1;
@@ -209,24 +248,13 @@ static void add_model(struct models *all, const char *path) {
     if (!read_header(&m)) return;
     m.table = contains(m.name, "ngram");
     if (!strcmp(name, "model.gguf") && slash - path > 1) { /* a pack has the name of its folder, and the experts beside it */
-        char piece[PATH_ROOM + 32];
-        struct stat st;
-        for (part = 0; part < 1000; part++) {
-            snprintf(piece, sizeof piece, "%.*spart-%03d", (int)(slash - path), path, part);
-            if (stat(piece, &st)) break;
-            m.bytes += (uint64_t)st.st_size, m.paged = true;
-        }
+        const uint64_t experts = bytes_in_parts(path, (int)(slash - path) - 1);
+        m.bytes += experts, m.paged = experts > 0;
         const char *start = slash - 1;
         while (start > path && start[-1] != '/' && start[-1] != '\\') start--;
         if (m.paged) snprintf(m.name, sizeof m.name, "%.*s", (int)(slash - 1 - start), start);
     }
-    if (all->n == all->room) {
-        all->room = all->room ? all->room * 2 : 16;
-        struct model *more = realloc(all->v, (size_t)all->room * sizeof *more);
-        if (!more) { fprintf(stderr, "veyra: out of memory\n"); exit(1); }
-        all->v = more;
-    }
-    all->v[all->n++] = m;
+    append(all, &m);
 }
 
 static void scan(struct models *all, const char *folder, int depth) {
@@ -236,7 +264,10 @@ static void scan(struct models *all, const char *folder, int depth) {
         char path[PATH_ROOM];
         struct stat st;
         if (e->d_name[0] == '.' || snprintf(path, sizeof path, "%s/%s", folder, e->d_name) >= (int)sizeof path || stat(path, &st)) continue;
-        if (S_ISDIR(st.st_mode)) { if (depth < 2) scan(all, path, depth + 1); }
+        if (S_ISDIR(st.st_mode)) {
+            if (contains(e->d_name, "ngram")) add_table(all, path, e->d_name);
+            if (depth < 2) scan(all, path, depth + 1);
+        }
         else if (ends_with(path, ".gguf")) add_model(all, path);
     }
     closedir(d);
@@ -282,26 +313,38 @@ bool find_model(const char *name, char out[PATH_ROOM]) {
     return count == 1;
 }
 
-/* A pack runs with its experts from the drive, and a Qwen4 with the n-gram table that lies beside it or in a models folder. */
-void use_companions(const char *path) {
+/* The n-gram table of a Qwen4: NAME-ngram beside the folder NAME or NAME-experts, else the first that lies beside it or in
+ * a models folder. The app on the PS5 chooses in the same way. */
+static bool find_table(const char *path, char out[PATH_ROOM]) {
     char folder[PATH_ROOM], file[PATH_ROOM + 32];
-    const char *end = path;
-    for (const char *p = path; *p; p++) if (*p == '/' || *p == '\\') end = p;
-    snprintf(folder, sizeof folder, "%.*s", end > path ? (int)(end - path) : 1, end > path ? path : ".");
-    snprintf(file, sizeof file, "%s/part-000", folder);
-    if (!env("VEYRA_EXPERTS") && !strcmp(end > path ? end + 1 : path, "model.gguf") && exists(file)) setenv("VEYRA_EXPERTS", folder, 1);
-    if (env("Q36_QWEN4_ENGRAM")) return;
-    struct model m = {0};
-    snprintf(m.path, sizeof m.path, "%s", path);
-    if (!read_header(&m) || strcmp(m.arch, "qwen4exp")) return;
+    size_t name = folder_of(path, folder);
+    if (name > 8 && !strcmp(folder + name - 8, "-experts")) name -= 8;
+    snprintf(file, sizeof file, "%.*s-ngram/part-000", (int)name, folder);
+    if (exists(file)) { snprintf(out, PATH_ROOM, "%.*s-ngram", (int)name, folder); return true; }
     struct models all = {0};
     scan(&all, folder, 2);
-    char up[PATH_ROOM + 4];
-    snprintf(up, sizeof up, "%s/..", folder);
-    scan(&all, up, 2);
+    snprintf(file, sizeof file, "%s/..", folder);
+    scan(&all, file, 2);
     for (int i = 0; models_folder(i, file); i++) scan(&all, file, 0);
-    for (int i = 0; i < all.n; i++) if (all.v[i].table) { setenv("Q36_QWEN4_ENGRAM", all.v[i].path, 1); break; }
+    int i = 0;
+    while (i < all.n && !all.v[i].table) i++;
+    const bool found = i < all.n;
+    if (found) snprintf(out, PATH_ROOM, "%s", all.v[i].path);
     free(all.v);
+    return found;
+}
+
+/* A pack runs with its experts from the drive, and a Qwen4 with its n-gram table. */
+void use_companions(const char *path) {
+    char folder[PATH_ROOM], file[PATH_ROOM + 32];
+    const char *end = path + strlen(path);
+    folder_of(path, folder);
+    snprintf(file, sizeof file, "%s/part-000", folder);
+    if (!env("VEYRA_EXPERTS") && ends_with(path, "model.gguf") && (end - path == 10 || end[-11] == '/' || end[-11] == '\\') && exists(file))
+        setenv("VEYRA_EXPERTS", folder, 1);
+    struct model m = {0};
+    snprintf(m.path, sizeof m.path, "%s", path);
+    if (!env("Q36_QWEN4_ENGRAM") && read_header(&m) && !strcmp(m.arch, "qwen4exp") && find_table(path, file)) setenv("Q36_QWEN4_ENGRAM", file, 1);
 }
 
 int cmd_models(int argc, char **argv) {
@@ -317,8 +360,10 @@ int cmd_models(int argc, char **argv) {
     for (int i = 0; i < all.n; i++) {
         const struct model *m = &all.v[i];
         const char *known = m->table ? "n-gram table for Qwen4" : family(m->arch);
-        printf("%-48s %5.1f GiB  %-8s %s%s\n", m->name, m->bytes / 1073741824.0, type_name(m->type), known ? known : "not supported: ",
-               known ? m->paged ? ", experts from the drive" : "" : m->arch[0] ? m->arch : "no architecture");
+        char table[PATH_ROOM];
+        const bool lacks = !m->table && !strcmp(m->arch, "qwen4exp") && !env("Q36_QWEN4_ENGRAM") && !find_table(m->path, table);
+        printf("%-48s %5.1f GiB  %-8s %s%s%s\n", m->name, m->bytes / 1073741824.0, type_name(m->type), known ? known : "not supported: ",
+               known ? m->paged ? ", experts from the drive" : "" : m->arch[0] ? m->arch : "no architecture", lacks ? ", lacks its n-gram table" : "");
     }
     free(all.v);
     return 0;

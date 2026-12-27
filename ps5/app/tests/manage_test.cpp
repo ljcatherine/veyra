@@ -1,8 +1,10 @@
 // The part of the control API behind Control: settings, downloads and the market, with a made-up Hugging Face.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "control.hpp"
-#include "fetch.hpp"
+#include "fake_hub.hpp"
 #include "manage.hpp"
+#include "updates.hpp"
+#include "vy_newer.h"
 
 #include <nlohmann/json.hpp>
 
@@ -19,30 +21,7 @@
 using namespace veyra;
 using nlohmann::json;
 
-static std::vector<std::string> asked;
-static std::mutex asking;
 static const std::string content = "GGUF, more or less";
-
-namespace veyra {
-FetchResult https_get(const std::string & url, const std::string &, const std::function<bool(const char *, size_t)> & sink, int, size_t) {
-    { std::lock_guard<std::mutex> lock(asking); asked.push_back(url); }
-    FetchResult r;
-    std::string body;
-    r.status = 200;
-    if (url == "https://huggingface.co/api/models/a/b-GGUF/tree/main") {
-        body = R"([{"path":"b-Q2.gguf","size":18},{"path":"mmproj-b.gguf","size":3},{"path":"big.gguf","size":99000000000},{"path":"README.md","size":2}])";
-    } else if (url.find("/api/models?") != std::string::npos) {
-        body = R"([{"id":"a/b-GGUF","downloads":7}])";
-    } else if (url == "https://huggingface.co/a/b-GGUF/resolve/main/b-Q2.gguf") {
-        r.status = 206, body = content;
-    } else {
-        r.status = 404;
-    }
-    sink(body.data(), body.size());
-    return r;
-}
-int https_template() { return 0; }
-}  // namespace veyra
 
 static std::string over_http(unsigned short port, const std::string & line) {
     const int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -58,17 +37,57 @@ static std::string over_http(unsigned short port, const std::string & line) {
     return all;
 }
 
+// Whether there is a newer version: asked only if it may, once a day, and an hour after GitHub did not answer.
+static void test_updates() {
+    assert(vy_newer("v1.10.0", "1.9.9") && vy_newer("2.0", "1.9.9") && !vy_newer("1.2.0", "1.2.0") && !vy_newer("1.1.9", "1.2.0") && !vy_newer("nightly", "1.2.0"));
+    const auto answer = [](const std::string & tag) { return "{\"tag_name\": \"" + tag + "\", \"name\": \"Veyra\"}"; };
+    assert(newer_version(answer("v99.1.0"), "1.2.0") == "99.1.0" && newer_version(answer("v1.2.0"), "1.2.0").empty() && newer_version(answer("9.9 <b>"), "1.2.0").empty());
+    assert(newer_version("", "1.2.0").empty() && newer_version("[]", "1.2.0").empty() && newer_version("{\"tag_name\":5}", "1.2.0").empty());
+
+    Updates updates;
+    const auto asked = [] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        std::lock_guard<std::mutex> hold(fake::lock);
+        return std::count(fake::asked.begin(), fake::asked.end(), std::string(VY_NEWEST_VERSION));
+    };
+    updates.tick(false, 100);
+    assert(asked() == 0);
+    updates.tick(true, 100);  // no answer
+    assert(asked() == 1 && updates.newer().empty());
+    updates.tick(true, 200), updates.tick(true, 3700);
+    assert(asked() == 1);
+    fake::pages[VY_NEWEST_VERSION] = answer("v99.1.0");
+    updates.tick(true, 3900);
+    assert(asked() == 2 && updates.newer() == "99.1.0");
+    updates.tick(true, 3900 + 23 * 3600);
+    assert(asked() == 2);
+    updates.tick(true, 3900 + 25 * 3600);
+    assert(asked() == 3);
+    updates.tick(false, 3900 + 26 * 3600);  // turned off: the notice goes too
+    assert(asked() == 3 && updates.newer().empty());
+}
+
 int main() {
+    test_updates();
     const auto folder = std::filesystem::current_path() / "models";
     Market market;
-    market.start(11.0, "downloads.json");
+    const std::string hub = "https://huggingface.co";
+    fake::pages[hub + "/api/models/a/b-GGUF/tree/main?recursive=true"] =
+        R"([{"path":"b-Q2.gguf","size":18},{"path":"mmproj-b.gguf","size":3},{"path":"big.gguf","size":99000000000},{"path":"README.md","size":2}])";
+    fake::pages[hub + "/api/models?filter=gguf&sort=downloads&direction=-1&limit=30&expand%5B%5D=gguf&expand%5B%5D=downloads&search=some%20words"] = R"([{"id":"a/b-GGUF","downloads":7}])";
+    fake::pages[hub + "/a/b-GGUF/resolve/main/b-Q2.gguf"] = content;
+    market.start({ 11.0, "downloads.json", false, { folder.string() }, {} });
     Manage manage(market);
     Settings settings;
     settings.download_dir = folder.string();
     ModelRow row;
-    row.file = "/data/veyra/models/some.gguf";
+    row.file = "/data/veyra/models/some.gguf", row.own = true;
+    ModelRow loaded = row, whole = row, foreign = row;
+    loaded.file = "/data/veyra/models/loaded.gguf", loaded.current = true;
+    whole.file = (folder / "whole.gguf").string(), whole.whole = true, whole.file_bytes = 1000;
+    foreign.file = "/data/PS5LM/models/some.gguf", foreign.own = false;
     const std::string id = Control::model_id(row.file);
-    manage.publish(settings, { row }, {});
+    manage.publish(settings, { row, loaded, whole, foreign });
     const auto ask = [&](const char * method, const std::string & what, const std::string & query = "") { return manage.handle(method, "/v1/control/" + what, query); };
 
     const auto f = Manage::fields("a=b%2Fc&d=e+f&g&h=%zz&=x");
@@ -77,14 +96,14 @@ int main() {
 
     // Settings: a change waits for the main thread, and is all or nothing.
     assert(json::parse(ask("GET", "settings")->second)["longest_context"] == 524288);
-    auto r = ask("POST", "settings", "longest_context=131072&drafts=off&default_model=" + id);
+    auto r = ask("POST", "settings", "longest_context=131072&drafts=off&updates=on&default_model=" + id);
     assert(r->first == 200 && json::parse(r->second)["drafts"] == false && json::parse(r->second)["default_model"] == id);
     for (const char * bad : { "longest_context=12", "longest_context=9999999", "longest_context=1e5", "kv_type=f32", "drafts=maybe", "default_model=/etc/passwd",
                               "download_dir=/data", "kv_type=q4_0&nothing=1", "scratch_limit_gib=-1" }) {
         assert(ask("POST", "settings", bad)->first == 400);
     }
     const auto wanted = manage.take_settings();
-    assert(wanted && wanted->ctx_cap == 131072 && !wanted->drafts && wanted->kv_type == "auto" && wanted->default_model == row.file);
+    assert(wanted && wanted->ctx_cap == 131072 && !wanted->drafts && wanted->kv_type == "auto" && wanted->default_model == row.file && wanted->updates && wanted->updates_asked);
     assert(wanted->download_dir == settings.download_dir && !manage.take_settings());
 
     // One question each.
@@ -92,16 +111,25 @@ int main() {
     assert(!manage.take_rescan() && ask("POST", "models/rescan")->first == 202 && manage.take_rescan() && !manage.take_rescan());
     assert(!ask("GET", "quit") && !ask("GET", "other") && !manage.handle("GET", "/settings", "") && !manage.take_quit());
 
+    // A model is deleted if it is Veyra's to delete and not in use, and taken apart if it has to be.
+    const auto model = [&](const ModelRow & r, const char * what) { return ask("POST", "models/" + Control::model_id(r.file) + "/" + what)->first; };
+    assert(manage.take_delete().empty() && model(row, "delete") == 202 && manage.take_delete() == row.file && manage.take_delete().empty());
+    assert(model(loaded, "delete") == 409 && model(foreign, "delete") == 409 && ask("POST", "models/0123456789abcdef/delete")->first == 404 && manage.take_delete().empty());
+    assert(model(row, "pack") == 409 && !ask("GET", "models/" + id + "/delete") && model(whole, "pack") == 202);
+    for (int i = 0; i < 100 && json::parse(ask("GET", "downloads")->second)["downloads"][0]["state"] != "failed"; i++) usleep(50000);
+    assert(json::parse(ask("GET", "downloads")->second)["downloads"][0]["note"].get<std::string>().find("cannot open") != std::string::npos);
+    assert(ask("POST", "downloads/0/remove")->first == 202);
+
     // The market.
     assert(json::parse(ask("GET", "market", "search=some+words")->second)["repos"][0]["repo"] == "a/b-GGUF");
     const json files = json::parse(ask("GET", "market", "repo=a/b-GGUF")->second)["files"];
     assert(files.size() == 2 && files[0]["name"] == "b-Q2.gguf" && files[0]["too_big"] == false && files[1]["too_big"] == true);
     assert(ask("GET", "market", "repo=a/nothing")->first == 503);
-    const size_t before = asked.size();
+    const size_t before = fake::asked.size();
     for (const char * bad : { "repo=a", "repo=a/b/c", "repo=../b", "repo=/b", "repo=a%0a/b", "repo=a/b%3Fx" }) {
         assert(ask("GET", "market", bad)->first == 400 && ask("POST", "downloads", bad)->first == 400);
     }
-    assert(asked.size() == before);
+    assert(fake::asked.size() == before);
 
     // Downloads: only what the repository lists, to the folder of the settings.
     assert(ask("POST", "downloads", "repo=a/b-GGUF&file=../../x.gguf")->first == 404);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "stats.hpp"
 #include "../../engine/src/vy_status.h"
+#include "writer.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -14,6 +15,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <thread>
 
 #ifdef __PROSPERO__
@@ -125,6 +128,12 @@ long json_int(const std::string & text, const char * key) {
     return at == std::string::npos ? 0 : std::strtol(text.c_str() + at + k.size(), nullptr, 10);
 }
 
+// What is left of a prompt at the pace so far. The first piece says little: until then the last prompt's pace.
+float seconds_left(double read, double of, double seconds, double last_tps) {
+    const double pace = read > 0 && seconds > 0 ? read / seconds : last_tps;
+    return pace > 0 ? (float) (std::max(0.0, of - read) / pace) : -1;
+}
+
 }  // namespace
 
 std::string http_get(int port, const char * path, int timeout_s) {
@@ -176,28 +185,8 @@ double sample(const std::string & text, const std::string & key, double missing)
 
 // Sends a payload to an ELF loader on this console (elfldr, port 9021).
 bool send_payload(const char * path, int port) {
-    FILE * f = std::fopen(path, "rb");
-    if (!f) {
-        return false;
-    }
-    const int fd = socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in to = {};
-#ifdef __FreeBSD__
-    to.sin_len = sizeof(to);
-#endif
-    to.sin_family = AF_INET;
-    to.sin_port   = htons((uint16_t) port);
-    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    bool ok = fd >= 0 && connect(fd, (sockaddr *) &to, sizeof(to)) == 0;
-    char buf[65536];
-    for (size_t n; ok && (n = std::fread(buf, 1, sizeof(buf), f)) > 0;) {
-        ok = send(fd, buf, n, 0) == (ssize_t) n;
-    }
-    std::fclose(f);
-    if (fd >= 0) {
-        close(fd);
-    }
-    return ok;
+    std::ifstream in(path, std::ios::binary);
+    return send_elf(std::string((std::istreambuf_iterator<char>(in)), {}), port);
 }
 
 bool port_open(int port) {
@@ -297,7 +286,7 @@ void StatsCollector::run() {
     double last_wall = start, last_cpu = cpu_seconds();
     double last_busy = 0, last_tokens = 0, last_gen_s = 0;
     bool   have_last = false, last_working = false;
-    double last_ptok = 0, last_psec = 0, last_decoded = 0;
+    double last_ptok = 0, last_psec = 0, last_decoded = 0, read_since = 0;
     vy_status own_last = {};
     for (;;) {
         // The engine in this process: at work or not, looked at ten times a second.
@@ -423,6 +412,8 @@ void StatsCollector::run() {
             live_.load_progress = (float) std::clamp(added / live_.load_gib, 0.0, 0.99);
         }
         push(live_.cpu_history, live_.cpu_use);
+        live_.reading = live_.reading_of = 0;
+        live_.kernels = own.kernels, live_.kernels_made = own.kernels_made;
         if (own.loaded) {
             if (live_.state == ServerState::loading || live_.state == ServerState::ready || live_.state == ServerState::generating)
                 live_.state = own.busy ? ServerState::generating : ServerState::ready, live_.load_progress = -1;
@@ -431,6 +422,8 @@ void StatsCollector::run() {
             live_.drive_mbps = have_last && dt > 0 ? (float) ((own.bytes - own_last.bytes) / dt / 1e6) : 0;
             live_.prompt_tps = (float) own.read_tps, live_.answer_tps = (float) own.write_tps;
             live_.tokens = own.written, live_.prompt_tokens = own.read, live_.requests = own.requests;
+            live_.reading = (uint32_t) own.prompt_read, live_.reading_of = (uint32_t) own.prompt_size;
+            live_.reading_left = own.prompt_size ? seconds_left(own.prompt_read, own.prompt_size, own.prompt_seconds, own.read_tps) : -1;
             live_.ctx = (uint32_t) own.context, live_.ctx_used = (uint32_t) own.used;
             if (own.cache) live_.kv_gib = own.cache / 1073741824.0;
             live_.drafts_sent = own.drafts, live_.drafts_kept = own.kept;
@@ -463,10 +456,17 @@ void StatsCollector::run() {
                 const double dgen = gen_s - last_gen_s;
                 live_.gen_tps = dgen > 0.05 ? (float) ((tokens - last_tokens) / dgen) : 0.0f;
             }
-            live_.ctx_used = (uint32_t) (json_int(slots, "n_prompt_tokens") + json_int(slots, "n_decoded"));
+            live_.ctx_used = (uint32_t) json_int(slots, "n_prompt_tokens");  // those of the answer are among them
             // The server's counters move only when a request ends, so during a
             // long reply the speed comes from the slot's decoded count.
             const double decoded = (double) json_int(slots, "n_decoded");
+            // While it reads, the slot holds what it has read. The total is one of our patches.
+            const long kept = json_int(slots, "n_prompt_tokens_cache"), in = json_int(slots, "n_prompt_tokens") - kept, of = json_int(slots, "n_prompt_tokens_total") - kept;
+            const bool reading = working && decoded == 0 && of > 0 && in >= 0 && in < of;
+            if (!reading) read_since = 0;
+            else if (!read_since) read_since = wall;
+            live_.reading = reading ? (uint32_t) in : 0, live_.reading_of = reading ? (uint32_t) of : 0;
+            live_.reading_left = reading ? seconds_left((double) in, (double) of, wall - read_since, live_.prompt_tps) : -1;
             if (working && have_last && decoded > last_decoded && dt > 0) {
                 live_.gen_tps  = (float) ((decoded - last_decoded) / dt);
                 live_.gpu_busy = 1.0f;  // ponytail: a decoding slot keeps the GPU busy; no finer reading mid-request

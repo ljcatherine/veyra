@@ -2,6 +2,7 @@
 // No shell, file tool, model download or path-based load endpoint is exposed.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "control.hpp"
+#include "version.hpp"
 extern "C" {
 #include "hash/sha256/sha256.h"
 }
@@ -458,18 +459,25 @@ void Control::handle(int fd) {
         }
         if (path == "/v1/control/status" && method == "GET") {
             const bool ready = live_.state == ServerState::ready || live_.state == ServerState::generating;
-            reply(200, "{\"state\":" + json_string(restart_failed_ ? "restart_failed" : (switching_ ? "switching" : state_name(live_.state))) +
+            reply(200, "{\"version\":" + json_string(VEYRA_APP_VERSION) + ",\"newer_version\":" + (live_.newer.empty() ? "null" : json_string(live_.newer)) +
+                ",\"state\":" + json_string(restart_failed_ ? "restart_failed" : (switching_ ? "switching" : state_name(live_.state))) +
                 ",\"model_id\":" + json_string(live_.model_file.empty() ? "" : model_id(live_.model_file)) +
                 ",\"model\":" + json_string(live_.model_label) +
                 ",\"context_size\":" + std::to_string(live_.ctx) +
                 ",\"context_used\":" + std::to_string(live_.ctx_used) +
                 ",\"generation_tps\":" + json_number(live_.gen_tps) +
                 ",\"prompt_tps\":" + json_number(live_.prompt_tps) +
+                ",\"reading_tokens\":" + std::to_string(live_.reading) +
+                ",\"reading_total\":" + std::to_string(live_.reading_of) +
+                ",\"reading_seconds_left\":" + (live_.reading_of && live_.reading_left >= 0 ? json_number(live_.reading_left) : "null") +
                 ",\"memory_pool_gib\":" + json_number(live_.pool_gib) +
                 ",\"memory_free_gib\":" + json_number(live_.free_gib) +
+                ",\"memory_app_gib\":" + json_number(live_.heap_gib) +
                 ",\"model_gib\":" + json_number(live_.model_gib) +
                 ",\"kv_cache_gib\":" + json_number(live_.kv_gib) +
                 ",\"load_progress\":" + (live_.load_progress < 0 ? "null" : json_number(live_.load_progress)) +
+                ",\"kernels_made\":" + std::to_string(live_.kernels_made) +
+                ",\"kernels_total\":" + std::to_string(live_.kernels) +
                 ",\"engine\":" + json_string(live_.engine) +
                 ",\"address\":" + json_string(live_.address) +
                 ",\"requests\":" + std::to_string(live_.requests) +
@@ -516,6 +524,9 @@ void Control::handle(int fd) {
                     ",\"file_size_bytes\":" + (model.file_bytes > 0 && model.file_bytes <= 9007199254740991ULL ? std::to_string(model.file_bytes) : "null") +
                     ",\"quantization_type\":" + (model.file_type.has_value() && *model.file_type != 1024 ? std::to_string(*model.file_type) : "null") +
                     ",\"fits\":" + (model.fits ? "true" : "false") +
+                    ",\"whole\":" + (model.whole ? "true" : "false") +
+                    ",\"own\":" + (model.own ? "true" : "false") +
+                    ",\"tokens_per_second\":" + (model.speed > 0 ? std::to_string(std::lround(model.speed)) : "null") +
                     ",\"current\":" + (model.current ? "true" : "false") + "}";
             }
             reply(200, body + "]}"); return;

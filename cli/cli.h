@@ -18,6 +18,7 @@ int cmd_status(int argc, char **argv);
 int cmd_connect(int argc, char **argv);
 int cmd_claude(int argc, char **argv);
 int cmd_ps5(int argc, char **argv);
+int cmd_version(int argc, char **argv);
 
 /* system.c: this computer. */
 int cmd_models(int argc, char **argv);

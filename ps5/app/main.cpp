@@ -14,7 +14,6 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include <immintrin.h>
 #include <pthread.h>
 #include <fcntl.h>
 #include <dirent.h>
@@ -53,10 +52,15 @@
 #include "display.hpp"
 #include "ggml-backend.h"
 #include "model_plan.hpp"
+#include "pc_requests.hpp"
+#include "probes.hpp"
+#include "random.hpp"
 #include "screen/app_ui.hpp"
 #include "settings.hpp"
 #include "stats.hpp"
+#include "updates.hpp"
 #include "version.hpp"
+#include "writer.hpp"
 
 #include <ps5platform/heap.h>
 #include <ps5platform/kernel.h>
@@ -71,6 +75,10 @@
 #include "ui/fonts.hpp"
 
 #include "../../engine/src/vy_status.h"
+extern "C" {
+#include "../../engine/src/vy_files.h"
+#include "../../engine/src/vy_newer.h"
+}
 
 int  llama_server(int argc, char ** argv);
 void llama_server_terminate();
@@ -119,7 +127,7 @@ constexpr int          kPort        = 8081;
 
 // The app's folder: /data/veyra once the HEN opens /data to the title, else
 // its own /download0 (a 256 MiB image: room for the state, not for models).
-std::string kDir, kLog, kArgs, kChoice, kLast, kQuit, kSettings, kScratch, kEngineLog, kModels;
+std::string kDir, kLog, kArgs, kChoice, kLast, kSettings, kScratch, kEngineLog, kModels;
 std::vector<std::string> kModelDirs;
 const std::string kStorageModels = "/download0/veyra/models";
 // "app" once the user chose to go on without the HEN (the startup prompt).
@@ -132,7 +140,6 @@ void set_dir(const std::string & dir) {
     kArgs     = dir + "/app-args.txt";
     kChoice   = dir + "/model.txt";
     kLast     = dir + "/last-model.txt";
-    kQuit     = dir + "/quit";
     kSettings = dir + "/settings.json";
     kScratch  = dir + "/scratch";
     kEngineLog = dir + "/engine.log";
@@ -186,73 +193,6 @@ std::vector<std::string> tail_lines(const char * path) {
         lines.emplace_back(text, start, end - start);
     }
     return lines;
-}
-
-// Probe: download a URL over HTTPS to fetch.out, logging the
-// status, size and speed (ps5/tools/veyra_ps5.py fetch <url>).
-void probe_fetch(std::string url) {
-    FILE * out = std::fopen((kDir + "/fetch.out").c_str(), "wb");
-    const FetchResult r = https_get(url, "", [&](const char * p, size_t n) { return out && std::fwrite(p, 1, n, out) == n; });
-    if (out) {
-        std::fclose(out);
-    }
-    std::printf("veyra: fetch %s: status %d, length %lld, %llu bytes in %.1f s (%.2f MB/s)%s%s\n", url.c_str(),
-                r.status, (long long) r.length, (unsigned long long) r.bytes, r.seconds,
-                r.seconds > 0 ? r.bytes / 1e6 / r.seconds : 0.0, r.error.empty() ? "" : ", ", r.error.c_str());
-}
-
-// Probe: how fast the app can write, by method and place, fsync included
-// (ps5/tools/veyra_ps5.py bench-write). 128 MiB each.
-void probe_write() {
-    const size_t total = 128u << 20;
-    std::vector<char> buf(8u << 20, 'x');
-    const std::string dirs[] = { kDir, "/mnt/usb0" };
-    for (const std::string & dir : dirs) {
-        struct statvfs v = {};
-        if (statvfs(dir.c_str(), &v) != 0) {
-            continue;
-        }
-        const std::string path = dir + "/write-bench.tmp";
-        struct Method {
-            const char * name;
-            size_t       chunk;
-            bool         stdio;
-            int          flags;
-        } methods[] = {
-            { "stdio 8M", 8u << 20, true, 0 },
-            { "write 1M", 1u << 20, false, 0 },
-            { "write 8M", 8u << 20, false, 0 },
-            { "write 8M direct", 8u << 20, false, O_DIRECT },
-        };
-        for (const auto & m : methods) {
-            const auto t0 = std::chrono::steady_clock::now();
-            bool ok = true;
-            if (m.stdio) {
-                FILE * f = std::fopen(path.c_str(), "wb");
-                for (size_t done = 0; f && ok && done < total; done += m.chunk) {
-                    ok = std::fwrite(buf.data(), 1, m.chunk, f) == m.chunk;
-                }
-                ok = f && ok && std::fflush(f) == 0 && fsync(fileno(f)) == 0;
-                if (f) {
-                    std::fclose(f);
-                }
-            } else {
-                const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | m.flags, 0666);
-                for (size_t done = 0; fd >= 0 && ok && done < total; done += m.chunk) {
-                    ok = write(fd, buf.data(), m.chunk) == (ssize_t) m.chunk;
-                }
-                ok = fd >= 0 && ok && fsync(fd) == 0;
-                if (fd >= 0) {
-                    close(fd);
-                }
-            }
-            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            std::printf("veyra: write-bench %s %s: %s, %.1f MB/s\n", dir.c_str(), m.name, ok ? "ok" : strerror(errno),
-                        ok ? total / 1e6 / s : 0.0);
-            unlink(path.c_str());
-        }
-    }
-    std::printf("veyra: write-bench done\n");
 }
 
 // Bytes under a folder, or 0.
@@ -540,19 +480,6 @@ std::string write_debug_report(const Live & live, const std::string & data, bool
     return out ? path : std::string();
 }
 
-// A quit request from the PC (ps5/tools/veyra_ps5.py close): the app ends
-// itself the way the system expects; killing a title that is rendering has
-// been followed by lost consoles (ps5-homebrew-ui's AGENTS.md).
-void quit_if_asked() {
-    if (access(kQuit.c_str(), F_OK) != 0) {
-        return;
-    }
-    unlink(kQuit.c_str());
-    std::printf("veyra: quit requested\n");
-    std::fflush(nullptr);
-    sceSystemServiceLoadExec("exit", nullptr);
-}
-
 // The screen as a 24-bit BMP (glReadPixels of the TV's framebuffer), for
 // checking the screen from the PC.
 bool save_screen(const char * path, int width, int height) {
@@ -592,22 +519,6 @@ bool save_screen(const char * path, int width, int height) {
     }
     std::fclose(f);
     return ok;
-}
-
-// A request file from the PC: its first line, and the file is consumed.
-std::string take_request_file(const char * path) {
-    if (access(path, F_OK) != 0) {
-        return {};
-    }
-    std::string line;
-    std::ifstream in(path);
-    std::getline(in, line);
-    in.close();
-    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
-        line.pop_back();
-    }
-    unlink(path);
-    return line.empty() ? std::string("-") : line;
 }
 
 // Where the memory is: the pool's free part, the CPU heap, and what ggml
@@ -654,26 +565,46 @@ double free_gib(const std::string & dir) {
     return -1;
 }
 
+// Whether a model lies in a folder that is Veyra's: only there it deletes one.
+bool own_folder(const std::string & file) {
+    const std::string folder = file.substr(0, file.find_last_of('/') + 1);
+    return folder.rfind(kModels + "/", 0) == 0 || folder.rfind(kStorageModels + "/", 0) == 0 ||
+           (folder.rfind("/mnt/", 0) == 0 && folder.find("/veyra/models/") != std::string::npos);
+}
+
+// Deletes a model's file or files, or the folder of one that was taken apart. False if it is not Veyra's to delete.
+bool delete_model(const std::string & file) {
+    if (!own_folder(file)) {
+        return false;
+    }
+    std::error_code ec;
+    if (is_pack(file)) {
+        std::filesystem::remove_all(file.substr(0, file.find_last_of('/')), ec);
+        return !ec;
+    }
+    bool ok = std::filesystem::remove(file, ec);
+    if (const size_t at = file.rfind("-00001-of-"); at != std::string::npos) {
+        const int parts = std::atoi(file.c_str() + at + 10);
+        for (int i = 2; ok && i <= parts; i++) {
+            char part[32];
+            std::snprintf(part, sizeof(part), "-%05d-of-%05d.gguf", i, parts);
+            std::filesystem::remove(file.substr(0, at) + part, ec);
+        }
+    }
+    return ok;
+}
+
 // The key of the server, made on the first start: five groups of four, to be typed once on a computer. 100 random bits.
 std::string server_key() {
     const std::string path = kDir + "/api-key";
     if (const auto known = read_lines(path.c_str()); !known.empty() && known[0].size() >= 16) {
         return known[0];
     }
-    // From the processor: the console gives a title no random numbers (libSceRandom is not there), and the SDK's
-    // arc4random only counts on from the clock. Some Zen 2 processors answer with all ones after a sleep.
-    unsigned long long words[3] = {};
-    for (int i = 0, tries = 0; i < 3; tries++) {
-        if (tries == 100) {
-            std::printf("veyra: the processor gives no random numbers, so there is no key\n");
-            return {};
-        }
-        if (_rdrand64_step(&words[i]) && words[i] != ~0ull && words[i] != 0 && (i == 0 || words[i] != words[i - 1])) {
-            i++;
-        }
-    }
     unsigned char random[20];
-    std::memcpy(random, words, sizeof(random));
+    if (!random_bytes(random, sizeof(random))) {
+        std::printf("veyra: the processor gives no random numbers, so there is no key\n");
+        return {};
+    }
     std::string key;
     for (int i = 0; i < 20; i++) {
         if (i && i % 4 == 0) {
@@ -791,7 +722,6 @@ struct Models {
 
     static std::vector<ModelRow> plan_rows(const Settings & settings, double budget_gib, const std::string & running) {
         std::vector<ModelRow> rows;
-        const std::string table = find_table(kModelDirs);
         for (const auto & path : find_models(kModelDirs)) {
             const ModelInfo m = read_model_info(path);
             if (m.arch == "dflash") {
@@ -803,17 +733,26 @@ struct Models {
             row.drive = drive_name(path);
             row.file_bytes = m.file_bytes;
             row.file_type = m.file_type;
-            row.veyra = runs_on_veyra(m, settings.muse_on_veyra);
+            row.veyra = m.whole() || runs_on_veyra(m, settings.muse_on_veyra);
+            row.paged = m.pack || m.whole();
+            row.own = own_folder(path);
             if (!m.ok) {
                 row.plan = m.error;
                 rows.push_back(row);
                 continue;
             }
-            const Plan p = plan_for(m, settings, budget_gib, table);
+            Plan p;
+            if (m.whole()) {
+                row.whole = true;
+                p.why = "Veyra has to take it apart first";
+            } else {
+                p = plan_for(m, settings, budget_gib, m.pack ? find_table(kModelDirs, path) : std::string());
+            }
             const Preset * pre = find_preset(m);
             row.arch = m.arch;
             row.plan = p.why;
             row.fits = p.fits;
+            row.speed = p.speed;
             row.size_gib = m.file_bytes / 1073741824.0;
             row.preset = pre ? pre->label : "";
             row.current = path == running;
@@ -834,7 +773,7 @@ struct Models {
     // The arguments for a model: the planner's, or app-args.txt's verbatim.
     std::vector<std::string> args_for(const std::string & path, Live & model_part) {
         const ModelInfo m = read_model_info(path);
-        const std::string table = m.pack ? find_table(kModelDirs) : std::string();
+        const std::string table = m.pack ? find_table(kModelDirs, path) : std::string();
         const bool own = runs_on_veyra(m, settings.muse_on_veyra);
         Plan p = plan_for(m, settings, budget_gib, table);
         if (own && !m.pack) {
@@ -1028,6 +967,7 @@ int main(int, char **) {
     setenv("LLAMA_CACHE", (kDir + "/cache").c_str(), 0);
     setenv("MESA_SHADER_CACHE_DIR", (kDir + "/shader-cache").c_str(), 0);
     setenv("VEYRA_SHADER_ROOT", "/app0", 0);
+    https_roots("/app0/certificates.pem");
 
     Models models;
     models.settings = load_settings(kSettings.c_str());
@@ -1095,9 +1035,12 @@ int main(int, char **) {
         const long mib = std::strtol(param_field("downloadDataSize").c_str(), nullptr, 10);
         screen.ask_storage(param_field("titleId"),
                            mib >= 1024 ? std::to_string(mib / 1024) + " GiB" : std::to_string(mib) + " MiB", firmware());
+    } else if (!engine_only && !restarted && !models.settings.updates_asked) {
+        screen.ask_updates();
     }
 
     // Everything slow happens beside the first pictures: the GPU's memory, the models' headers, the conversations.
+    Updates updates;
     Market  market;
     Manage  manage(market);  // before control, whose thread asks it
     Control control;
@@ -1180,6 +1123,7 @@ int main(int, char **) {
     int  saved_seen = 0;  // downloads finished, as last seen
     bool ready = false;   // the thread above is done and its results are taken over
     bool scratch_warned = false;
+    static std::atomic<double> scratch_gib = 0;
     unsigned chat_seen = 0;
     Pace pace;
     ui::Frame frame;
@@ -1203,6 +1147,20 @@ int main(int, char **) {
         }
         std::printf("veyra: settings saved\n");
     };
+    // What asks the drive something has its own thread: a drive that is written to can take seconds to answer.
+    PcRequests pc;
+    pc.start(kDir);
+    if (kDir == "/data/veyra") {  // it does not see a sandbox
+        vy_files_helper([] { return start_writer(); });
+    }
+    std::thread([] {
+        for (;;) {
+            scratch_gib = folder_bytes(kScratch.c_str()) / 1073741824.0;
+            sleep(10);
+        }
+    }).detach();
+    bool quit = false;
+    std::string newer;  // a version that is out
     for (uint64_t n = 0;; ++n) {
         const int64_t now = hui::sys::monotonic_us();
         const float dt = n == 0 ? 1.0f / 60.0f : std::min(0.05f, (float) (now - last) / 1e6f);
@@ -1219,16 +1177,17 @@ int main(int, char **) {
             control.set_log_files(kLog, kEngineLog);  // the only files the logs endpoint reads
             // The engine-only title answers them: it has no other way to be worked.
             const bool lan = engine_only || access((kDir + "/control.lan").c_str(), F_OK) == 0;
-            market.start(models.budget_gib, kDir + "/downloads.json", models.settings.muse_on_veyra);
+            market.start({ models.budget_gib, kDir + "/downloads.json", models.settings.muse_on_veyra, kModelDirs, free_gib });
             control.set_more([&manage](const std::string & method, const std::string & path, const std::string & query) {
                 return manage.handle(method, path, query);
             });
-            manage.publish(models.settings, models.rows, mounted_drives());
+            manage.publish(models.settings, models.rows);
             const std::string token = kDir + "/control.token";
             if (access(token.c_str(), F_OK) == 0 ? control.start(token, lan) : control.start_with_key(api_key, lan)) {
                 std::printf("veyra: control API on %s:8082\n", lan ? "the network" : "this console only");
             }
             // Downloads left queued or running carry on, on their own page.
+            market.set_loaded(!first_args.empty());
             market.load_queue();
             for (const auto & d : market.snapshot().downloads) {
                 // Running already, maybe: the queue's thread starts it at once.
@@ -1252,9 +1211,17 @@ int main(int, char **) {
         const size_t count = engine_only ? 0 : pad.read(samples);
         const hui::InputFrame input = tracker.update(std::span<const hui::PadSample>(samples, count), (uint64_t) now);
         Live live = stats.snapshot();
+        live.newer = newer;
         if (ready && n % 30 == 0) {
+            updates.tick(models.settings.updates, now / 1e6);
+            if (const std::string v = updates.newer(); v != newer) {
+                newer = v;
+                if (engine_only && !v.empty()) {  // it has no screen to say so
+                    notify(("Veyra Engine: version " + v + " is out. See " VY_RELEASES).c_str());
+                }
+            }
             control.publish(live, models.rows);
-            manage.publish(models.settings, models.rows, live.drives);
+            manage.publish(models.settings, models.rows);
             models.publish(stats);
         }
         if (g_server_rc >= 0 && live.state != ServerState::failed && live.state != ServerState::no_model) {
@@ -1284,7 +1251,7 @@ int main(int, char **) {
         // testing the screens without a controller in hand.
         hui::InputFrame in = input;
         if (n % 20 == 10) {
-            const std::string key = take_request_file((kDir + "/press").c_str());
+            const std::string key = pc.take("press");
             const struct {
                 const char *   name;
                 hui::Action    action;
@@ -1331,7 +1298,7 @@ int main(int, char **) {
         // The scratch folder: its size for the screen, and one warning each
         // time it grows past the limit.
         if (n % 600 == 300) {
-            const double gib = folder_bytes(kScratch.c_str()) / 1073741824.0;
+            const double gib = scratch_gib;
             stats.set_scratch(gib);
             const bool over = gib > models.settings.scratch_limit_gib;
             if (over && !scratch_warned) {
@@ -1343,6 +1310,7 @@ int main(int, char **) {
             scratch_warned = over;
         }
         if (ready && n % 10 == 0) {
+            market.set_loaded(!models.running.empty());
             MarketView mv = market.snapshot();
             // A finished download joins the library.
             if (mv.saved != saved_seen) {
@@ -1389,11 +1357,13 @@ int main(int, char **) {
             if (auto remote_model = control.take_request()) {
                 req.kind = *remote_model == "none" ? ui::Request::unload : ui::Request::load;
                 req.path = *remote_model == "none" ? "" : *remote_model;
+            } else if (const std::string file = manage.take_delete(); !file.empty()) {
+                req.kind = ui::Request::delete_model, req.path = file;
             }
         }
         // The same requests from the PC (ps5/tools/veyra_ps5.py).
         if (ready && n % 60 == 30 && req.kind == ui::Request::none) {
-            const auto asked = [](const char * name) { return take_request_file((kDir + "/" + name).c_str()); };
+            const auto asked = [&](const char * name) { return pc.take(name); };
             if (std::string p = asked("load"); !p.empty()) {
                 req.kind = ui::Request::load, req.path = p;
             } else if (!asked("unload").empty()) {
@@ -1403,9 +1373,9 @@ int main(int, char **) {
             } else if (std::string s = asked("say"); !s.empty()) {
                 req.kind = ui::Request::chat_send, req.path = s;
             } else if (std::string u = asked("fetch"); !u.empty()) {
-                std::thread(probe_fetch, u).detach();
-            } else if (!asked("bench-write").empty()) {
-                std::thread(probe_write).detach();
+                std::thread(probe_fetch, u, kDir).detach();
+            } else if (std::string w = asked("bench-write"); !w.empty()) {
+                std::thread(probe_write, w, kDir).detach();
             } else if (std::string q = asked("search"); !q.empty()) {
                 market.search(q == "-" ? std::string() : q);  // a query typed on the PC
             } else if (!asked("pace").empty()) {
@@ -1425,7 +1395,7 @@ int main(int, char **) {
             }
             if (manage.take_quit()) {
                 std::printf("veyra: asked to close by the control API\n");
-                std::ofstream(kQuit) << "-\n";  // quit_if_asked() below
+                quit = true;
             }
         }
         switch (req.kind) {
@@ -1440,10 +1410,27 @@ int main(int, char **) {
             case ui::Request::market_download: {
                 MarketJob job;
                 if (market.job(req.repo, req.file, req.path.empty() ? models.settings.download_dir : req.path, &job)) {
-                    market.enqueue(job, free_gib(job.dir));
+                    market.enqueue(job);
                 }
                 break;
             }
+            case ui::Request::take_apart: {
+                // A Qwen4 that was copied here in one file.
+                const auto row = std::find_if(models.rows.begin(), models.rows.end(), [&](const ModelRow & r) { return r.whole && r.file == req.path; });
+                if (row != models.rows.end() && market.enqueue({ "", row->file, "", models.settings.download_dir, row->file_bytes, Kind::unknown, {} })) {
+                    screen.go(ui::Page::downloads);
+                }
+                break;
+            }
+            case ui::Request::delete_model:
+                if (req.path != models.running && std::any_of(models.rows.begin(), models.rows.end(), [&](const ModelRow & r) { return r.own && r.file == req.path; })) {
+                    const std::string name = model_name(req.path);
+                    const bool gone = delete_model(req.path);
+                    std::printf("veyra: %s %s\n", gone ? "deleted" : "could not delete", req.path.c_str());
+                    notify(("Veyra: " + name + (gone ? " was deleted" : " could not be deleted")).c_str());
+                    models.rescan(stats, false);
+                }
+                break;
             case ui::Request::download_pause: market.pause(req.repo); break;
             case ui::Request::download_resume: market.resume(req.repo); break;
             case ui::Request::download_remove: market.remove(req.repo); break;
@@ -1452,7 +1439,7 @@ int main(int, char **) {
                 // saved to disk, starts the download in the new process.
                 MarketJob job;
                 if (market.job(req.repo, req.file, req.path.empty() ? models.settings.download_dir : req.path, &job) &&
-                    market.enqueue(job, free_gib(job.dir))) {
+                    market.enqueue(job)) {
                     std::ofstream(kChoice) << "none\n";
                     std::printf("veyra: restarting to download %s/%s without a model\n", job.repo.c_str(), job.file.c_str());
                     screen.set_busy("Unloading " + model_name(models.running), "The app restarts without it, then the download starts");
@@ -1533,7 +1520,7 @@ int main(int, char **) {
             }
             renderer.draw(frame.overlay);
             display.present(renderer);
-            if (n % 20 == 15 && !take_request_file((kDir + "/screenshot").c_str()).empty()) {
+            if (n % 20 == 15 && !pc.take("screenshot").empty()) {
                 const bool ok = save_screen((kDir + "/screen.bmp").c_str(), display.width(), display.height());
                 std::printf("veyra: screenshot %s\n", ok ? "saved" : "failed");
             }
@@ -1555,8 +1542,12 @@ int main(int, char **) {
         if (n == 240) {
             pace.report("of the start");
         }
-        if (n % 60 == 0) {
-            quit_if_asked();
+        // The app ends itself the way the system expects: killing a title that is drawing has been followed by lost consoles
+        // (ps5-homebrew-ui's AGENTS.md).
+        if (quit || !pc.take("quit").empty()) {
+            std::printf("veyra: quit requested\n");
+            std::fflush(nullptr);
+            sceSystemServiceLoadExec("exit", nullptr);
         }
     }
 }

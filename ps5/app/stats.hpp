@@ -37,10 +37,14 @@ struct ModelRow {
     std::string plan;   // the planner's line ("64k context, q8_0 cache: 9.9 of 11.0 GiB")
     std::string preset;     // the preset that filled its sampling ("Qwen 3.8"), or empty
     double      size_gib = 0;
+    double      speed    = 0;   // tokens a second to expect, 0 if that is not known
     uint64_t    file_bytes = 0; // measured whole-file size; 0 means unavailable
     std::optional<uint32_t> file_type; // GGUF general.file_type, not per-tensor precision
     bool        veyra    = false;  // a Veyra pack: runs on Veyra's own engine, any other GGUF on llama.cpp
     bool        fits     = false;
+    bool        whole    = false;  // a Qwen4 in one file, which has to be taken apart first
+    bool        paged    = false;  // reads its experts from the drive as it needs them
+    bool        own      = false;  // in a folder of Veyra's, which may delete it
     bool        current  = false;
     std::string drive;  // the Drive's name it is on; every drive loads alike
 };
@@ -65,6 +69,10 @@ struct Live {
     float gen_tps    = 0;    // over the last generation interval
     float prompt_tps = 0;    // last prompt
     float answer_tps = 0;    // the last answer as a whole; 0 when the server does not say
+    // The prompt that is being read: its new tokens, those read, and the seconds left, below 0 while nobody can say. 0 of 0: none is.
+    uint32_t reading = 0, reading_of = 0;
+    float    reading_left = -1;
+    std::string newer;   // a version that is newer than this one, "1.3.0"
     std::vector<float> gen_history;   // tok/s per second, oldest first (0 while idle)
     std::vector<float> gpu_history;   // GPU busy 0..1 per second
     std::vector<float> cpu_history;   // CPU use 0..1 per second
@@ -99,6 +107,7 @@ struct Live {
     // Loading: how much of the model and its cache is on the GPU, 0..1, or -1.
     float load_progress = -1;
     double load_gib = 0;     // what will be in memory once it is loaded, as planned
+    uint32_t kernels = 0, kernels_made = 0;  // while the GPU's programs are compiled, once after an update
 
     // Session.
     double   uptime_s  = 0;

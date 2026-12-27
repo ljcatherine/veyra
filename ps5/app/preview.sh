@@ -12,6 +12,7 @@ set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 work="${VEYRA_WORK:-$HOME/veyra-ps5build/work}"
 kit="${VEYRA_UI_KIT:-$work/app/third_party/ps5-homebrew-ui}"
+llama="${VEYRA_LLAMA:-$work/app/third_party/llama.cpp}"
 out="$root/build/app-preview"
 obj="$out/obj"
 mkdir -p "$obj"
@@ -22,7 +23,7 @@ cc=${HOST_CC:-clang}
 # host platform functions, and the app's screens.
 mapfile -t sources < <(find "$kit/src/gfx" "$kit/src/ui" "$kit/src/core" "$kit/src/audio" "$kit/src/third_party" \
     -type f \( -name '*.cpp' -o -name '*.c' \) | sort)
-sources+=("$kit/host/platform_host.cpp" "$root/ps5/app/screen/"*.cpp "$root/ps5/app/stats.cpp"
+sources+=("$kit/host/platform_host.cpp" "$root/ps5/app/screen/"*.cpp "$root/ps5/app/"{stats,market,writer}.cpp
     "$root/ps5/app/preview_main.cpp")
 
 compile() {
@@ -34,14 +35,15 @@ compile() {
         if [[ $src == *.c ]]; then
             $cc -std=c11 -O2 -w -I"$kit/src" -c "$src" -o "$o"
         else
-            $cxx -std=c++20 -O2 -Wall -Wextra -DGL_GLEXT_PROTOTYPES=1 -I"$kit/src" -I"$kit/host" -I"$kit/third_party" \
-                -I"$root/ps5/app" -c "$src" -o "$o"
+            $cxx -std=c++20 -O2 -Wall -Wextra -ffunction-sections -DGL_GLEXT_PROTOTYPES=1 -I"$kit/src" -I"$kit/host" -I"$kit/third_party" \
+                -I"$root/ps5/app" -I"$root/engine/src" -isystem "$llama/vendor" -c "$src" -o "$o"
         fi
     fi
     echo "$o"
 }
 export -f compile
-export root kit obj cxx cc
+export root kit llama obj cxx cc
 mapfile -t objects < <(printf '%s\n' "${sources[@]}" | xargs -P "$(nproc)" -I{} bash -c 'compile "$@"' _ {})
-$cxx "${objects[@]}" ${LDFLAGS:-} -lEGL -lGL -lm -pthread -o "$out/veyra_preview"
+# Of the market and the writer only the names of things are used here, so what they need is not linked.
+$cxx "${objects[@]}" -Wl,--gc-sections ${LDFLAGS:-} -lEGL -lGL -lm -pthread -o "$out/veyra_preview"
 "$out/veyra_preview" "$kit/assets" "$out"

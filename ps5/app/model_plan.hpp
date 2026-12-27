@@ -32,8 +32,11 @@ struct ModelInfo {
     uint32_t    full_attn_every = 1;   // 1: every layer is attention
     uint32_t    n_ctx_train     = 0;
     uint32_t    n_expert        = 0;   // 0: dense
-    bool        pack            = false; // a folder of "veyra job pack": model.gguf without the experts, which are beside it
+    uint32_t    n_draft         = 0;   // its own layers for drafts
+    bool        pack            = false; // a model taken apart (engine/src/vy_pack.h): model.gguf without the experts, which are beside it
+    bool        whole() const { return !pack && arch == "qwen4exp"; }  // has to be taken apart first
     uint64_t    resident_bytes  = 0;   // of a pack: model.gguf alone, always in memory. Of a Muse: the file without its embeddings
+    uint64_t    embedding_bytes = 0;   // of a pack: its token embeddings, which are in both parts and never in memory
     uint64_t    state_bytes     = 0;   // recurrent state, all layers (f32)
     std::string mmproj;                // a vision projector beside the model, or empty
     uint64_t    mmproj_bytes    = 0;
@@ -82,6 +85,7 @@ struct Plan {
     double      state_gib    = 0;
     double      reserve_gib  = 0;   // compute buffers and the CPU side
     double      total_gib    = 0;
+    double      speed        = 0;   // tokens a second to expect in a chat, 0 if nobody knows
     std::string why;          // one line for the UI
     std::vector<std::string> args;  // full llama-server arguments
 };
@@ -109,8 +113,9 @@ uint32_t saved_texts_mib(uint32_t wish_gib, double free_gib);
 // Whether this path is the model.gguf of a pack, and the name to show for a model: the file's, or a pack's folder's.
 bool is_pack(const std::string & path);
 std::string model_name(const std::string & path);
-// The first n-gram table in the given folders or one below them (a file or a folder with "ngram" in its name), or empty.
-std::string find_table(const std::vector<std::string> & dirs);
+// The n-gram table for a pack: the folder NAME-ngram beside the folder NAME or NAME-experts, else the first in the given
+// folders or one below them (a file or a folder with "ngram" in its name), or empty.
+std::string find_table(const std::vector<std::string> & dirs, const std::string & pack = {});
 
 // Every .gguf in the given folders, sorted by name, and the packs one folder
 // below them. Split files are listed by their first part only.

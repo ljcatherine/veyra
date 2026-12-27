@@ -1,10 +1,13 @@
 /* veyra status, veyra connect, veyra claude and veyra ps5: the side that talks to a server, on this computer, on another one or on a PS5.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "cli.h"
+#include "veyra_version.h"
+#include "vy_newer.h"
 
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -261,24 +264,30 @@ static FILE *create_private(const char *path) {
     return f;
 }
 
-/* Puts the server into [client] of veyra.conf and leaves every other line as it is. */
-static bool save_client(const char *url, const char *key_file) {
-    char path[PATH_ROOM], line[2048], made[PATH_ROOM + 8], name[64], keys[PATH_ROOM + 16] = "";
+/* Puts values into [client] of veyra.conf, instead of those with the same names, and leaves every other line as it is. NULL: no value. */
+struct setting { const char *name, *value; };
+static bool save_client(const struct setting *set, int count) {
+    char path[PATH_ROOM], line[2048], made[PATH_ROOM + 8], name[64], lines[2 * PATH_ROOM] = "";
     settings_path(path);
     snprintf(made, sizeof made, "%s.new", path);
-    if (key_file) snprintf(keys, sizeof keys, "key-file = %s\n", key_file);
+    for (int i = 0; i < count; i++)
+        if (set[i].value) snprintf(lines + strlen(lines), sizeof lines - strlen(lines), "%s = %s\n", set[i].name, set[i].value);
     FILE *out = create_private(made), *in = fopen(path, "r");
     if (!out) { if (in) fclose(in); return false; }
     bool here = false, done = false, ended = true;
     while (in && fgets(line, sizeof line, in)) {
         const char *s = line + strspn(line, " \t");
         if (*s == '[') here = !strncmp(s, "[client]", 8);
-        else if (here && sscanf(s, "%63[a-z-]", name) == 1 && (!strcmp(name, "url") || !strcmp(name, "key-file"))) continue;
+        else if (here && sscanf(s, "%63[a-z-]", name) == 1) {
+            int i = 0;
+            while (i < count && strcmp(name, set[i].name)) i++;
+            if (i < count) continue;
+        }
         fputs(line, out);
         ended = strchr(line, '\n') != NULL;
-        if (here && *s == '[' && !done) fprintf(out, "%surl = %s\n%s", ended ? "" : "\n", url, keys), done = ended = true;
+        if (here && *s == '[' && !done) fprintf(out, "%s%s", ended ? "" : "\n", lines), done = ended = true;
     }
-    if (!done) fprintf(out, "%s%s[client]\nurl = %s\n%s", ended ? "" : "\n", in ? "\n" : "", url, keys);
+    if (!done) fprintf(out, "%s%s[client]\n%s", ended ? "" : "\n", in ? "\n" : "", lines);
     if (in) fclose(in);
     const bool wrote = !ferror(out);
     if (!fclose(out) && wrote && !rename(made, path)) return true;
@@ -338,7 +347,7 @@ int cmd_connect(int argc, char **argv) {
         fprintf(f, "%s\n", s.key);
         if (fclose(f)) { fprintf(stderr, "veyra: cannot write %s: %s\n", file, strerror(errno)); return 1; }
     }
-    if (!save_client(s.url, file[0] ? file : NULL)) return 1;
+    if (!save_client((struct setting[]){{"url", s.url}, {"key-file", file[0] ? file : NULL}}, 2)) return 1;
     settings_path(where);
     if (!model) { printf("Connected to %s, which has no model loaded.\nSaved in %s. Choose one with: veyra ps5 models\n", s.url, where); return 0; }
     printf("Connected to %s, which runs %s with %ld tokens of context.\nSaved in %s. Start Claude Code with: veyra claude\n", s.url, m.model, m.context, where);
@@ -405,26 +414,33 @@ static bool holds(const char *text, const char *part) {
     return !*part;
 }
 
-static int ps5_models(const struct server *c, const char *wanted, char id[32]) {
-    char *body = control(c, "GET", "/v1/control/models"), one[4096], label[256], found[256] = "", value[64];
+/* Lists the models, or finds the only one with this name or part of a name: its id and its whole name. kind is what to
+ * choose from: "fits" for those that can be loaded, "whole" for a Qwen4 in one file, "own" for those Veyra may delete. */
+static int ps5_models(const struct server *c, const char *wanted, const char *kind, char id[32], char name[256]) {
+    char *body = control(c, "GET", "/v1/control/models"), one[4096], label[256], found[400] = "", value[64];
     if (!body) return -1;
     int count = 0;
     for (int exact = wanted ? 1 : 0; exact >= 0 && !count; exact--)
         for (const char *p = array(body, "models"); next_object(&p, one, sizeof one);) {
             json_value(one, "label", label, sizeof label);
             if (wanted && !(exact ? !strcmp(label, wanted) : holds(label, wanted))) continue;
+            if (wanted && !(json_value(one, kind, value, sizeof value) && !strcmp(value, "true"))) continue;
             const bool fits = json_value(one, "fits", value, sizeof value) && !strcmp(value, "true");
-            if (wanted && !fits) continue;
+            const bool whole = json_value(one, "whole", value, sizeof value) && !strcmp(value, "true");
             json_value(one, "current", value, sizeof value);
             const bool current = !strcmp(value, "true");
             const double gib = json_value(one, "file_size_bytes", value, sizeof value) ? atof(value) / 1073741824.0 : 0;
-            if (wanted) json_value(one, "id", id, 32), snprintf(found, sizeof found, "%s", label);
-            if (!wanted || count) printf("%c %-60s %6.1f GiB%s\n", current ? '*' : ' ', label, gib, fits ? "" : "  too big");
-            else if (wanted) snprintf(found, sizeof found, "%c %-60s %6.1f GiB", current ? '*' : ' ', label, gib);
+            char line[400];
+            int n = snprintf(line, sizeof line, "%c %-60s %6.1f GiB", current ? '*' : ' ', label, gib);
+            if (!fits) snprintf(line + n, sizeof line - (size_t)n, "%s", whole ? "  in one file: veyra ps5 pack takes it apart" : "  too big");
+            else if (json_value(one, "tokens_per_second", value, sizeof value) && atof(value) > 0) snprintf(line + n, sizeof line - (size_t)n, "  about %s tokens/s", value);
+            if (wanted && !count) json_value(one, "id", id, 32), snprintf(name, 256, "%s", label), snprintf(found, sizeof found, "%s", line);
+            else printf("%s\n", line);
             count++;
         }
     if (wanted && count > 1) printf("%s\n", found), fprintf(stderr, "veyra: more than one model has \"%s\" in its name\n", wanted);
-    if (wanted && !count) fprintf(stderr, "veyra: no model that fits has \"%s\" in its name. veyra ps5 models lists them\n", wanted);
+    if (wanted && !count) fprintf(stderr, "veyra: no model %s has \"%s\" in its name. veyra ps5 models lists them\n",
+                                    *kind == 'f' ? "that fits" : *kind == 'w' ? "in one file" : "that Veyra may delete", wanted);
     free(body);
     return count;
 }
@@ -459,14 +475,17 @@ int cmd_ps5(int argc, char **argv) {
              "Works Veyra on the PS5 that veyra connect remembers. Veyra Engine, the one without a screen, always answers; Veyra with\n"
              "a screen only if the file /data/veyra/control.lan exists.\n\n"
              "  status                     What it runs, how fast, and how much memory is left\n"
-             "  models                     The models there, * for the loaded one\n"
+             "  models                     The models there, * for the loaded one, and the speed to expect\n"
              "  load NAME                  Load another model; a part of its name is enough\n"
              "  unload                     Free the memory\n"
              "  rescan                     Look for models again, after copying one there\n"
              "  search [WORDS]             Find GGUF models on Hugging Face\n"
-             "  files OWNER/NAME           What a repository has\n"
-             "  download OWNER/NAME FILE   Download one to the console\n"
+             "  files OWNER/NAME           What a repository has, and the speed to expect\n"
+             "  download OWNER/NAME FILE   Download one to the console. A Qwen4 is taken apart as it arrives, and brings its\n"
+             "                             table of n-grams if there is none yet\n"
              "  downloads [pause|resume|remove NUMBER]\n"
+             "  pack NAME                  Take a Qwen4 apart that was copied there in one file\n"
+             "  delete NAME                Delete a model there. Asks first, unless --yes follows\n"
              "  settings [NAME=VALUE ...]  Show or change them. They count from the next load\n"
              "  log [app|engine]           The last lines\n"
              "  close                      End Veyra on the console");
@@ -478,7 +497,7 @@ int cmd_ps5(int argc, char **argv) {
     if (++at >= argc) { fprintf(stderr, "veyra ps5: what should it do? veyra ps5 --help lists the commands\n"); return 2; }
     const struct server c = control_of(&s);
     const char *what = argv[at++], *first = at < argc ? argv[at] : NULL, *second = at + 1 < argc ? argv[at + 1] : NULL;
-    char path[1600], *body, one[4096], id[32], text[512], more[64], size[32];
+    char path[1600], *body, one[4096], id[32], name[256], text[512], more[64], size[32];
 
     if (!strcmp(what, "status")) {
         if (!(body = control(&c, "GET", "/v1/control/status"))) return 1;
@@ -488,14 +507,34 @@ int cmd_ps5(int argc, char **argv) {
             {"requests", "requests", ""}, {"soc_temperature", "chip", " C"}, {"soc_power_w", "power", " W"}};
         for (size_t i = 0; i < sizeof lines / sizeof *lines; i++)
             if (json_value(body, lines[i].name, text, sizeof text) && strcmp(text, "null")) printf("%-12s %s%s\n", lines[i].shown, text, lines[i].unit);
+        if (json_value(body, "newer_version", text, sizeof text) && strcmp(text, "null")) printf("%-12s version %s is out: https://" VY_RELEASES "\n", "news", text);
+        if (json_value(body, "kernels_total", size, sizeof size) && atof(size) > 0 && json_value(body, "kernels_made", more, sizeof more))
+            printf("%-12s %s of %s programs for the GPU are ready, which happens once\n", "first start", more, size);
+        if (json_value(body, "reading_total", size, sizeof size) && atof(size) > 0 && json_value(body, "reading_tokens", more, sizeof more)) {
+            printf("%-12s %.0f %% of %s tokens read", "question", 100 * atof(more) / atof(size), size);
+            if (json_value(body, "reading_seconds_left", text, sizeof text) && strcmp(text, "null"))
+                printf(atof(text) < 90 ? ", about %.0f s left" : ", about %.0f min left", ceil(atof(text) < 90 ? atof(text) : atof(text) / 60));
+            printf("\n");
+        }
     } else if (!strcmp(what, "models")) {
-        return ps5_models(&c, NULL, id) < 0;
+        return ps5_models(&c, NULL, NULL, id, name) < 0;
     } else if (!strcmp(what, "load") && first) {
-        if (ps5_models(&c, first, id) != 1) return 1;
+        if (ps5_models(&c, first, "fits", id, name) != 1) return 1;
         snprintf(path, sizeof path, "/v1/control/models/%s/load", id);
         if (!(body = control(&c, "POST", path))) return 1;
         free(body);
         return ps5_wait(&c);
+    } else if ((!strcmp(what, "pack") || !strcmp(what, "delete")) && first) {
+        const bool pack = *what == 'p';
+        if (ps5_models(&c, first, pack ? "whole" : "own", id, name) != 1) return 1;
+        if (!pack && !(second && !strcmp(second, "--yes"))) {
+            fprintf(stderr, "Delete %s from the console? It cannot be brought back. [y/N] ", name);
+            if (!fgets(more, sizeof more, stdin) || (more[0] != 'y' && more[0] != 'Y')) { fprintf(stderr, "Nothing was deleted\n"); return 1; }
+        }
+        snprintf(path, sizeof path, "/v1/control/models/%s/%s", id, what);
+        if (!(body = control(&c, "POST", path))) return 1;
+        if (pack) printf("Queued %s. veyra ps5 downloads shows how far it is\n", name);
+        else printf("Deleting %s\n", name);
     } else if (!strcmp(what, "unload") || !strcmp(what, "rescan") || !strcmp(what, "close")) {
         if (!(body = control(&c, "POST", *what == 'u' ? "/v1/control/models/unload" : *what == 'r' ? "/v1/control/models/rescan" : "/v1/control/quit"))) return 1;
         puts(*what == 'u' ? "Unloading" : *what == 'r' ? "Reading the models" : "Closing");
@@ -509,8 +548,11 @@ int cmd_ps5(int argc, char **argv) {
         snprintf(path, sizeof path, "/v1/control/market?repo="), add_query(path, sizeof path, first);
         if (!(body = control(&c, "GET", path))) return 1;
         for (const char *p = array(body, "files"); next_object(&p, one, sizeof one);)
-            if (json_value(one, "name", text, sizeof text) && json_value(one, "bytes", size, sizeof size) && json_value(one, "too_big", more, sizeof more))
-                printf("%-70s %6.1f %s%s\n", text, SIZE(size), strcmp(more, "true") ? "" : "  too big");
+            if (json_value(one, "name", text, sizeof text) && json_value(one, "bytes", size, sizeof size) && json_value(one, "too_big", more, sizeof more)) {
+                printf("%-70s %6.1f %s%s", text, SIZE(size), strcmp(more, "true") ? "" : "  too big");
+                if (json_value(one, "tokens_per_second", more, sizeof more) && atof(more) > 0) printf("  about %s tokens/s", more);
+                printf("%s\n", json_value(one, "best", more, sizeof more) && !strcmp(more, "true") ? "  recommended" : "");
+            }
     } else if (!strcmp(what, "download") && first && second) {
         snprintf(path, sizeof path, "/v1/control/downloads?repo="), add_query(path, sizeof path, first);
         snprintf(path + strlen(path), sizeof path - strlen(path), "&file="), add_query(path, sizeof path, second);
@@ -526,7 +568,8 @@ int cmd_ps5(int argc, char **argv) {
         if (!(body = control(&c, "GET", "/v1/control/downloads"))) return 1;
         for (const char *p = array(body, "downloads"); next_object(&p, one, sizeof one);) {
             char number[16] = "", state[16] = "", speed[32] = "0", done[32] = "0", note[256] = "";
-            json_value(one, "number", number, sizeof number), json_value(one, "file", text, sizeof text), json_value(one, "state", state, sizeof state);
+            json_value(one, "number", number, sizeof number), json_value(one, "state", state, sizeof state);
+            if (!json_value(one, "name", text, sizeof text)) json_value(one, "file", text, sizeof text); /* before 1.2 */
             json_value(one, "bytes", size, sizeof size), json_value(one, "done", done, sizeof done), json_value(one, "bytes_per_second", speed, sizeof speed);
             json_value(one, "note", note, sizeof note);
             printf("%3s  %-60s %-9s %3.0f %% of %.1f %s", number, text, state, atof(size) > 0 ? 100 * atof(done) / atof(size) : 0, SIZE(size));
@@ -541,11 +584,11 @@ int cmd_ps5(int argc, char **argv) {
             snprintf(text, sizeof text, "%.*s", (int)(eq - argv[i]), argv[i]);
             snprintf(path + strlen(path), sizeof path - strlen(path), "%c", i == at ? '?' : '&'), add_query(path, sizeof path, text);
             const char *value = eq + 1;
-            if (!strcmp(text, "default_model") && *value) { if (ps5_models(&c, value, id) != 1) return 1; value = id; }
+            if (!strcmp(text, "default_model") && *value) { if (ps5_models(&c, value, "fits", id, name) != 1) return 1; value = id; }
             snprintf(path + strlen(path), sizeof path - strlen(path), "="), add_query(path, sizeof path, value);
         }
         if (!(body = control(&c, first ? "POST" : "GET", path))) return 1;
-        static const char *const names[] = {"longest_context", "kv_type", "drafts", "tools", "scratch_limit_gib", "auto_load", "default_model"};
+        static const char *const names[] = {"longest_context", "kv_type", "drafts", "tools", "scratch_limit_gib", "auto_load", "default_model", "updates"};
         for (size_t i = 0; i < sizeof names / sizeof *names; i++) printf("%-18s %s\n", names[i], json_value(body, names[i], text, sizeof text) ? text : "-");
     } else if (!strcmp(what, "log")) {
         if (first && strcmp(first, "app") && strcmp(first, "engine")) { fprintf(stderr, "veyra ps5 log: app or engine\n"); return 2; }
@@ -565,6 +608,53 @@ int cmd_ps5(int argc, char **argv) {
         return 2;
     }
     free(body);
+    return 0;
+}
+
+/* ----------------------------------------------------------- the version */
+
+/* The newest version there is, asked with curl: this program speaks no HTTPS itself. */
+static bool newest_version(char out[32]) {
+    const char *url = getenv("VEYRA_RELEASES"); /* for the tests */
+    if (!url || strspn(url, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:/._-") != strlen(url)) url = VY_NEWEST_VERSION;
+    char command[512];
+    snprintf(command, sizeof command, "curl -fsSL --max-time 10 -A veyra/" VEYRA_VERSION " %s", url);
+    FILE *f = popen(command, "r");
+    if (!f) return false;
+    static char answer[1 << 18];
+    const size_t n = fread(answer, 1, sizeof answer - 1, f);
+    answer[n] = '\0';
+    return !pclose(f) && json_value(answer, "tag_name", out, 32) && strspn(out, "v0123456789.") == strlen(out);
+}
+
+/* Whether there is a newer one it looks up only if it may. It asks for that once, and only a person at a terminal. */
+int cmd_version(int argc, char **argv) {
+    char may[16], line[16], newest[32], path[PATH_ROOM];
+    if (argc > 1) {
+        const bool help = !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h");
+        fputs("Usage: veyra version\n\n"
+              "The first time it asks whether it may look for a newer version at github.com, each time you type it. The answer is\n"
+              "kept as updates = yes or no below [client] in veyra.conf. Nothing is looked up without a yes, or in a script.\n", help ? stdout : stderr);
+        return help ? 0 : 2;
+    }
+    puts("veyra " VEYRA_VERSION);
+    fflush(stdout);
+    if (!isatty(0) || !isatty(1)) return 0;
+    client_setting("updates", may, sizeof may);
+    if (!may[0]) {
+        printf("\nMay it look for a newer version at github.com each time you type this? GitHub sees your network address\n"
+               "and this version, as with every visit there. Nothing is installed. The question comes once. [y/N] ");
+        fflush(stdout);
+        if (!fgets(line, sizeof line, stdin)) { puts(""); return 0; }
+        snprintf(may, sizeof may, "%s", *line == 'y' || *line == 'Y' ? "yes" : "no");
+        if (!save_client((struct setting[]){{"updates", may}}, 1)) return 1;
+        settings_path(path);
+        printf("Kept in %s\n", path);
+    }
+    if (strcmp(may, "yes")) return 0;
+    if (!newest_version(newest)) fprintf(stderr, "veyra: no answer about newer versions. This needs the program curl, and github.com\n");
+    else if (vy_newer(newest, VEYRA_VERSION)) printf("Version %s is out: https://" VY_RELEASES "\n", newest + (*newest == 'v'));
+    else puts("This is the newest version");
     return 0;
 }
 

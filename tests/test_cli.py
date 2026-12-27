@@ -15,7 +15,7 @@ import gguf
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 VEYRA = os.path.abspath(os.environ.get("VEYRA", ROOT / "build" / "cpu" / "veyra"))
-COMMANDS = ["run", "serve", "claude", "connect", "ps5", "status", "models", "doctor", "bench", "job"]
+COMMANDS = ["run", "serve", "claude", "connect", "ps5", "status", "models", "doctor", "bench", "version", "job"]
 
 
 class Base(unittest.TestCase):
@@ -41,6 +41,61 @@ class Cli(Base):
         code, out, _ = self.veyra("version")
         header = (ROOT / "engine/src/veyra_version.h").read_text()
         self.assertEqual((code, out.strip()), (0, "veyra " + header.split('VEYRA_VERSION "')[1].split('"')[0]))
+
+    @unittest.skipIf(os.name == "nt", "needs a terminal that a program can type into")
+    def test_a_newer_version(self):
+        """The question comes once, only at a terminal, and nothing is looked up without a yes."""
+        import pty
+
+        class Releases(http.server.BaseHTTPRequestHandler):
+            tag, asked = "v99.1.0", []
+
+            def do_GET(self):
+                self.asked.append(self.path)
+                raw = json.dumps({"url": "x", "tag_name": self.tag}, indent=1).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Releases)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def typed(answer, home):
+            env = dict(os.environ, VEYRA_HOME=str(self.home / home), VEYRA_RELEASES=f"http://127.0.0.1:{server.server_port}/latest")
+            env.pop("VEYRA_CONFIG", None)
+            ours, theirs = pty.openpty()
+            program = subprocess.Popen([str(VEYRA), "version"], stdin=theirs, stdout=theirs, stderr=theirs, env=env)
+            os.close(theirs)
+            os.write(ours, answer.encode())
+            out = b""
+            try:
+                while piece := os.read(ours, 4096):
+                    out += piece
+            except OSError:  # how a terminal ends on Linux
+                pass
+            os.close(ours)
+            self.assertEqual(program.wait(), 0)
+            return out.decode()
+
+        self.assertIn("[y/N]", typed("n\n", "no"))
+        self.assertNotIn("[y/N]", typed("", "no"))
+        self.assertEqual(Releases.asked, [])
+        out = typed("y\n", "yes")
+        self.assertIn("[y/N]", out)
+        self.assertIn("Version 99.1.0 is out: https://github.com/", out)
+        self.assertRegex((self.home / "yes" / "veyra.conf").read_text(), r"\[client\]\nupdates = yes\n")
+        Releases.tag = "v0.9.0"
+        out = typed("", "yes")
+        self.assertNotIn("[y/N]", out)
+        self.assertIn("This is the newest version", out)
+        code, out, _ = self.veyra("version", VEYRA_HOME=str(self.home / "yes"))  # not at a terminal: only the version
+        self.assertEqual((code, out.count("\n"), len(Releases.asked)), (0, 1, 2))
 
     def test_help_names_every_command(self):
         code, out, _ = self.veyra("help")
@@ -97,8 +152,23 @@ class Cli(Base):
         self.assertRegex(out, r"Small-IQ3_XXS .*IQ3_XXS +Qwen4 35B A3B")
         self.assertRegex(out, r"Other .*not supported: llama")
         self.assertRegex(out, r"Small-ngram-Q8_0 .*n-gram table")
-        self.assertRegex(out, r"Packed-A3B .*experts from the drive")
+        self.assertRegex(out, r"Packed-A3B .*experts from the drive\n")
         self.assertNotIn("broken", out)
+
+    def test_finds_the_table_of_a_model(self):
+        pack = self.models / "Packed-A3B-experts"
+        pack.mkdir()
+        gguf.write(pack / "model.gguf")
+        (pack / "part-000").write_bytes(b"x" * 1000)
+        self.assertRegex(self.veyra("models")[1], r"Packed-A3B-experts .*lacks its n-gram table")
+        for name in ("Another-ngram-Q8_0", "Packed-A3B-ngram"):  # a folder of pieces, first any, then the one that belongs to the model
+            folder = self.models / name
+            folder.mkdir()
+            gguf.write(folder / "part-000")
+            (folder / "part-001").write_bytes(b"x" * 10)
+            out = self.veyra("models")[1]
+            self.assertRegex(out, name + r" .*n-gram table")
+            self.assertNotIn("lacks", out)
 
     def test_pack_cuts_an_n_gram_table(self):
         table = gguf.write(self.home / "engram.gguf_file", tensor="per_layer_token_embd.weight")
@@ -197,24 +267,29 @@ class Fake(http.server.BaseHTTPRequestHandler):
 
 class Console(http.server.BaseHTTPRequestHandler):
     """The control API of a PS5, as far as veyra ps5 uses it."""
-    key, asked = "abcd-efgh-2345-6789-wxyz", None
+    key, asked, left = "abcd-efgh-2345-6789-wxyz", None, 47.2
 
     def answer(self):
         self.asked.append(f"{self.command} {self.path}")
-        models = [{"id": "00000000000000a%d" % i, "label": label, "drive": "Internal storage", "file_size_bytes": 3 << 30, "fits": fits, "current": i == 1}
-                  for i, (label, fits) in enumerate([("Qwen4 {odd} \"name\"", True), ("Muse-30B", True), ("Muse-70B", False)], 1)]
+        models = [{"id": "00000000000000a%d" % i, "label": label, "drive": "Internal storage", "file_size_bytes": 3 << 30, "fits": fits, "current": i == 1,
+                   "whole": label == "Qwen4-Whole", "own": i > 1, "tokens_per_second": 59 if i == 1 else None}
+                  for i, (label, fits) in enumerate([("Qwen4 {odd} \"name\"", True), ("Muse-30B", True), ("Muse-70B", False), ("Qwen4-Whole", False)], 1)]
         settings = {"longest_context": 131072, "kv_type": "auto", "drafts": True, "tools": True, "scratch_limit_gib": 2, "auto_load": False, "default_model": ""}
         known = {
-            "GET /v1/control/status": {"state": "ready", "model": "Muse-30B", "context_size": 8192, "soc_power_w": None},
+            "GET /v1/control/status": {"state": "ready", "model": "Muse-30B", "context_size": 8192, "soc_power_w": None,
+                                       "reading_tokens": 6000, "reading_total": 24000, "reading_seconds_left": self.left},
             "GET /v1/control/models": {"models": models},
             "POST /v1/control/models/00000000000000a2/load": {"status": "switching"},
+            "POST /v1/control/models/00000000000000a4/pack": {"status": "queued"},
+            "POST /v1/control/models/00000000000000a3/delete": {"status": "deleting"},
             "POST /v1/control/quit": {"status": "closing"},
             "GET /v1/control/settings": settings,
             "POST /v1/control/settings?drafts=off&longest_context=131072": settings,
             "GET /v1/control/market?search=muse%20gguf": {"repos": [{"repo": "a/Muse-GGUF", "downloads": 5}]},
-            "GET /v1/control/market?repo=a/Muse-GGUF": {"repo": "a/Muse-GGUF", "files": [{"name": "Q 2.gguf", "bytes": 1 << 30, "too_big": False}]},
+            "GET /v1/control/market?repo=a/Muse-GGUF": {"repo": "a/Muse-GGUF", "files": [
+                {"name": "Q 2.gguf", "bytes": 1 << 30, "too_big": False, "best": True, "tokens_per_second": 61}, {"name": "Q8.gguf", "bytes": 9 << 30, "too_big": True, "best": False}]},
             "POST /v1/control/downloads?repo=a/Muse-GGUF&file=Q%202.gguf": {"status": "queued"},
-            "GET /v1/control/downloads": {"downloads": [{"number": 0, "repo": "a/Muse-GGUF", "file": "Q 2.gguf", "state": "running", "bytes": 1 << 30,
+            "GET /v1/control/downloads": {"downloads": [{"number": 0, "repo": "a/Muse-GGUF", "file": "Q 2.gguf", "name": "Muse-Q-2", "state": "running", "bytes": 1 << 30,
                                                          "done": 1 << 29, "bytes_per_second": 5000000, "note": ""}]},
             "POST /v1/control/downloads/0/pause": {"status": "pause"},
             "GET /v1/control/logs/app": {"source": "app", "next": 9, "lines": ["one, \"two\"", "three"]},
@@ -246,10 +321,12 @@ class Client(Base):
     def test_ps5(self):
         url, asked = self.console()
         ps5 = lambda *args, key=Console.key: self.veyra("ps5", "--url", url, *args, VEYRA_API_KEY=key)
-        for args, parts in ((("status",), ("Muse-30B", "8192")), (("models",), ("Qwen4 {odd} \"name\"", "* Qwen4", "Muse-70B", "too big")),
+        for args, parts in ((("status",), ("Muse-30B", "8192", "25 % of 24000 tokens read, about 48 s left")),
+                            (("models",), ("Qwen4 {odd} \"name\"", "* Qwen4", "GiB  about 59 tokens/s\n", "Muse-70B", "GiB  too big\n", "GiB  in one file")),
                             (("settings",), ("131072", "auto")), (("settings", "drafts=off", "longest_context=131072"), ("131072",)),
-                            (("search", "muse", "gguf"), ("a/Muse-GGUF",)), (("files", "a/Muse-GGUF"), ("Q 2.gguf", "1.0 GiB")),
-                            (("download", "a/Muse-GGUF", "Q 2.gguf"), ("Queued",)), (("downloads",), ("running", "50 %", "5.0 MB/s")),
+                            (("search", "muse", "gguf"), ("a/Muse-GGUF",)), (("files", "a/Muse-GGUF"), ("Q 2.gguf", "1.0 GiB  about 61 tokens/s  recommended\n", "9.0 GiB  too big\n")),
+                            (("download", "a/Muse-GGUF", "Q 2.gguf"), ("Queued",)), (("downloads",), ("Muse-Q-2", "running", "50 %", "5.0 MB/s")),
+                            (("pack", "qwen4"), ("Queued Qwen4-Whole",)), (("delete", "70b", "--yes"), ("Deleting Muse-70B",)),
                             (("downloads", "pause", "0"), ("running",)), (("log",), ('one, "two"\nthree',)), (("load", "muse"), ("Muse-30B is ready",)),
                             (("close",), ("Closing",))):
             with self.subTest(args):
@@ -258,11 +335,13 @@ class Client(Base):
                 for part in parts:
                     self.assertIn(part, out)
         self.assertIn("POST /v1/control/models/00000000000000a2/load", asked)
-        for args, part in ((("load", "nothing"), "no model"), (("load", "Muse-70B"), "no model that fits"), (("files", "x/y"), "unknown endpoint")):
+        for args, part in ((("load", "nothing"), "no model"), (("load", "Muse-70B"), "no model that fits"), (("files", "x/y"), "unknown endpoint"),
+                           (("pack", "muse"), "no model in one file"), (("delete", "odd"), "no model that Veyra may delete"), (("delete", "70b"), "Nothing was deleted")):
             with self.subTest(args):
                 code, _, err = ps5(*args)
                 self.assertEqual(code, 1)
                 self.assertIn(part, err)
+        self.assertEqual(asked.count("POST /v1/control/models/00000000000000a3/delete"), 1)
         self.assertEqual(ps5("load")[0], 2)
         self.assertEqual(ps5("dance")[0], 2)
         self.assertIn("does not accept the key", ps5("status", key="wrong")[2])

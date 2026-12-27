@@ -3,6 +3,7 @@
 #include "screen/app_ui.hpp"
 #include "screen/rows.hpp"
 #include "version.hpp"
+#include "vy_newer.h"
 
 #include <cmath>
 #include <ctime>
@@ -24,6 +25,13 @@ float last_speed(const Live & l) {
     if (l.gen_tps > 0) return l.gen_tps;
     for (size_t i = l.gen_history.size(); i-- > 0;) if (l.gen_history[i] > 0) return l.gen_history[i];
     return 0;
+}
+// A prompt that is long enough to say how far it is read.
+bool reading_long(const Live & l) { return l.state == ServerState::generating && l.reading_of >= 1500; }
+float share_read(const Live & l) { return (float) std::min(l.reading, l.reading_of) / (float) l.reading_of; }
+std::string time_left(const Live & l) {
+    if (l.reading_left < 0) return {};
+    return l.reading_left >= 90 ? fmt("about %.0f min left", std::ceil(l.reading_left / 60)) : fmt("about %.0f s left", std::ceil(l.reading_left));
 }
 struct Span { float peak = 0, mean = 0; int n = 0; };
 Span span_of(const std::vector<float> & v) {
@@ -138,6 +146,10 @@ void Ui::draw_rail(DrawList & l) const {
         const bool work = (i == section_of(Page::chat) && chat_.busy) || (i == section_of(Page::downloads) && std::any_of(market_.downloads.begin(), market_.downloads.end(), [](const Download & d) { return d.state == DownloadState::running; }));
         if (work) l.circle(r.x + r.w - 26, r.cy(), 5, kIndigo);
     }
+    if (!live_.newer.empty()) {
+        text(l, f_.semibold, "Version " + live_.newer + " is out", kRailX + 20, 1010, 21, kIndigoHi);
+        text(l, f_.regular, "Settings, About says where", kRailX + 20, 1040, 19, kFaint);
+    }
 }
 
 void Ui::draw_header(DrawList & l) const {
@@ -151,8 +163,9 @@ void Ui::draw_header(DrawList & l) const {
     }
     static constexpr const char * words[] = { "Loading", "Ready", "Writing", "Stopped", "No model loaded" };
     const Color c = live_.state == ServerState::ready ? kGood : live_.state == ServerState::generating ? kIndigo : live_.state == ServerState::failed ? kBad : live_.state == ServerState::loading ? kWarn : kFaint;
-    std::string s = words[(int) live_.state];
-    if (live_.state == ServerState::loading && live_.load_progress >= 0) s += fmt(" %.0f%%", live_.load_progress * 100);
+    std::string s = reading_long(live_) ? "Reading" + fmt(" %.0f%%", 100 * share_read(live_)) : words[(int) live_.state];
+    if (live_.state == ServerState::loading && live_.kernels) s = "Preparing" + fmt(" %.0f%%", 100.0f * live_.kernels_made / live_.kernels);
+    else if (live_.state == ServerState::loading && live_.load_progress >= 0) s += fmt(" %.0f%%", live_.load_progress * 100);
     if (!live_.model_label.empty()) s = f_.regular.font->fit(live_.model_label, 22, 420) + kDot + s;
     const float w = text(l, f_.regular, s, kContentX + kContentW, 82, 22, kMuted, Align::right);
     const float beat = live_.state == ServerState::generating && !settings_.reduced_motion ? 0.6f + 0.4f * std::sin(clock_ * 5) : 1;
@@ -177,7 +190,8 @@ void Ui::draw_hints(DrawList & l) const {
         case Page::history: h = { { B::cross, "Open" }, { B::square, "Delete" } }; break;
         case Page::library: {
             const ModelRow * m = model(id);
-            h = { { B::cross, m && m->current ? "Unload" : "Load" } };
+            h = { { B::cross, m && m->current ? "Unload" : m && m->whole ? "Take apart" : "Load" } };
+            if (m && m->own && !m->current) h.push_back({ B::square, "Delete" });
             break;
         }
         case Page::discover:
@@ -215,17 +229,25 @@ void Ui::draw_home(DrawList & l) const {
     {   // Speed.
         const Rect r{ x, y, 960, 424 };
         panel(l, r);
-        label(l, f_, "Speed", r.x + 32, r.y + 48);
+        label(l, f_, reading_long(L) ? "Reading" : "Speed", r.x + 32, r.y + 48);
         const float now = last_speed(L);
-        const float w = text(l, f_.display, number(now > 0, "%.1f", now), r.x + 32, r.y + 130, 80, now > 0 ? kInk : kFaint);
-        if (now > 0) text(l, f_.regular, "tokens per second", r.x + 48 + w, r.y + 130, 24, kMuted);
+        const bool reading = reading_long(L);
+        const float w = text(l, f_.display, reading ? fmt("%.0f%%", 100 * share_read(L)) : number(now > 0, "%.1f", now), r.x + 32, r.y + 130, 80, reading || now > 0 ? kInk : kFaint);
+        if (reading) text(l, f_.regular, "of " + with_commas(L.reading_of) + " tokens read", r.x + 48 + w, r.y + 130, 24, kMuted);
+        else if (now > 0) text(l, f_.regular, "tokens per second", r.x + 48 + w, r.y + 130, 24, kMuted);
         const Span s = span_of(L.gen_history);
-        const char * state = L.state == ServerState::generating ? "Writing now" : L.state == ServerState::loading ? "Loading the model" : L.state == ServerState::no_model ? "No model loaded" : L.state == ServerState::failed ? "The engine stopped. Its log is under System." : s.n ? "Last answer" : "Waiting for the first question";
+        const std::string state = reading ? time_left(L) : L.state == ServerState::generating ? "Writing now" : L.state == ServerState::loading ? L.kernels ? "Preparing the first start" : "Loading the model" : L.state == ServerState::no_model ? "No model loaded" : L.state == ServerState::failed ? "The engine stopped. Its log is under System." : s.n ? "Last answer" : "Waiting for the first question";
         text(l, f_.regular, state, r.x + r.w - 32, r.y + 50, 22, kMuted, Align::right);
-        if (L.state == ServerState::loading) {
+        if (L.state == ServerState::loading && L.kernels) {
+            bar(l, { r.x + 32, r.y + 236, r.w - 64, 14 }, (float) L.kernels_made / L.kernels, kIndigo);
+            text(l, f_.regular, fmt("%u of %u programs for the GPU are ready. ", (unsigned) L.kernels_made, (unsigned) L.kernels) + "This takes about half a minute, once.", r.x + 32, r.y + 290, 22, kMuted);
+        } else if (L.state == ServerState::loading) {
             const float p = std::max(0.0f, L.load_progress);
             bar(l, { r.x + 32, r.y + 236, r.w - 64, 14 }, p, kIndigo);
             text(l, f_.regular, fmt("%.1f of about %.1f GiB in memory", p * L.load_gib, L.load_gib), r.x + 32, r.y + 290, 22, kMuted);
+        } else if (reading) {
+            bar(l, { r.x + 32, r.y + 236, r.w - 64, 14 }, share_read(L), kIndigo);
+            text(l, f_.regular, "The answer starts once everything is read.", r.x + 32, r.y + 290, 22, kMuted);
         } else {
             chart(l, L.gen_history, { r.x + 32, r.y + 176, r.w - 64, 196 }, s.peak * 1.15f, kIndigo);
             text(l, f_.regular, "2 min ago", r.x + 32, r.y + 402, 20, kFaint);
@@ -395,7 +417,10 @@ void Ui::draw_chat(DrawList & l) const {
                 } else {
                     logo(l, v.x + 4, y + 8, 28, kIndigo, kIndigo);
                     std::string note;
-                    if (!m.done) note = chat_.compacting ? "Making room" : m.text.empty() ? (m.thinking.empty() ? "Reading" : "Thinking") : "Writing";
+                    if (!m.done) {
+                        note = chat_.compacting ? "Making room" : !m.text.empty() ? "Writing" : !m.thinking.empty() ? "Thinking" : "Reading";
+                        if (note == "Reading" && reading_long(live_)) note += fmt(" %.0f%%", 100 * share_read(live_)) + (live_.reading_left < 0 ? "" : kDot + time_left(live_));
+                    }
                     else {
                         if (m.tokens) note = with_commas((unsigned) m.tokens) + " tokens";
                         if (m.tps > 0) note += std::string(kDot) + fmt("%.0f per second", m.tps);
@@ -463,12 +488,14 @@ void Ui::draw_library(DrawList & l) const {
         if (at > 1000 || at < 20) continue;
         panel(l, r);
         if (m.current) l.rounded_rect({ r.x, r.y + 22, 4, r.h - 44 }, 2, kIndigo);
-        const float dim = m.fits || m.current ? 1 : 0.55f;
+        const float dim = m.fits || m.current || m.whole ? 1 : 0.55f;
         line_of(l, f_.semibold, m.label, r.x + 28, r.y + 42, 25, r.w - 240, kInk.with_alpha(dim));
         std::string line = m.size_gib > 0 ? fmt("%.1f GiB", m.size_gib) + kDot + m.drive : m.drive;
         if (m.veyra) line += std::string(kDot) + "Veyra engine";
+        if (m.speed > 0) line += kDot + fmt("about %.0f tokens/s", m.speed);
         line_of(l, f_.regular, line, r.x + 28, r.y + 73, 21, r.w - 240, kMuted.with_alpha(dim));
-        pill(l, r.x + r.w - 28, r.cy() - 17, m.current ? "In use" : m.fits ? "Fits" : m.arch.empty() ? "Unreadable" : "Too big", m.current ? kIndigoHi : m.fits ? kGood : kWarn);
+        pill(l, r.x + r.w - 28, r.cy() - 17, m.current ? "In use" : m.fits ? "Fits" : m.whole ? "In one file" : m.arch.empty() ? "Unreadable" : "Too big",
+             m.current ? kIndigoHi : m.fits ? kGood : m.whole ? kMuted : kWarn);
     }
 }
 
@@ -484,8 +511,9 @@ void Ui::draw_discover(DrawList & l) const {
             if (r.y - off > 1000 || r.y - off < 100) continue;
             const MarketRepo & m = market_.repos[i];
             panel(l, r);
-            line_of(l, f_.semibold, m.id, r.x + 28, r.y + 48, 24, r.w - 360, kInk);
-            text(l, f_.regular, with_commas(m.downloads) + " downloads", r.x + r.w - 28, r.y + 47, 21, kMuted, Align::right);
+            line_of(l, f_.semibold, m.id, r.x + 28, r.y + 48, 24, r.w - (m.veyra ? 560 : 360), kInk);
+            if (m.downloads) text(l, f_.regular, with_commas(m.downloads) + " downloads", r.x + r.w - 28, r.y + 47, 21, kMuted, Align::right);
+            if (m.veyra) pill(l, r.x + r.w - 290, r.cy() - 17, "Veyra engine", kIndigoHi);
         }
         return;
     }
@@ -499,9 +527,13 @@ void Ui::draw_discover(DrawList & l) const {
         if (r.y - off > 1000 || r.y - off < 160) continue;
         const MarketFile & m = files[i];
         panel(l, r);
-        line_of(l, f_.semibold, m.name, r.x + 28, r.y + 37, 23, r.w - 300, kInk.with_alpha(m.fits == 0 ? 0.55f : 1));
-        line_of(l, f_.regular, fmt("%.1f GiB", (double) m.bytes / kGiB) + (m.plan.empty() ? "" : kDot + m.plan), r.x + 28, r.y + 66, 20, r.w - 300, kMuted);
+        line_of(l, f_.semibold, m.title(), r.x + 28, r.y + 37, 23, r.w - 300, kInk.with_alpha(m.fits == 0 ? 0.55f : 1));
+        std::string line = fmt("%.1f GiB", (double) m.all_bytes() / kGiB);
+        if (m.speed > 0) line += kDot + fmt("about %.0f tokens/s", m.speed);
+        if (!m.plan.empty()) line += kDot + m.plan.substr(0, m.plan.find(". "));  // the whole story is told in the library
+        line_of(l, f_.regular, line, r.x + 28, r.y + 66, 20, r.w - 300, kMuted);
         if (m.checking) spinner(l, r.x + r.w - 46, r.cy(), 14, clock_);
+        else if (m.best && m.fits != 0) pill(l, r.x + r.w - 28, r.cy() - 17, "Recommended", kIndigoHi);
         else if (m.fits != -1) pill(l, r.x + r.w - 28, r.cy() - 17, m.fits == 1 ? "Fits" : m.fits == 0 ? "Too big" : "Unknown", m.fits == 1 ? kGood : m.fits == 0 ? kWarn : kFaint);
     }
 }
@@ -516,8 +548,8 @@ void Ui::draw_downloads(DrawList & l) const {
         panel(l, r);
         static constexpr const char * words[] = { "Waiting", "Downloading", "Trying again", "Paused", "Failed", "Done" };
         const Color c = d.state == DownloadState::running ? kIndigoHi : d.state == DownloadState::done ? kGood : d.state == DownloadState::failed ? kBad : d.state == DownloadState::retrying ? kWarn : kMuted;
-        line_of(l, f_.semibold, d.file, r.x + 28, r.y + 40, 24, r.w - 260, kInk);
-        pill(l, r.x + r.w - 28, r.y + 18, words[(int) d.state], c);
+        line_of(l, f_.semibold, d.name(), r.x + 28, r.y + 40, 24, r.w - 260, kInk);
+        pill(l, r.x + r.w - 28, r.y + 18, d.state == DownloadState::running && d.repo.empty() ? "Taking apart" : words[(int) d.state], c);
         bar(l, { r.x + 28, r.y + 60, r.w - 56, 8 }, d.bytes ? (float) ((double) d.done / (double) d.bytes) : 0, d.state == DownloadState::done ? kGood : d.state == DownloadState::failed ? kBad : kIndigo);
         line_of(l, f_.regular, download_line(d), r.x + 28, r.y + 98, 20, r.w - 56, kMuted);
     }
@@ -742,6 +774,7 @@ void Ui::draw_about(DrawList & l) const {
     float at = y + 250;
     const auto row = [&](const char * k, const std::string & v) { text(l, f_.regular, k, x, at, 23, kMuted), text(l, f_.semibold, v, x + 300, at, 23, kInk), at += 46; };
     row("Version", VEYRA_APP_VERSION);
+    if (!live_.newer.empty()) row("Newest version", live_.newer + ", at " VY_RELEASES);
     row("Made by", "ljcatherine");
     row("Source", "github.com/ljcatherine/veyra");
     row("Running", duration(live_.uptime_s));
@@ -854,7 +887,12 @@ void Ui::draw(Frame & frame) const {
                     if (i.id == 1) icon(l, Icon::search, i.r.x + 22, i.r.y + 14, 24, kMuted), text(l, f_.regular, "Search", i.r.x + 62, i.r.y + 34, 22, kMuted);
                     else text(l, on ? f_.semibold : f_.regular, kChipNames[i.id - 2], i.r.cx(), i.r.y + 34, 22, on ? kInk : kMuted, Align::center);
                 }
-                if (in_files_ && market_.open >= 0 && market_.open < (int) market_.repos.size()) line_of(l, f_.semibold, market_.repos[(size_t) market_.open].id, kContentX, kContentY + 106, 27, kContentW, kInk);
+                if (in_files_ && market_.open >= 0 && market_.open < (int) market_.repos.size()) {
+                    const MarketRepo & m = market_.repos[(size_t) market_.open];
+                    const bool table = m.qwen4() && market_.table_bytes;
+                    line_of(l, f_.semibold, m.id, kContentX, kContentY + 106, 27, kContentW - (table ? 700 : 0), kInk);
+                    if (table) text(l, f_.regular, fmt("The first one also brings %.0f GiB of n-grams, which all share", (double) market_.table_bytes / kGiB), kContentX + kContentW, kContentY + 105, 21, kMuted, Align::right);
+                }
                 if (market_.busy && !market_.repos.empty()) spinner(l, kContentX + kContentW - 20, kContentY + 26, 13, clock_);
             }
             if (page_ == Page::library && !live_.models.empty()) {
@@ -869,11 +907,11 @@ void Ui::draw(Frame & frame) const {
                     if (s.empty()) return;
                     text(l, f_.regular, k, r.x + 28, y, 20, kFaint), y += 30;
                     int lines = 0;
-                    for (const auto & t : f_.regular.font->wrap(s, 23, r.w - 56)) if (lines++ < 3) text(l, f_.regular, t, r.x + 28, y, 23, kInk), y += 31;
+                    for (const auto & t : f_.regular.font->wrap(s, 23, r.w - 56)) if (lines++ < 5) text(l, f_.regular, t, r.x + 28, y, 23, kInk), y += 31;
                     y += 18;
                 };
                 fact(m->fits ? "On this console" : "Why it cannot load", m->plan);
-                fact("Engine", m->veyra ? "Veyra, with the experts it needs read from the drive" : "llama.cpp");
+                fact("Engine", m->paged ? "Veyra, with the experts it needs read from the drive" : m->veyra ? "Veyra" : "llama.cpp");
                 fact("Family", m->preset.empty() ? m->arch : m->preset);
                 fact("Size", m->size_gib > 0 ? fmt("%.2f GiB", m->size_gib) : "");
                 fact("File", m->file);

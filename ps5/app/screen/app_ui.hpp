@@ -46,7 +46,7 @@ constexpr int section_of(Page p) {
 }
 
 struct Request {
-    enum Kind { none, load, unload, settings, clear_scratch, market_search, market_open, market_plan, market_download,
+    enum Kind { none, load, unload, take_apart, delete_model, settings, clear_scratch, market_search, market_open, market_plan, market_download,
                 market_download_unload, download_pause, download_resume, download_remove, storage_hen, storage_app, debug_report,
                 chat_send, chat_stop, chat_new, chat_open, chat_delete } kind = none;
     std::string path;          // a model, a market query, a folder, a message or a conversation
@@ -64,6 +64,7 @@ class Ui {
     void set_debug_note(std::string note) { debug_note_ = std::move(note); }
     // The first start without /data. Over everything until answered with storage_hen or storage_app.
     void ask_storage(std::string title_id, std::string room, std::string firmware);
+    void ask_updates();  // once: whether it may look for new versions. Yes or no, the answer is in the settings.
     void set_settings(const Settings & s) { settings_ = s; }
     const Settings & settings() const { return settings_; }
     void set_logs(std::vector<std::string> app, std::vector<std::string> engine);
@@ -87,7 +88,7 @@ class Ui {
         std::string title, body, note, yes, no, third;
         Request on_yes, on_third;
         int  on_no = 0;           // 1: storage_app
-        bool open = false, seen = false, klog = false;
+        bool open = false, seen = false, klog = false, updates = false;
     };
     struct Keyboard { bool open = false, shift = false, symbols = false, search = false; int row = 1, col = 4; std::string text; size_t at = 0; };
     struct Line { enum Kind { text, head, code, gap, quiet } kind; std::string s; };

@@ -27,10 +27,11 @@ class Manage {
     std::optional<Reply> handle(const std::string & method, const std::string & path, const std::string & query);
 
     // On the main thread.
-    void publish(const Settings & now, const std::vector<ModelRow> & rows, const std::vector<Drive> & drives);
+    void publish(const Settings & now, const std::vector<ModelRow> & rows);
     std::optional<Settings> take_settings();
     bool take_rescan();
     bool take_quit();
+    std::string take_delete();  // the path of a model to delete, or empty
 
     static std::map<std::string, std::string> fields(const std::string & query);  // "a=b&c=d%2Fe"
 
@@ -42,9 +43,9 @@ class Manage {
     std::mutex mutex_;
     Settings   settings_;
     std::vector<ModelRow> rows_;
-    std::vector<Drive>    drives_;
     std::optional<Settings> wanted_;
     bool rescan_ = false, quit_ = false;
+    std::string delete_;
 };
 
 }  // namespace veyra

@@ -19,13 +19,14 @@ radv=${RADV_DIR:-$vk/.deps/native/radv-release}
 archive=$radv/lib/libvulkan_radeon.ps5.a
 glsdk=${PS5_OPENGL_SDK:-$W/ps5-opengl/build/sdk/ps5-opengl-gl46}
 llama=$W/app/third_party/llama.cpp kit=$W/app/third_party/ps5-homebrew-ui
+mbedtls=$W/app/third_party/mbedtls certificates=$W/app/third_party/certificates.pem
 cache=$W/app/build out=$root/build/app-ps5 obj=$root/build/app-ps5/obj headers=$W/app/build/vk-headers
 if [[ -d $W/mamba/envs/ps5 ]]; then
     export PATH=$W/shim:$W/mamba/envs/ps5/bin:/usr/bin:/bin LD_LIBRARY_PATH=$W/mamba/envs/ps5/lib
 fi
 export PS5_PAYLOAD_SDK=$sdk PS5_VULKAN_ROOT=$vk
 [[ -n ${VEYRA_PAYLOAD_SDK:-} || ! -d $W/payload-sdk/bin ]] || VEYRA_PAYLOAD_SDK=$W/payload-sdk
-for f in "$archive" "$tool" "$vk/runtime/libc.prx" "$sdk/bin/prospero-lld" "$glsdk/lib/libPS5OpenGL.a" "$llama/CMakeLists.txt" "$kit/src"; do
+for f in "$archive" "$tool" "$vk/runtime/libc.prx" "$sdk/bin/prospero-lld" "$glsdk/lib/libPS5OpenGL.a" "$llama/CMakeLists.txt" "$kit/src" "$mbedtls/library" "$certificates"; do
     [[ -e $f ]] || { echo "ps5/app: missing $f: run ps5/toolchain/local.sh" >&2; exit 2; }
 done
 mkdir -p "$obj" "$out/stubs" "$cache/gl" "$cache/kit"
@@ -94,14 +95,24 @@ for src in "${sources[@]}"; do
 done
 for p in "${pids[@]}"; do wait "$p"; done
 
+# TLS for downloads, built again when the release or what we take of it changes.
+tls=$cache/tls/libtls.a
+stamp=$(cat "$mbedtls/include/mbedtls/build_info.h" "$app"/tls/* | sha256sum | cut -d' ' -f1)
+if [[ $(cat "$cache/tls.stamp" 2> /dev/null) != "$stamp" ]]; then
+    mkdir -p "$cache/tls"
+    bash "$app/tls/build.sh" "$mbedtls" "$tls" "$sdk/bin/llvm-ar" sh "$app/ps5cc" -march=znver2 -O2 -ffunction-sections -fdata-sections
+    echo "$stamp" > "$cache/tls.stamp"
+fi
+mapfile -t tlsflags < <(bash "$app/tls/build.sh" "$mbedtls")
+
 # ---- Veyra's engine
 
-# One object with three functions global: its other names must not meet llama.cpp's or the drivers'.
+# One object with a few functions global: its other names must not meet llama.cpp's or the drivers'.
 bash "$root/ps5/lab/build-engine.sh" objects
 cc -std=gnu11 -Wall -Wextra -I "$radv/include" -I "$root/engine/src" -c "$root/engine/src/vy_vk.c" -o "$obj/vy_vk.o"
 "$sdk/bin/ld.lld" -r "$root"/build/ps5/obj/*.o "$obj/vy_vk.o" -o "$obj/engine_all.o"
 "$sdk/bin/llvm-objcopy" --keep-global-symbol=vy_engine_job --keep-global-symbol=vy_server_status --keep-global-symbol=vy_server_stop \
-    "$obj/engine_all.o" "$obj/engine.o"
+    --wildcard --keep-global-symbol='vy_pack_*' --keep-global-symbol='vy_file*' --keep-global-symbol=__wrap_create_mspace "$obj/engine_all.o" "$obj/engine.o"
 rm -f "$obj/engine_all.o"
 
 # ---- the app
@@ -113,10 +124,11 @@ if [[ -n ${VEYRA_CONTROL_PIN:-} ]]; then
         echo "ps5/app: VEYRA_CONTROL_PIN must be a regular file only you can read" >&2; exit 2; }
     pin=(-DVEYRA_CONTROL_REQUIRE_PROVISIONING_PIN=1 -include "$VEYRA_CONTROL_PIN")
 fi
-warn=(-Wall -Wextra -isystem "$llama/vendor")
+warn=(-Wall -Wextra -I "$root/engine/src" -isystem "$llama/vendor")
 cxx "${warn[@]}" "${kitflags[@]}" -frtti -I "$app" -I "$headers/include" -I "$llama/ggml/include" -c "$app/main.cpp" -o "$obj/main.o" & pids+=($!)
 cxx "${warn[@]}" "${pin[@]}" -c "$app/control.cpp" -o "$obj/control.o" & pids+=($!)
-for f in model_plan settings fetch market manage chat; do cxx "${warn[@]}" -c "$app/$f.cpp" -o "$obj/$f.o" & pids+=($!); done
+for f in model_plan settings market manage chat probes updates writer; do cxx "${warn[@]}" -c "$app/$f.cpp" -o "$obj/$f.o" & pids+=($!); done
+cxx "${warn[@]}" "${tlsflags[@]}" -c "$app/fetch.cpp" -o "$obj/fetch.o" & pids+=($!)
 for f in display stats screen/app_ui screen/screens screen/startup screen/theme; do
     cxx "${warn[@]}" "${kitflags[@]}" -I "$app" -c "$app/$f.cpp" -o "$obj/${f#screen/}.o" & pids+=($!)
 done
@@ -156,10 +168,10 @@ PS5_CLANG=$out/clang/clang radv_link_recipe "$vk" "$sdk" "$archive"
 flags=() # the platform's getaddrinfo always fails; compat_app.c has a numeric one
 for f in "${radv_link_flags[@]}"; do case $f in --defsym=getaddrinfo=*|--defsym=freeaddrinfo=*) ;; *) flags+=("$f") ;; esac; done
 mapfile -t libs < <(find "$cache/llama/" -name '*.a' | sort)
-"$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${flags[@]}" --wrap=sceAgcInit \
+"$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${flags[@]}" --wrap=sceAgcInit --wrap=create_mspace \
     --version-script "$vk/tooling/native/app-symbols.map" --exclude-libs=ALL -e _start -o "$out/pie.elf" \
-    "$obj"/{app_crt,app_cpp_runtime,main,control,model_plan,settings,fetch,market,manage,chat,display,stats,app_ui,screens,startup,theme,sha256}.o \
-    --start-group "${libs[@]}" "$obj"/lib{engine,kit,compat,gl}.a --end-group "$out"/stubs/*.so \
+    "$obj"/{app_crt,app_cpp_runtime,main,control,model_plan,settings,fetch,market,manage,chat,probes,updates,writer,display,stats,app_ui,screens,startup,theme,sha256}.o \
+    --start-group "${libs[@]}" "$tls" "$obj"/lib{engine,kit,compat,gl}.a --end-group "$out"/stubs/*.so \
     "${radv_link_inputs[@]}" --as-needed "$sdk"/target/lib/*.so
 "$tool" link --in "$out/pie.elf" --out "$out/eboot.elf" --stub-dir "$sdk/target/lib" --stub "$out/stubs/libSceAgc.so" \
     --stub "$out/stubs/libSceAgcDriver.so" --stub "$out/stubs/libSceAmpr.so" --module-sdk 0x02000009 --companion-sdk 0x08050001 --file-name eboot.elf
@@ -183,7 +195,9 @@ cp "$out/background.dds" "$title/sce_sys/pic0.dds"
 cp "$out/background.dds" "$title/sce_sys/pic1.dds"
 cp "$vk/runtime/libc.prx" "$title/sce_module/"
 cp -r "$root/build/ps5/assets/." "$title/" # the engine's kernels, and licences
+cp "$certificates" "$title/certificates.pem" # the authorities a server's certificate may come from
 cp "$llama/LICENSE" "$title/licenses/llama.cpp.txt"
+cp "$mbedtls/LICENSE" "$title/licenses/mbedtls.txt"
 cp "$root/THIRD_PARTY.md" "$title/licenses/"
 # The screen's fonts and sounds are ps5-homebrew-ui's, with their licences.
 for font in inter-regular inter-semibold montserrat-medium dejavu-sans-mono; do cp "$kit/assets/fonts/$font.huifont" "$title/assets/fonts/"; done
@@ -206,6 +220,10 @@ fi
 cp "$exporter" "$title/payloads/ps5-exporter.elf"
 printf '%s\n' "ps5-exporter v0.2.0 by Marice, GPL-3.0-or-later: https://github.com/Marice/ps5-exporter" \
     "Source: https://github.com/Marice/ps5-exporter/tree/v0.2.0" > "$title/payloads/ps5-exporter-NOTICE.txt"
+# Our own payload, which writes the big files (ps5/tools/writer.c). Without it everything works, and downloads are slow.
+if [[ -n ${VEYRA_PAYLOAD_SDK:-} ]]; then
+    PS5_PAYLOAD_SDK=$VEYRA_PAYLOAD_SDK "$VEYRA_PAYLOAD_SDK/bin/prospero-clang" -O2 -Wall -Wextra "$root/ps5/tools/writer.c" -o "$title/payloads/veyra-writer.elf"
+fi
 chmod 755 "$title/eboot.bin" "$title/sce_module/libc.prx"
 
 # Veyra Engine: the same program, which opens no screen when it finds the file engine-only. No picture either, so that the

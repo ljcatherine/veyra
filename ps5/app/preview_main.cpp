@@ -52,7 +52,9 @@ bool load_font(hui::gfx::Renderer & r, const std::string & path, hui::gfx::Font 
 
 // A run as the console measured it: Qwen3.8-27B UD-Q2_K_XL, 64k, q4_0 cache.
 bool  g_veyra = true;
+uint32_t g_kernels = 0;  // > 0: and the GPU's programs are being made
 float g_loading = -1;  // >= 0: draw the loading state at this progress
+float g_reading = -1;  // >= 0: a long prompt is read this far
 
 veyra::Live sample(float seconds, bool generating) {
     veyra::Live L;
@@ -139,6 +141,7 @@ veyra::Live sample(float seconds, bool generating) {
     if (g_loading >= 0) {
         L.state = veyra::ServerState::loading;
         L.load_progress = g_loading;
+        L.kernels = g_kernels, L.kernels_made = g_kernels / 3;
         L.free_gib = 11.03 - g_loading * (L.model_gib + L.kv_gib);
         L.gen_tps = 0;
         L.gpu_busy = 0;
@@ -149,10 +152,12 @@ veyra::Live sample(float seconds, bool generating) {
         for (float & v : L.gen_history) v *= 3.8f;
         L.drafts_sent = 5210, L.drafts_kept = 3604, L.experts = 10240, L.experts_held = 7420, L.experts_asked = 1843200, L.experts_missed = 21400, L.drive_mbps = generating ? 611 : 0;
         veyra::ModelRow m = L.models[0];
-        m.label = L.model_label, m.file = "/data/veyra/models/Qwen4-35B-A3B-UD-IQ3_XXS/model.gguf", m.size_gib = 13.6, m.fits = m.current = m.veyra = true, m.plan = "Up to 512k context, q8_0 and q4_0 cache. The experts used most stay in memory, the others are read when needed.", m.preset = "Qwen 4";
+        m.label = L.model_label, m.file = "/data/veyra/models/Qwen4-35B-A3B-UD-IQ3_XXS/model.gguf", m.size_gib = 13.6, m.fits = m.current = m.veyra = m.paged = true, m.speed = 59, m.plan = "Up to 512k context, q8_0 and q4_0 cache. The experts used most stay in memory, the others are read when needed.", m.preset = "Qwen 4";
         for (auto & r : L.models) r.current = false;
         L.models.insert(L.models.begin(), m);
     } else L.engine = "llama.cpp";
+    L.newer = "9.9.9";
+    if (g_reading >= 0) L.reading_of = 41250, L.reading = (uint32_t) (g_reading * 41250), L.reading_left = (1 - g_reading) * 41250 / 640, L.gen_tps = 0;
     return L;
 }
 
@@ -205,38 +210,38 @@ int main(int argc, char ** argv) {
     app_log.push_back("W srv          stop: cancel task, id_task = 22182");
     dash.set_logs(app_log, llama_log);
     veyra::MarketView mv;
-    const char * ids[] = { "unsloth/Qwen3.8-27B-GGUF", "unsloth/gemma-4-E4B-it-GGUF", "bartowski/Llama-3.2-3B-Instruct-GGUF",
-                           "ggml-org/gpt-oss-20b-GGUF", "unsloth/Qwen3.5-9B-GGUF", "bartowski/Mistral-7B-Instruct-v0.3-GGUF" };
+    const std::pair<const char *, const char *> ids[] = { { "unsloth/Qwen4-35B-A3B-GGUF", "qwen4exp" }, { "huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF", "qwen4exp" },
+        { "ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF", "muse-glimmer" }, { "unsloth/Qwen3.8-27B-GGUF", "qwen35" },
+        { "unsloth/gemma-4-E4B-it-GGUF", "gemma4" }, { "ggml-org/gpt-oss-20b-GGUF", "gpt-oss" } };
     for (int i = 0; i < 6; ++i) {
         veyra::MarketRepo r;
-        r.id = ids[i];
+        r.id = ids[i].first, r.arch = ids[i].second, r.veyra = i < 3;
         r.downloads = 812000 / (i + 1);
         mv.repos.push_back(r);
     }
-    mv.open = 0;
-    const char * fnames[] = { "Qwen3.8-27B-UD-IQ2_XXS.gguf", "Qwen3.8-27B-UD-Q2_K_XL.gguf", "Qwen3.8-27B-Q3_K_M.gguf", "Qwen3.8-27B-Q4_K_M.gguf" };
-    const double fsz[] = { 6.8, 9.2, 12.6, 15.4 };
-    const int ffits[] = { 1, 1, 0, 0 };
-    const char * fplans[] = { "64k context, q8_0 cache: 9.9 of 11.0 GiB", "32k context, q4_0 cache: 10.8 of 11.0 GiB",
-                              "too big: the weights alone need more than is free", "too big: the weights alone need more than is free" };
-    for (int i = 0; i < 4; ++i) {
+    mv.open = 0, mv.table_bytes = 21760487616;
+    const struct { const char * name; double gib, speed; int fits; bool best; } files[] = {
+        { "UD-IQ3_XXS", 15.8, 59, 1, true }, { "UD-IQ2_XXS", 12.9, 74, 1, false }, { "UD-Q3_K_XL", 18.3, 41, 1, false }, { "UD-Q8_K_XL", 44.1, 0, 0, false } };
+    for (const auto & one : files) {
         veyra::MarketFile f;
-        f.name = fnames[i];
-        f.bytes = (uint64_t) (fsz[i] * 1073741824.0);
-        f.fits = ffits[i];
-        f.plan = fplans[i];
+        f.name = std::string("Qwen4-35B-A3B-") + one.name + ".gguf";
+        f.bytes = (uint64_t) (one.gib * 1073741824.0);
+        f.fits = one.fits, f.speed = one.speed, f.best = one.best, f.kind = veyra::Kind::model;
+        f.plan = one.fits ? "Up to 512k context, q8_0 and q4_0 cache. The experts it needs most stay in memory, the others are read from the drive." : "Leaves 0.4 GiB for its experts; 12.0 GiB is free";
         mv.repos[0].files.push_back(f);
     }
     {
         veyra::Download d;
-        d.repo = "unsloth/Qwen3.8-27B-GGUF";
-        d.file = "Qwen3.8-27B-UD-IQ2_XXS.gguf";
+        d.repo = "unsloth/Qwen4-35B-A3B-GGUF";
+        d.file = "Qwen4-35B-A3B-UD-IQ3_XXS.gguf";
+        d.kind = veyra::Kind::model;
         d.dir = "/data/veyra/models";
-        d.bytes = (uint64_t) (6.8 * 1073741824.0);
-        d.done = (uint64_t) (2.5 * 1073741824.0);
+        d.bytes = (uint64_t) (15.8 * 1073741824.0);
+        d.done = (uint64_t) (6.5 * 1073741824.0);
         d.state = veyra::DownloadState::running;
-        d.mbps = 14.2;
+        d.mbps = 61.5;
         mv.downloads.push_back(d);
+        d.kind = veyra::Kind::file;
         d.file = "gemma-4-12b-it-Q4_K_M.gguf";
         d.repo = "unsloth/gemma-4-12b-it-GGUF";
         d.dir = "/mnt/usb0/veyra/models";
@@ -338,7 +343,8 @@ int main(int argc, char ** argv) {
     for (int i = 0; i < 2; i++) step(12, nav(Direction::right), true);
     step(30, nav(Direction::down), true);
     shot("03-home-focus");
-    g_loading = 0.45f, step(30, {}, false), shot("04-home-loading"), g_loading = -1;
+    g_loading = 0.45f, step(30, {}, false), shot("04-home-loading"), g_kernels = 477, step(30, {}, false), shot("04-home-preparing"), g_kernels = 0, g_loading = -1;
+    g_reading = 0.45f, step(30, {}, true), shot("04-home-reading"), g_reading = -1;
     dash.go(Page::chat);
     step(40, {}, false), shot("05-chat-empty");
     chat.id = "c0", chat.title = titles[0];
@@ -348,6 +354,8 @@ int main(int argc, char ** argv) {
         { "assistant", "", "Mars has a thin atmosphere with fine iron oxide dust. The dust grains are about the size of visible wavelengths, so Mie scattering matters more than Rayleigh scattering. The daytime sky looks butterscotch, and near the sun at sunset it is blue.", "", 0, 0, false } };
     chat.busy = true;
     dash.set_chat(chat), step(40, {}, true), shot("06-chat");
+    chat.messages.back() = { "assistant", "", "", "", 0, 0, false };
+    g_reading = 0.45f, dash.set_chat(chat), step(40, {}, true), shot("06-chat-reading"), g_reading = -1;
     chat.messages.back() = { "assistant", "The other way round: a **butterscotch** sky by day, and a blue glow around the sun at sunset.", "x", "", 31, 81, true };
     chat.busy = chat.compacting = true, chat.summed_up = 2;
     dash.set_chat(chat), step(40, {}, true), shot("06-chat-summed-up");
@@ -377,6 +385,7 @@ int main(int argc, char ** argv) {
     dash.go(Page::about), step(40, {}, true), shot("22-about");
     step(30, press(Action::back), true), shot("23-rail");
     dash.set_busy("Switching models", "Unloading Qwen4-35B-A3B-UD-IQ3_XXS, then the app restarts with gpt-oss-20b-MXFP4"), step(30, {}, true), shot("24-busy"), dash.set_busy("");
-    dash.ask_storage("PPSA99748", "16 GiB", "14.40"), step(30, {}, true), shot("25-storage");
+    dash.ask_updates(), step(30, {}, true), shot("25-updates"), step(10, press(Action::back), true);
+    dash.ask_storage("PPSA99748", "16 GiB", "14.40"), step(30, {}, true), shot("26-storage");
     return ok ? 0 : 1;
 }
