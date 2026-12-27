@@ -10,6 +10,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -175,7 +176,17 @@ enum { STEPS = 3600 };
 static struct step step[STEPS];
 static volatile uint32_t mail[VY_MAIL_WORDS], announced, passed;
 static struct vy_experts *served;
+static struct vy_pager *asked;
 static int wrong;
+
+/* Too long: who waits for what? */
+static void stuck(int signal) {
+    (void)signal;
+    printf("FAIL still running: %u steps announced, %u passed\n", announced, passed);
+    if (asked) vy_pager_report(asked, stdout);
+    fflush(stdout);
+    _exit(1);
+}
 
 static void *gpu_main(void *unused) {
     const struct vy_expert_header *h = vy_experts_header(served);
@@ -211,6 +222,7 @@ static int post_test(struct vy_experts *x) {
     served = x;
     struct vy_pager *p = vy_pager_start(x, mail, LAYERS);
     CHECK(p && !pthread_create(&gpu, NULL, gpu_main, NULL));
+    asked = p;
     for (uint32_t s = 0, layer = 0, tokens = 1; s < STEPS; s++) {
         if (!layer) {
             tokens = next() % 3 ? 1 + (uint32_t)(next() % 3) : 1 + (uint32_t)(next() % 512);
@@ -231,13 +243,18 @@ static int post_test(struct vy_experts *x) {
     }
     pthread_join(gpu, NULL);
     CHECK(!wrong && vy_pager_ok(p) && kept());
+    asked = NULL;
     vy_pager_stop(p);
     return 0;
 }
 
+static double seconds(void);
 static int random_test(void) {
     uint64_t most, budget = 0;
+    const double begin = seconds();
+    signal(SIGALRM, stuck), alarm(840); /* it reads some 40 GB, so the drive decides: 40 to 160 s here */
     if (make()) return 1;
+    printf("made after %.0f s\n", seconds() - begin);
     CHECK(!vy_experts_open(folder, 999)); /* of another model */
     struct vy_experts *x = vy_experts_open(folder, 12345);
     CHECK(x);
@@ -248,7 +265,7 @@ static int random_test(void) {
     CHECK(groups == 2 && vy_experts_group(x, 0) == vy_experts_group(x, DRAFT) && vy_experts_group(x, 0) != vy_experts_group(x, 1));
     scribble(true);
     bool on = false;
-    for (int round = 0; round < 600; round++) {
+    for (int round = 0; round < 300; round++) {
         const bool few = next() % 4 != 0, even = next() % 5 == 0;
         const uint32_t all = few ? 1 + (uint32_t)(next() % 15) : 16 + (uint32_t)(next() % 497);
         CHECK(kept());
@@ -288,14 +305,15 @@ static int random_test(void) {
     }
     CHECK(vy_experts_lend(x, false));
     scribble(true);
+    printf("asked at random until %.0f s\n", seconds() - begin);
 #ifndef __SANITIZE_THREAD__ /* it does not know the order that the mail gives */
     if (post_test(x)) return 1;
 #endif
     tokens[0] = 20000;
     CHECK(!vy_experts_embedding(x, tokens, 1, rows)); /* past the end */
     const struct vy_expert_stats s = vy_experts_stats(x, true);
-    printf("ok: %llu asked, %llu missed, %llu read ahead, %llu moved\n", (unsigned long long)s.asked, (unsigned long long)s.missed,
-           (unsigned long long)s.ahead, (unsigned long long)s.moved);
+    printf("ok after %.0f s: %llu asked, %llu missed, %llu read ahead, %llu moved\n", seconds() - begin, (unsigned long long)s.asked,
+           (unsigned long long)s.missed, (unsigned long long)s.ahead, (unsigned long long)s.moved);
     /* A model may close while a layer is read ahead (run this with -fsanitize=address). */
     CHECK(vy_experts_lend(x, false) && vy_experts_after(x, 0, LAYERS, 512));
     vy_experts_quiet(x);

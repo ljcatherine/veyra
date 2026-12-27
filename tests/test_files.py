@@ -21,8 +21,9 @@ class Files(unittest.TestCase):
         self.path = pathlib.Path(self.folder.name)
 
     def passes(self, name, *args, **env):
-        r = subprocess.run([str(BUILD / name), *map(str, args)], env={**os.environ, **env}, capture_output=True, text=True, timeout=300)
+        r = subprocess.run([str(BUILD / name), *map(str, args)], env={**os.environ, **env}, capture_output=True, text=True, timeout=900)
         self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        return r.stdout
 
     def test_reserved_model(self):
         self.passes("port", gguf.write(self.path / "m.gguf", size=70 << 20), VEYRA_RESERVE="1")
@@ -42,7 +43,7 @@ class Files(unittest.TestCase):
     def test_experts(self):
         pack = self.path / "pack"
         pack.mkdir()
-        self.passes("experts", pack)
+        print(self.passes("experts", pack))
 
 
 if __name__ == "__main__":
