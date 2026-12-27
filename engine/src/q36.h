@@ -324,6 +324,7 @@ typedef enum {
 } q36_session_rewrite_result;
 
 int q36_session_sync(q36_session *s, const q36_tokens *prompt, char *err, size_t errlen);
+bool q36_engine_makes_room(const q36_engine *e);
 int q36_session_sync_vision(q36_session *s, const q36_tokens *prompt,
                             const q36_vision_span *images, size_t image_count,
                             char *err, size_t errlen);
@@ -474,6 +475,7 @@ int q36_compare_prefill_layers(q36_engine *q36_e,
 
 /* Since the start: checks, drafts offered and right, and the same for copied ones. */
 void vy_draft_stats(uint64_t v[6]);
+uint32_t q36_gpu_vy_warming(uint32_t *made); /* see q36_gpu.h */
 
 /* VEYRA_GUESS=1 or 2: how well later layers' experts were guessed since the last call (vy_guess.inc). */
 void vy_guess_report(bool print);

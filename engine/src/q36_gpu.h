@@ -40,7 +40,9 @@ bool q36_gpu_vy_k_rows(uint32_t type, uint32_t width, uint32_t rows);
 /* Experts that do not all fit in memory: vy_experts_vk.inc. */
 struct vy_experts;
 /* Makes every pipeline of a list before memory is shared out. False: there is no list for this model. */
-bool q36_gpu_vy_warm(uint32_t model);
+bool q36_gpu_vy_warm(void);
+/* While it compiles, and not only reads what was compiled before: how many kernels there are, and how many are made. Else 0. */
+uint32_t q36_gpu_vy_warming(uint32_t *made);
 /* scores: bytes of scratch for attention, number 6 of the rows. The first kept bytes of it are never lent. */
 int q36_gpu_vy_experts_start(struct vy_experts *experts, uint32_t layers, uint64_t budget, uint32_t rows, uint64_t scores, uint64_t kept);
 void q36_gpu_vy_experts_pause(void);

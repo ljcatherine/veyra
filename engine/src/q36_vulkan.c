@@ -1658,7 +1658,7 @@ static bool q36_vk_shader_has_capability(const char *path,uint32_t capability) {
     return found;
 }
 
-static void vy_warm_check(const q36_vk_kernel *k);
+static void vy_warm_check(const q36_vk_kernel *k, uint32_t wave);
 static int q36_vk_kernel_init(q36_vk_kernel *k) {
     if (k->ready) return 1;
     if (k->bindings > 16 ||
@@ -1793,8 +1793,7 @@ static int q36_vk_kernel_init(q36_vk_kernel *k) {
     vkDestroyShaderModule(q36_vk.device, k->shader, NULL);
     k->shader = VK_NULL_HANDLE;
     k->ready = true;
-    vy_kernels_made();
-    vy_warm_check(k);
+    vy_warm_check(k, stage.pNext ? subgroup_size.requiredSubgroupSize : 0);
     return 1;
 }
 
@@ -1836,7 +1835,7 @@ static q36_gpu_tensor *q36_vk_tensor_alloc_dl_unlocked(uint64_t bytes) {
         .memoryTypeIndex = mt,
     };
     if (vkAllocateMemory(q36_vk.device, &mai, NULL, &tensor->memory) != VK_SUCCESS) {
-        if (bytes < 256u << 20) vy_kernels_forget(); /* the weights try 512 MiB first */
+        if (bytes < 256u << 20) vy_memory_short(); /* the weights try 512 MiB first */
         vkDestroyBuffer(q36_vk.device, tensor->buffer, NULL);
         free(tensor);
         return NULL;
@@ -1911,7 +1910,7 @@ static q36_gpu_tensor *q36_vk_tensor_alloc_kind_unlocked(uint64_t bytes, bool de
         .memoryTypeIndex = mt,
     };
     if (vkAllocateMemory(q36_vk.device, &mai, NULL, &tensor->memory) != VK_SUCCESS) {
-        if (bytes < 256u << 20) vy_kernels_forget(); /* the weights try 512 MiB first */
+        if (bytes < 256u << 20) vy_memory_short(); /* the weights try 512 MiB first */
         vkDestroyBuffer(q36_vk.device, tensor->buffer, NULL);
         free(tensor);
         return NULL;
@@ -2337,8 +2336,11 @@ static void q36_vk_weight_cache_free_unlocked(void) {
  * any minStorageBufferOffsetAlignment the spec allows. */
 enum { Q36_VK_ARENA_BLOCK_BYTES = 512u << 20 };
 
+/* A compiler has been at work and left holes in the memory (vy_warm_vk.inc): small blocks fill them. */
+static bool q36_vk_arena_small;
+
 static bool q36_vk_arena_plan_unlocked(const uint64_t *sizes, uint32_t count) {
-    const uint64_t cap = 2ull << 30;
+    const uint64_t cap = q36_vk_arena_small ? 16ull << 20 : 2ull << 30;
     uint64_t *blocks = calloc(count ? count : 1u, sizeof(*blocks));
     uint32_t nblocks = 0;
     uint64_t used = 0;

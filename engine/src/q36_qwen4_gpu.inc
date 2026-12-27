@@ -155,6 +155,7 @@ static bool q36_q4_paged_start(q36_engine *e, uint32_t cap, uint64_t less) {
     const bool started=q36_gpu_vy_experts_start(e->experts,Q36_N_LAYER+(e->q4_mtp!=NULL),budget-less,q36_q4_paged_rows(e,cap),scores,kept);
     while (filled) q36_gpu_tensor_free(fill[--filled]);
     if (!started) return false;
+    (void)vy_memory_short_now(); /* tries that found no room are part of a start */
     e->paged_rows=q36_q4_paged_rows(e,cap);
     const int most=(int)vy_experts_list_tokens(e->experts);
     e->mtp_draft_tokens=e->mtp_draft_wanted<most ? e->mtp_draft_wanted : most;
@@ -1185,6 +1186,14 @@ static bool q36_q4_gpu_resize(q36_session *s, uint32_t cap, uint32_t rows) {
 /* Before a step that ends at token need, of which the cache holds rows. */
 static bool q36_q4_gpu_room(q36_session *s, uint32_t need, uint32_t rows) {
     const uint32_t cap=((q36_q4_state *)s->runtime)->cap, ctx=(uint32_t)s->ctx_size, start=q36_q4_context_start(s->ctx_size);
+    /* The step before ran out of memory and failed: from now on the experts have less. */
+    const bool less=s->engine->expert_budget>2ull<<30 && vy_memory_short_now();
+    if (less) {
+        s->engine->expert_budget-=(uint64_t)VY_SHORT_STEP<<20;
+        vy_memory_short_note();
+        fprintf(stderr,"veyra: memory ran out, so the experts get %d MiB less\n",VY_SHORT_STEP);
+        if (need<=cap) return q36_q4_gpu_resize(s,cap,rows);
+    }
     if (need<=cap && (rows || cap<=start)) return true;
     uint64_t want=((uint64_t)need+Q36_Q4_CONTEXT_ROOM+Q36_Q4_CONTEXT_LESS+Q36_Q4_CONTEXT_STEP-1)/Q36_Q4_CONTEXT_STEP*Q36_Q4_CONTEXT_STEP-Q36_Q4_CONTEXT_LESS;
     if (want<start) want=start;
@@ -1738,7 +1747,6 @@ static bool q36_q4_gpu_forward_slice(q36_session *s, int token, uint32_t pos, bo
 static bool q36_q4_gpu_forward(q36_session *s, int token, uint32_t pos, bool logits) {
     q36_q4_gpu *g=((q36_q4_state *)s->runtime)->gpu;
     if (!g || (g->experts && !q36_gpu_vy_experts_lend(true))) return false;
-    vy_kernels_ran(1);
     g->tokens=1; g->batch=false;
     q36_q4_gpu_row(g,0);
     return q36_q4_gpu_forward_slice(s,token,pos,logits,0,Q36_N_LAYER-1,NULL,NULL,NULL,NULL);

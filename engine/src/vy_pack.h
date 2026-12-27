@@ -31,9 +31,12 @@ enum { VY_PACK_WHY = 200 }; /* room for a reason, in words for the user */
 
 /* What the start of a GGUF tells. */
 struct vy_pack_about {
+    enum vy_pack_kind kind; /* what it should become: a pack if it is a Qwen4 with experts, pieces if it holds nothing but the
+                             * n-grams. Known as soon as the header is whole, also when it cannot become a pack */
     uint64_t header;  /* bytes before the tensors */
     uint64_t rest;    /* bytes of model.gguf */
     uint64_t experts; /* bytes of the pieces */
+    uint64_t embeddings; /* bytes of the token embeddings, which are in both and are read from the drive */
     uint64_t record;  /* bytes of the largest expert outside the draft layer */
     uint32_t layers;  /* with experts, a draft layer included */
     uint32_t type[3]; /* what most gates, ups and downs are read as */
@@ -42,7 +45,7 @@ struct vy_pack_about {
 };
 
 /* 1 if a file of so many bytes that starts like this can become a pack, 0 if more of the start is needed to say, and
- * -1 if it cannot, with the reason. */
+ * -1 if it cannot, with the reason, or is not one. */
 int vy_pack_look(const void *start, size_t have, uint64_t file_bytes, struct vy_pack_about *, char why[VY_PACK_WHY]);
 
 struct vy_pack;
@@ -53,9 +56,12 @@ struct vy_pack_how {
     const char *counts; /* a text file with a line of 256 numbers a layer: how often each expert is used. NULL: as known */
     bool table;         /* n-grams in the file become path-ngram, unless that is there. Else they are left out */
     int threads;        /* to help with the experts, 0 for none */
+    bool layers;        /* hold the experts of a layer in memory until all are there, about 350 MiB, and write them in one go.
+                         * A drive takes that many times faster than single experts, each at its own place */
 };
 struct vy_pack *vy_pack_open(const char *path, const struct vy_pack_how *, char why[VY_PACK_WHY]);
 uint64_t vy_pack_done(const struct vy_pack *); /* the byte of the file to go on with */
+uint64_t vy_pack_kept(const struct vy_pack *); /* the same after a restart, as of the last vy_pack_keep() */
 bool vy_pack_bytes(struct vy_pack *, const void *data, size_t bytes);
 bool vy_pack_keep(struct vy_pack *);
 bool vy_pack_hash(struct vy_pack *, uint8_t sha256[32]); /* false before the last byte, and without a tag */

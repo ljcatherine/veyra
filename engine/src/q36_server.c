@@ -4377,7 +4377,7 @@ static bool http_error(int fd, int code, const char *msg) {
     buf b = {0};
     buf_puts(&b, "{\"error\":{\"message\":");
     json_escape(&b, msg);
-    buf_puts(&b, ",\"type\":\"invalid_request_error\"}}\n");
+    buf_puts(&b, code >= 500 ? ",\"type\":\"server_error\"}}\n" : ",\"type\":\"invalid_request_error\"}}\n");
     bool ok = http_response(fd, code, "application/json", b.ptr);
     buf_free(&b);
     return ok;
@@ -6307,6 +6307,8 @@ static server *g_status_server;
 static uint64_t g_status_requests, g_status_read, g_status_written;
 static int g_status_used;
 static uint64_t g_status_cache;
+static int g_status_prompt_read, g_status_prompt_size;
+static double g_status_prompt_t0; /* set before the size */
 static double g_status_write_tps, g_status_read_tps; /* written by one thread; a screen that reads half a double shows one odd number */
 
 static void server_inference_lock(server *s) {
@@ -8607,9 +8609,9 @@ static int server_prefill_quantum(server *s) {
     return server_prefill_quantum_for(s, generation_active);
 }
 
-static int server_session_sync(server *s, server_slot *slot,
-                               const q36_tokens *prompt,
-                               char *err, size_t errlen) {
+static int server_session_sync_text(server *s, server_slot *slot,
+                                    const q36_tokens *prompt,
+                                    char *err, size_t errlen) {
     if (!s || !slot || !prompt) return 1;
     if (!s->batched_mode) {
         if (!server_prefill_enter(s, slot)) return Q36_SESSION_SYNC_INTERRUPTED;
@@ -8643,11 +8645,11 @@ static int server_session_sync(server *s, server_slot *slot,
 }
 
 /* Yield between text chunks, but never cut a visual token block in half. */
-static int server_session_sync_multimodal(server *s, server_slot *slot,
-                                          const q36_tokens *prompt,
-                                          const q36_vision_span *images, size_t count,
-                                          char *err, size_t errlen) {
-    if (!count) return server_session_sync(s, slot, prompt, err, errlen);
+static int server_session_sync_once(server *s, server_slot *slot,
+                                    const q36_tokens *prompt,
+                                    const q36_vision_span *images, size_t count,
+                                    char *err, size_t errlen) {
+    if (!count) return server_session_sync_text(s, slot, prompt, err, errlen);
     int live = q36_session_pos(slot->session);
     int common = q36_session_common_prefix(slot->session, prompt);
     int done = common == live && prompt->len >= live &&
@@ -8679,6 +8681,41 @@ static int server_session_sync_multimodal(server *s, server_slot *slot,
         }
     }
     return g_stop_requested ? Q36_SESSION_SYNC_INTERRUPTED : 0;
+}
+
+/* A prompt that ran out of memory is read once more, with more room. */
+static int server_session_sync_multimodal(server *s, server_slot *slot,
+                                          const q36_tokens *prompt,
+                                          const q36_vision_span *images, size_t count,
+                                          char *err, size_t errlen) {
+    int rc = server_session_sync_once(s, slot, prompt, images, count, err, errlen);
+    if (rc && rc != Q36_SESSION_SYNC_INTERRUPTED && q36_engine_makes_room(s->engine)) {
+        server_log(Q36_LOG_WARNING, "veyrad: the prompt ran out of memory, reading it again with more room");
+        rc = server_session_sync_once(s, slot, prompt, images, count, err, errlen);
+    }
+    return rc;
+}
+
+static int server_session_sync(server *s, server_slot *slot,
+                               const q36_tokens *prompt,
+                               char *err, size_t errlen) {
+    return server_session_sync_multimodal(s, slot, prompt, NULL, 0, err, errlen);
+}
+
+/* A step of the answer ran out of memory and took the conversation in memory with it. Reads the prompt and what is
+ * written so far once more, so that the answer goes on where it was. pos: where the step began. */
+static bool server_session_again(server *s, server_slot *slot, const q36_tokens *prompt, const q36_tokens *written,
+                                 int pos, char *err, size_t errlen) {
+    if (!q36_engine_makes_room(s->engine) || prompt->len + written->len != pos) return false;
+    server_log(Q36_LOG_WARNING, "veyrad: the answer ran out of memory after %d tokens, reading all %d again with more room",
+               written->len, pos);
+    q36_tokens all = {0};
+    for (int i = 0; i < prompt->len; i++) q36_tokens_push(&all, prompt->v[i]);
+    for (int i = 0; i < written->len; i++) q36_tokens_push(&all, written->v[i]);
+    const bool ok = server_session_sync(s, slot, &all, err, errlen) == 0;
+    q36_tokens_free(&all);
+    if (ok) err[0] = '\0';
+    return ok;
 }
 
 static void server_generation_enter(server *s) {
@@ -8857,6 +8894,7 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
     if (interval_tokens < 0) interval_tokens = 0;
     double interval_s = p->seen ? now - p->last_t : 0.0;
     double chunk_tps = interval_s > 0.0 ? (double)interval_tokens / interval_s : 0.0;
+    __atomic_store_n(&g_status_prompt_read, display_current, __ATOMIC_RELAXED);
     p->last_current = current;
     p->last_t = now;
     p->seen = true;
@@ -9265,6 +9303,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                ctx_span,
                req_flags[0] ? " " : "",
                req_flags, cache_source, old_pos, common);
+    g_status_prompt_t0 = t0;
+    __atomic_store_n(&g_status_prompt_read, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_status_prompt_size, prompt_tokens > cached ? prompt_tokens - cached : 0, __ATOMIC_RELEASE);
     q36_session_set_progress(slot->session, server_progress_cb, &progress);
 
     int cold_store_len = 0;
@@ -9294,6 +9335,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     if (!rc) rc = server_session_sync_multimodal(s, slot, prompt_for_sync,
                                                   j->req.images, j->req.image_count, err, sizeof(err));
     q36_session_set_progress(slot->session, NULL, NULL);
+    __atomic_store_n(&g_status_prompt_size, 0, __ATOMIC_RELEASE);
     pthread_mutex_lock(&j->mu);
     j->responding = true;
     pthread_mutex_unlock(&j->mu);
@@ -9493,6 +9535,10 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                                                       q36_token_eos(s->engine), toks, (int)(sizeof(toks) / sizeof(toks[0])),
                                                       &draws, err, sizeof(err));
             if (text.len != length) text.len = length, text.ptr[length] = '\0';
+            if (ntok < 0 && server_session_again(s, slot, prompt_for_sync, &generated_tokens, block_start, err, sizeof(err))) {
+                drawn = token;
+                continue;
+            }
             if (ntok < 0) {
                 finish = "error";
                 break;
@@ -9523,6 +9569,10 @@ static void generate_job(server *s, server_slot *slot, job *j) {
             }
         } else {
             if (server_eval_token(s, slot, token, err, sizeof(err)) != 0) {
+                if (!multimodal && server_session_again(s, slot, prompt_for_sync, &generated_tokens, block_start, err, sizeof(err))) {
+                    drawn = token;
+                    continue;
+                }
                 finish = "error";
                 break;
             }
@@ -9832,7 +9882,12 @@ static void generate_job(server *s, server_slot *slot, job *j) {
 
     slot_remember_vision_tools(s, slot, &j->req, &parsed_calls);
 
-    if (j->req.stream) {
+    if (!strcmp(final_finish, "error") && err[0] && !j->disconnected && !g_stop_requested) {
+        /* Not an answer that only looks finished: programs ask again after an error. */
+        if (q36_engine_makes_room(s->engine)) snprintf(err, sizeof(err), "The model ran out of memory. Ask again: it leaves itself more room now.");
+        if (j->req.stream) sse_error(j->fd, &j->req, err);
+        else http_error(j->fd, 500, err);
+    } else if (j->req.stream) {
         bool response_ok = true;
         if (j->req.api == API_RESPONSES) {
             response_ok = responses_sse_finish(
@@ -10283,6 +10338,9 @@ static bool send_models(server *s, int fd) {
 void vy_server_status(struct vy_status *out) {
     memset(out, 0, sizeof *out);
     server *s = __atomic_load_n(&g_status_server, __ATOMIC_ACQUIRE);
+#ifndef Q36_NO_GPU
+    if (!s) out->kernels = q36_gpu_vy_warming(&out->kernels_made);
+#endif
     if (!s) return;
     out->loaded = 1;
     pthread_mutex_lock(&s->mu);
@@ -10293,6 +10351,10 @@ void vy_server_status(struct vy_status *out) {
     out->requests = __atomic_load_n(&g_status_requests, __ATOMIC_RELAXED);
     out->read = __atomic_load_n(&g_status_read, __ATOMIC_RELAXED), out->written = __atomic_load_n(&g_status_written, __ATOMIC_RELAXED);
     out->read_tps = g_status_read_tps, out->write_tps = g_status_write_tps;
+    if ((out->prompt_size = __atomic_load_n(&g_status_prompt_size, __ATOMIC_ACQUIRE)) > 0) {
+        out->prompt_read = __atomic_load_n(&g_status_prompt_read, __ATOMIC_RELAXED);
+        out->prompt_seconds = now_sec() - g_status_prompt_t0;
+    }
 #ifndef Q36_NO_GPU
     uint64_t drafts[6];
     vy_draft_stats(drafts);

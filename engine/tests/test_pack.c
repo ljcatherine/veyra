@@ -13,6 +13,17 @@
 #include "vy_experts.h"
 #undef VY_EXPERT_PIECE
 #define VY_EXPERT_PIECE (1ull << 20)
+/* As on the PS5: a file that is made larger holds anything there. */
+#include "vy_files.h"
+#include <string.h>
+static bool size_with_leftovers(struct vy_file *f, uint64_t bytes) {
+    uint8_t old[4096];
+    memset(old, 0xee, sizeof old);
+    for (uint64_t at = 0; at < bytes; at += sizeof old)
+        if (!vy_file_write(f, old, bytes - at < sizeof old ? bytes - at : sizeof old, at)) return false;
+    return vy_file_size(f, bytes);
+}
+#define vy_file_size size_with_leftovers
 #include "vy_pack.c"
 #include "q36_quant.h"
 
@@ -77,12 +88,12 @@ static void finish(struct model *m, uint32_t drafts, const char *arch) {
     m->base = f->n;
     for (int i = 0; i < m->items; i++) {
         const struct item *t = &m->item[i];
-        const size_t block = t->type == Q4_0 ? 18 : 50;
+        const size_t block = t->type == Q4_0 ? 18 : t->type == Q8_0 ? 34 : 50;
         add(f, NULL, m->base + t->at - f->n);
         const size_t start = f->n;
         add(f, NULL, t->bytes);
         for (size_t k = start; k < f->n; k += 8) { const uint64_t r = next(); memcpy(f->p + k, &r, least(8, f->n - k)); }
-        if (t->type == Q4_0 || t->type == IQ1_S) for (size_t k = start; k < f->n; k += block) {
+        if (t->type == Q4_0 || t->type == IQ1_S || (t->type == Q8_0 && t->dims == 3)) for (size_t k = start; k < f->n; k += block) {
             const uint16_t half = (uint16_t)float_to_half((float)(0.001 + hundred() * 1e-4) * (next() % 2 ? 1 : -1));
             memcpy(f->p + k, &half, 2);
         }
@@ -107,7 +118,7 @@ static void second_model(struct model *m) {
     experts(m, 0, Q2_K, Q3_K, Q2_0);
     experts(m, 1, IQ1_S, 29, IQ1_S);
     experts(m, 2, 18, Q2_0, Q2_K);
-    experts(m, 3, Q4_0, Q4_0, 18);
+    experts(m, 3, Q4_0, Q8_0, 18);
     item(m, "output_norm.weight", F32, WIDE, 0, 0);
     finish(m, 1, "qwen4exp");
 }
@@ -202,7 +213,7 @@ static void check_hash(void) {
  * switched off does. */
 static void give(const struct model *m, const char *path, enum vy_pack_kind kind, bool table, int threads, int stops) {
     char why[VY_PACK_WHY] = "";
-    const struct vy_pack_how how = {.kind = kind, .file_bytes = m->file.n, .tag = "the file", .table = table, .threads = threads};
+    const struct vy_pack_how how = {.kind = kind, .file_bytes = m->file.n, .tag = "the file", .table = table, .threads = threads, .layers = stops % 2};
     uint64_t kept = 0;
     for (;; stops--) {
         struct vy_pack *t = vy_pack_open(path, &how, why);
@@ -214,7 +225,7 @@ static void give(const struct model *m, const char *path, enum vy_pack_kind kind
             const size_t n = least(next() % (next() % 4 ? 300000 : 40) + 1, until - at);
             if (!vy_pack_bytes(t, m->file.p + at, n)) { printf("FAIL %s\n", vy_pack_why(t)); exit(1); }
             at += n;
-            if (next() % 16 == 0) { CHECK(vy_pack_keep(t)); kept = vy_pack_done(t); }
+            if (next() % 16 == 0) { CHECK(vy_pack_keep(t)); kept = vy_pack_kept(t); CHECK(kept <= vy_pack_done(t)); }
         }
         uint8_t is[32];
         char text[65], name[NAME];
@@ -285,7 +296,7 @@ static void check_weights(const struct model *m, struct mem parts, struct mem re
     static float a[WIDE * WORDS * 8], b[WIDE * WORDS * 8];
     const struct vy_expert_header *head = (const struct vy_expert_header *)parts.p;
     struct gguf g = {.data = rest.p, .size = rest.n};
-    double worst = 0;
+    double worst = 0, worst8 = 0;
     CHECK(parse(&g) == 1 && g.base == m->base && (int)g.places == m->items && head->rest * 4096ull == rest.n && head->model_bytes == m->file.n);
     for (int i = 0; i < m->items; i++) {
         const struct item *t = &m->item[i];
@@ -301,11 +312,12 @@ static void check_weights(const struct model *m, struct mem parts, struct mem re
             for (int place = 0; place < VY_EXPERTS; place += 5) {
                 if (!unpack(parts.p + e->offset + (uint64_t)place * e->record + in, e->type[k], b)) break;
                 weights_of(t->type, from + t->bytes / VY_EXPERTS * e->order[place], a, EXPERT);
-                if (t->type != Q4_0) { CHECK(equal(a, b, EXPERT)); continue; }
+                if (t->type != Q4_0 && t->type != Q8_0) { CHECK(equal(a, b, EXPERT)); continue; }
                 for (uint32_t w = 0; w < EXPERT; w += 256) {
                     float most = 0, off = 0;
                     for (uint32_t j = w; j < w + 256; j++) most = fmaxf(most, fabsf(a[j])), off = fmaxf(off, fabsf(a[j] - b[j]));
-                    worst = fmax(worst, off / most);
+                    double *so_far = t->type == Q8_0 ? &worst8 : &worst;
+                    *so_far = fmax(*so_far, off / most);
                 }
             }
         } else if (p->table) {
@@ -332,15 +344,16 @@ static void check_weights(const struct model *m, struct mem parts, struct mem re
         }
     }
     free(g.place);
-    CHECK(worst < 0.01);
-    if (worst > 0) printf("Q4_0 as Q6_K: at most %.2f %% of a block's largest weight\n", 100 * worst);
+    CHECK(worst < 0.01 && worst8 < 0.02);
+    if (worst > 0) printf("as Q6_K, at most so much of a block's largest weight is lost: Q4_0 %.2f %%, Q8_0 %.2f %%\n", 100 * worst, 100 * worst8);
 }
 
 /* The model cannot be read, for this reason, and nothing of it stays. */
-static void refused(struct model *m, const char *folder, const char *because_of) {
+static void refused(struct model *m, const char *folder, enum vy_pack_kind kind, const char *because_of) {
     char why[VY_PACK_WHY] = "";
     struct vy_pack_about about;
     const int look = vy_pack_look(m->file.p, m->file.n, m->file.n, &about, why);
+    CHECK(about.kind == kind);
     if (look >= 0 || !strstr(why, because_of)) { printf("FAIL %d, \"%s\" and not \"%s\"\n", look, why, because_of); exit(1); }
     const struct vy_pack_how how = {.kind = VY_PACK_EXPERTS, .file_bytes = m->file.n, .tag = "x"};
     struct vy_pack *t = vy_pack_open(folder, &how, why);
@@ -426,6 +439,33 @@ int main(int argc, char **argv) {
     }
     free(parts.p), free(rest.p), free(table.p);
 
+    /* Layers whose experts do not follow each other in the file. */
+    item(&c, "token_embd.weight", Q8_0, WIDE, WORDS, 0);
+    for (int k = 0; k < 3; k++) for (int l = 0; l < 3; l++) {
+        char name[64];
+        snprintf(name, sizeof name, "blk.%d.ffn_%s_exps.weight", l, k == 0 ? "up" : k == 1 ? "down" : "gate"), item(&c, name, l == 1 ? 14 : 18, WIDE, ROWS, VY_EXPERTS);
+        if (l == 1) item(&c, k == 0 ? "a" : k == 1 ? "b" : "c", F32, WIDE, 0, 0);
+    }
+    experts(&c, 3, 14, 18, 14);
+    finish(&c, 0, "qwen4exp");
+    save(&c, file);
+    how = (struct vy_pack_how){.kind = VY_PACK_EXPERTS};
+    snprintf(path, sizeof path, "%s/c", folder);
+    snprintf(other, sizeof other, "%s/c/model.gguf", folder);
+    CHECK(vy_pack_file(file, path, &how, NULL, NULL, why));
+    parts = pieces(path), rest = read_all(other);
+    check_weights(&c, parts, rest, "");
+    gone(path);
+    for (int i = 0; i < 4; i++) {
+        give(&c, path, VY_PACK_EXPERTS, false, i, i);
+        CHECK(same(pieces(path), parts) && same(read_all(other), rest));
+        gone(path);
+    }
+    free(parts.p), free(rest.p), free(c.file.p);
+    memset(&c, 0, sizeof c);
+    snprintf(path, sizeof path, "%s/b", folder);
+    save(&b, file);
+
     /* Another file under the same name starts anew, and forgetting leaves nothing. */
     how = (struct vy_pack_how){.kind = VY_PACK_EXPERTS, .file_bytes = b.file.n, .tag = "one", .table = true};
     struct vy_pack *t = vy_pack_open(path, &how, why);
@@ -446,6 +486,8 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 4; i++) {
         give(&b, path, VY_PACK_FILE, false, 0, i);
         CHECK(same(read_all(path), b.file));
+        how = (struct vy_pack_how){.kind = VY_PACK_FILE, .file_bytes = b.file.n};
+        CHECK(!vy_pack_open(path, &how, why) && strstr(why, "is there already"));
         unlink(path);
         CHECK(files_in(folder) == 2); /* the model and the counts */
         give(&b, ngram, VY_PACK_PIECES, false, 0, i);
@@ -456,25 +498,28 @@ int main(int argc, char **argv) {
     /* What the start of a file tells. */
     struct vy_pack_about about;
     CHECK(vy_pack_look(b.file.p, b.base - 1, b.file.n, &about, why) == 0 && vy_pack_look(b.file.p, 100, b.file.n, &about, why) == 0);
-    CHECK(vy_pack_look(b.file.p, b.base, b.file.n, &about, why) == 1 && about.layers == 4 && about.drafts && about.table && about.header == b.base);
+    CHECK(vy_pack_look(b.file.p, b.base, b.file.n, &about, why) == 1 && about.layers == 4 && about.drafts && about.table && about.header == b.base && about.embeddings &&
+          about.kind == VY_PACK_EXPERTS);
     CHECK(vy_pack_look(b.file.p, b.base, b.file.n - 1, &about, why) < 0 && strstr(why, "incomplete"));
-    CHECK(vy_pack_look("GGML and more", 13, 100, &about, why) < 0);
+    CHECK(vy_pack_look("GGML and more", 13, 100, &about, why) < 0 && about.kind == VY_PACK_FILE);
 
     /* What cannot be read is refused. */
     snprintf(path, sizeof path, "%s/bad", folder);
 #define EMBEDDING item(&c, "token_embd.weight", Q8_0, WIDE, WORDS, 0)
     EMBEDDING, experts(&c, 0, 18, 18, Q4_0), experts(&c, 1, 18, 18, 18), finish(&c, 1, "qwen4exp");
-    refused(&c, path, "Its experts are of type Q4_0");
+    refused(&c, path, VY_PACK_EXPERTS, "Its experts are of type Q4_0");
     EMBEDDING, item(&c, "blk.0.ffn_gate_exps.weight", 18, WIDE, ROWS, 192), finish(&c, 0, "qwen4exp");
-    refused(&c, path, "It has 192 experts a layer");
+    refused(&c, path, VY_PACK_EXPERTS, "It has 192 experts a layer");
     EMBEDDING, experts(&c, 1, 18, 18, 18), finish(&c, 0, "qwen4exp");
-    refused(&c, path, "It has no experts");
+    refused(&c, path, VY_PACK_EXPERTS, "It has no experts");
     EMBEDDING, experts(&c, 0, 18, 18, 18), experts(&c, 2, 18, 18, 18), finish(&c, 0, "qwen4exp");
-    refused(&c, path, "Layer 1 lacks experts");
+    refused(&c, path, VY_PACK_EXPERTS, "Layer 1 lacks experts");
     EMBEDDING, experts(&c, 0, 18, 18, 18), finish(&c, 0, "llama");
-    refused(&c, path, "not a Qwen4 35B A3B but llama");
+    refused(&c, path, VY_PACK_FILE, "not a Qwen4 35B A3B but llama");
     EMBEDDING, experts(&c, 0, 18, 18, 18), item(&c, "output.weight", 40, WIDE, WORDS, 0), finish(&c, 0, "qwen4exp");
-    refused(&c, path, "tensors of type NVFP4");
+    refused(&c, path, VY_PACK_EXPERTS, "tensors of type NVFP4");
+    item(&c, "per_layer_token_embd.weight", Q8_0, WIDE, WORDS, 0), finish(&c, 0, "qwen4exp");
+    refused(&c, path, VY_PACK_PIECES, "no token embeddings");
 
     unlink(file);
     snprintf(other, sizeof other, "%s/counts", folder);

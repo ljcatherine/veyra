@@ -117,14 +117,36 @@ static q36_gpu_tensor vyk_view(q36_gpu_tensor *t, uint64_t offset, uint64_t byte
 
 static uint32_t vyk_block(uint32_t type) { return type == 14 ? 210 : vy_expert_block(type); }
 
-/* The weights of row r of eight in a packed block, times their group's factor. */
-static void vyk_row(uint32_t type, const uint32_t *q, unsigned r, int w[256], float *d, int least[8], float *dmin) {
+/* The weights of row r of eight in a packed block, times their group's factor, and what is taken off 16 of them. d: the
+ * scale of each quarter. */
+static void vyk_row(uint32_t type, const uint32_t *q, unsigned r, int w[256], float d[4], int least[16], float *dmin) {
     const uint32_t bytes = vyk_block(type);
     const uint16_t *half = (const uint16_t *)(q + 2 * bytes - 4);
-    memset(least, 0, 8 * sizeof *least);
+    memset(least, 0, 16 * sizeof *least);
     *dmin = 0;
+    if (type == 10 || type == 11 || type == 42) {
+        uint8_t b[110];
+        for (unsigned j = 0; j < bytes / 4; j++) memcpy(b + 4 * j, q + 8 * j + r, 4);
+        for (unsigned g = 0; g < 4; g++) {
+            uint16_t h = half[r];
+            if (type == 10) memcpy(&h, b + 80, 2);
+            if (type == 42) memcpy(&h, b + 2 * g, 2);
+            d[g] = q36_quant_f16_to_f32(h);
+        }
+        if (type == 10) *dmin = q36_quant_f16_to_f32((uint16_t)(b[82] | b[83] << 8)); /* and d in front of it */
+        for (unsigned i = 0; i < 256; i++) {
+            const unsigned s = i / 16, at = 16 * (i / 64) + i % 16, shift = 2 * (s % 4);
+            if (type == 42) w[i] = (b[8 + i / 4] >> (2 * (i % 4)) & 3) - 1;
+            else if (type == 10) w[i] = (b[16 + at] >> shift & 3) * (b[s] & 15), least[s] = b[s] >> 4;
+            else {
+                const int scale = (int)((b[96 + s % 8] >> (4 * (s / 8)) & 15) | (b[104 + s % 4] >> (2 * (s / 4)) & 3) << 4) - 32;
+                w[i] = ((b[32 + at] >> shift & 3) + 4 * (b[i % 32] >> (i / 32) & 1) - 4) * scale;
+            }
+        }
+        return;
+    }
     if (type == 18 || type == 21) {
-        *d = q36_quant_f16_to_f32(half[r]);
+        d[0] = q36_quant_f16_to_f32(half[r]);
         for (unsigned g = 0; g < 8; g++) for (unsigned c = 0; c < 8; c++) {
             uint32_t entry, sign, factor;
             if (type == 18) {
@@ -150,7 +172,7 @@ static void vyk_row(uint32_t type, const uint32_t *q, unsigned r, int w[256], fl
     if (type == 14) {
         uint8_t b[208];
         for (unsigned j = 0; j < 52; j++) memcpy(b + 4 * j, q + 8 * j + r, 4);
-        *d = q36_quant_f16_to_f32(half[r]);
+        d[0] = q36_quant_f16_to_f32(half[r]);
         for (unsigned g = 0; g < 8; g++) for (unsigned j = 0; j < 32; j++) {
             const int low = b[64 * (g / 4) + 32 * (g % 2) + j] >> (4 * (g % 4 / 2)) & 15, high = b[128 + 32 * (g / 4) + j] >> (2 * (g % 4)) & 3;
             w[32 * g + j] = (int8_t)b[192 + 2 * g + j / 16] * ((low | high << 4) - 32);
@@ -158,16 +180,17 @@ static void vyk_row(uint32_t type, const uint32_t *q, unsigned r, int w[256], fl
         return;
     }
     static const int map[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
-    uint8_t b[144];
+    uint8_t b[144] = {0};
     for (unsigned j = 0; j < bytes / 4; j++) memcpy(b + 4 * j, q + 8 * j + r, 4);
     uint16_t h[2];
     memcpy(h, b, 4);
-    *d = q36_quant_f16_to_f32(h[0]);
+    d[0] = q36_quant_f16_to_f32(h[0]);
     for (unsigned g = 0; g < 8; g++) {
         int factor;
         if (type == 23) factor = (int)((b[4 + g / 2] >> (4 * (g % 2)) & 15) | (h[1] >> (2 * g) & 3) << 4) - 32;
-        else if (g < 4) factor = b[4 + g] & 63, least[g] = b[8 + g] & 63;
-        else factor = (b[12 + g - 4] & 15) | (b[4 + g - 4] >> 6) << 4, least[g] = (b[12 + g - 4] >> 4) | (b[8 + g - 4] >> 6) << 4;
+        else if (g < 4) factor = b[4 + g] & 63, least[2 * g] = b[8 + g] & 63;
+        else factor = (b[12 + g - 4] & 15) | (b[4 + g - 4] >> 6) << 4, least[2 * g] = (b[12 + g - 4] >> 4) | (b[8 + g - 4] >> 6) << 4;
+        least[2 * g + 1] = least[2 * g];
         for (unsigned j = 0; j < 32; j++) {
             if (type == 23) w[32 * g + j] = factor * map[b[8 + 16 * g + j % 16] >> (j < 16 ? 0 : 4) & 15];
             else w[32 * g + j] = factor * (b[16 + 32 * (g / 2) + j] >> (4 * (g % 2)) & 15);
@@ -192,7 +215,7 @@ static void vy_wide(uint32_t type, const int8_t *x, uint32_t *out) {
         int half[2][2] = {{0}};
         for (unsigned c = 0; c < 8; c++) for (unsigned k = 0; k < 4; k++) half[c / 4][k / 2] += x[32 * g + 4 * c + k];
         if (type == 18) for (unsigned q = 0; q < 2; q++) out[128 + 2 * g + q] = (uint32_t)(-32 * half[q][0] & 0xffff) | (uint32_t)(-32 * half[q][1]) << 16;
-        else if (type == 14) for (unsigned q = 0; q < 2; q++) out[128 + 2 * g + q] = (uint32_t)(-32 * half[q][0] - 1 & 0xffff) | (uint32_t)(-32 * half[q][1] - 1) << 16;
+        else if (type == 14) for (unsigned q = 0; q < 2; q++) out[128 + 2 * g + q] = (uint32_t)((-32 * half[q][0] - 1) & 0xffff) | (uint32_t)(-32 * half[q][1] - 1) << 16;
         else if (type == 21) out[128 + g] = (uint32_t)(-15 * (half[0][0] + half[1][0]) & 0xffff) | (uint32_t)(-15 * (half[0][1] + half[1][1])) << 16;
         else out[128 + g] = (uint32_t)(half[0][0] + half[0][1] + half[1][0] + half[1][1]);
         if (type != 18 && type != 14) out[136 + g] = 0;
@@ -208,13 +231,19 @@ static float vyk_product(uint32_t type, const uint32_t *base, uint32_t row, uint
     const uint32_t block = vyk_block(type);
     float sum = 0, less = 0;
     for (unsigned b = 0; b < blocks; b++) {
-        int w[256], least[8], acc = 0, mins = 0;
-        float d, dmin, xd;
-        vyk_row(type, base + (uint64_t)(row / 8 * blocks + b) * 2 * block, row % 8, w, &d, least, &dmin);
+        int w[256], least[16], acc = 0, mins = 0;
+        float d[4], dmin, xd;
+        vyk_row(type, base + (uint64_t)(row / 8 * blocks + b) * 2 * block, row % 8, w, d, least, &dmin);
         memcpy(&xd, x + 74 * b, 4);
         const int8_t *v = (const int8_t *)(x + 74 * b + 2);
-        for (unsigned i = 0; i < 256; i++) acc += w[i] * v[i], mins += least[i / 32] * v[i];
-        const float ds = d * xd, ms = dmin * xd;
+        for (unsigned i = 0; i < 256; i++) {
+            acc += w[i] * v[i], mins += least[i / 16] * v[i];
+            if (type == 42 && i % 64 == 63 && i < 255) { /* every quarter has its own scale */
+                const float ds = d[i / 64] * xd;
+                sum = fmaf(ds, (float)acc, sum), acc = 0;
+            }
+        }
+        const float ds = d[type == 42 ? 3 : 0] * xd, ms = dmin * xd;
         sum = fmaf(ds, (float)acc, sum);
         less = fmaf(ms, (float)mins, less);
     }
@@ -223,11 +252,11 @@ static float vyk_product(uint32_t type, const uint32_t *base, uint32_t row, uint
 }
 
 static const char *vyk_type(uint32_t type) {
-    return type == 18 ? "IQ3_XXS" : type == 21 ? "IQ3_S" : type == 23 ? "IQ4_XS" : type == 12 ? "Q4_K" : "?";
+    return type == 18 ? "IQ3_XXS" : type == 21 ? "IQ3_S" : type == 23 ? "IQ4_XS" : type == 12 ? "Q4_K" : type == 10 ? "Q2_K" : type == 11 ? "Q3_K" : type == 42 ? "Q2_0" : "?";
 }
 
 static bool vyk_experts(void) {
-    static const uint32_t types[] = {18, 21, 23, 12}, token_counts[] = {1, 2, 8};
+    static const uint32_t types[] = {18, 21, 23, 12, 10, 11, 42}, token_counts[] = {1, 2, 8};
     enum { TOKENS = 8 };
     q36_gpu_tensor *weights = q36_vk_tensor_alloc_kind_unlocked(vyk.pool, true, false);
     q36_gpu_tensor *in = q36_vk_tensor_alloc_kind_unlocked(TOKENS * 65536, true, true);
@@ -238,7 +267,7 @@ static bool vyk_experts(void) {
     weights->weight_only = true;
     uint32_t *fill = (uint32_t *)weights->data;
     bool filled = false;
-    for (unsigned t = 0; t < 4; t++) for (unsigned down = 0; down < 2; down++) {
+    for (unsigned t = 0; t < sizeof types / sizeof *types; t++) for (unsigned down = 0; down < 2; down++) {
         const uint32_t type = types[t], block = vy_expert_block(type), width = down ? 512 : 2048, rows = down ? 2048 : 512, blocks = width / 256;
         char name[64];
         snprintf(name, sizeof name, "experts/%s/%s", vyk_type(type), down ? "down" : "gate");
@@ -254,6 +283,8 @@ static bool vyk_experts(void) {
                 const uint32_t d = 0x0c00 + vyk_random() % 0x0c00, m = 0x0c00 + vyk_random() % 0x0c00;
                 if (type == 23) q[r] = (q[r] & 0xffff0000u) | d;
                 else if (type == 12) q[r] = d | m << 16;
+                else if (type == 10) q[160 + r] = d | m << 16;
+                else if (type == 42) q[r] = d | m << 16, q[8 + r] = m | d << 16;
                 else ((uint16_t *)(q + 2 * block - 4))[r] = (uint16_t)d;
             }
         }
@@ -278,7 +309,7 @@ static bool vyk_experts(void) {
         uint32_t *slot = (uint32_t *)ids->data;
         for (unsigned i = 0; i < TOKENS * 16384 + 16384; i++) slot[i] = vyk_random() % slots;
         const struct { const char *path; uint32_t key, wave, local; const char *only; } kernels[] = {
-            {"vulkan/quant_matvec_vy.spv", (type == 12 || type == 23 ? 3 : 2) * Q36_VK_INK_ALT_WEIGHT + 64 * width + type, 0, 8, NULL},
+            {"vulkan/quant_matvec_vy.spv", ((type >= 10 && type <= 14) || type == 23 || type == 42 ? 3 : 2) * Q36_VK_INK_ALT_WEIGHT + 64 * width + type, 0, 8, NULL},
             {"vulkan/vy_expert_18s.spv", width, 64, 512 / blocks, "IQ3_XXS"}, {"vulkan/vy_expert_18s.spv", width, 32, 512 / blocks, "IQ3_XXS"},
             {"vulkan/vy_expert_21s.spv", width, 64, 512 / blocks, "IQ3_S"}, {"vulkan/vy_expert_21s.spv", width, 32, 512 / blocks, "IQ3_S"},
             {"vulkan/vy_expert_23s.spv", width, 64, 512 / blocks, "IQ4_XS"}, {"vulkan/vy_expert_23s.spv", width, 32, 512 / blocks, "IQ4_XS"},

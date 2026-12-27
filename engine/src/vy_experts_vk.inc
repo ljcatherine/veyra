@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 
 enum { VY_POLLS = 16000000 }; /* about two seconds, then the GPU gives up */
+enum { VY_TYPES = 43 };       /* the types of weights, as ggml numbers them, are below this */
 
 /* What only batches use lies behind the slots of a group, where experts may
  * have it in between: both spare buffers, the rows of a batch, one of them
@@ -21,9 +22,9 @@ static struct {
     bool lent; /* now */
     struct { uint64_t bytes, at; uint32_t group; } part[VY_LENT];
     q36_gpu_tensor *pool[VY_EXPERT_LAYERS], *mail, *map; /* a pool for each group */
-    q36_vk_kernel page[4], row[2][32], tile[2][32][3];
+    q36_vk_kernel page[4], row[2][VY_TYPES], tile[2][VY_TYPES][3];
     /* One lane for each row of an expert, and what writes its input. */
-    q36_vk_kernel lanes[2][32], quant[2][32];
+    q36_vk_kernel lanes[2][VY_TYPES], quant[2][VY_TYPES];
     const q36_gpu_tensor *paired; /* the last input written for them, */
     uint64_t paired_gen;          /* the state of its memory then, */
     uint32_t paired_type;         /* and the weights it is made for */
@@ -81,7 +82,7 @@ static void vy_paged_empty_unlocked(void) {
 static void vy_paged_free_unlocked(void) {
     vy_paged_empty_unlocked();
     for (uint32_t i = 0; i < 4; i++) q36_vk_kernel_destroy(&vy_paged.page[i]);
-    for (uint32_t d = 0; d < 2; d++) for (uint32_t t = 0; t < 32; t++) {
+    for (uint32_t d = 0; d < 2; d++) for (uint32_t t = 0; t < VY_TYPES; t++) {
         q36_vk_kernel_destroy(&vy_paged.row[d][t]);
         q36_vk_kernel_destroy(&vy_paged.lanes[d][t]);
         q36_vk_kernel_destroy(&vy_paged.quant[d][t]);
@@ -202,8 +203,8 @@ int q36_gpu_vy_experts_start(struct vy_experts *x, uint32_t layers, uint64_t bud
         vy_paged.page[i] = Q36_VK_KERNEL("vulkan/vy_page.spv", 2, 16, i % 2 ? 3 : 2);
         vy_paged.page[i].tokens = i;
     }
-    for (uint32_t down = 0; !vy_paged.kernels && down < 2; down++) for (uint32_t type = 0; type < 32; type++) {
-        const bool k = (type >= 12 && type <= 14) || type == 23;
+    for (uint32_t down = 0; !vy_paged.kernels && down < 2; down++) for (uint32_t type = 0; type < VY_TYPES; type++) {
+        const bool k = (type >= 10 && type <= 14) || type == 23 || type == 42;
         q36_vk_kernel *row = &vy_paged.row[down][type];
         *row = Q36_VK_KERNEL("vulkan/quant_matvec_vy.spv", 5, 28, 4);
         row->tokens = (k ? 3 : 2) * Q36_VK_INK_ALT_WEIGHT + 64 * (down ? 512 : 2048) + type;

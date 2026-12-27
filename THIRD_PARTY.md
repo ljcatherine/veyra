@@ -27,6 +27,8 @@ Patches in `ps5/app/patches/llama.cpp/` that begin with "PS5LM:" were written fo
 | PS5_Vulkan, PS5_PayloadSDK | GPL-3.0 | https://github.com/mihawk-99 |
 | ps5-opengl | GPL-3.0 | https://github.com/mihawk-99/ps5-opengl |
 | ps5-homebrew-ui, with stb and the fonts Inter, Montserrat and DejaVu Sans Mono | GPL-3.0; the others in its `THIRD_PARTY_NOTICES.md` | https://github.com/abhi245y/ps5-homebrew-ui |
+| Mbed TLS 4.1.2 (downloads) | GPL-2.0-or-later, or Apache-2.0 | https://github.com/Mbed-TLS/mbedtls |
+| Mozilla's list of certificate authorities, as `certificates.pem` | MPL-2.0 | https://curl.se/docs/caextract.html |
 | ps5-exporter (reads the sensors) | GPL-3.0 | https://github.com/Marice/ps5-exporter |
 | ps5-payload-sdk (launcher and exporter) | GPL-3.0 | https://github.com/ps5-payload-dev/sdk |
 | ps5-native-app-boilerplate | GPL-3.0 | https://github.com/leolobato/ps5-native-app-boilerplate |

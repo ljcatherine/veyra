@@ -1,0 +1,102 @@
+--- a/src/compiler/glsl_types.c
++++ b/src/compiler/glsl_types.c
+@@ -483,7 +483,10 @@
+    simple_mtx_lock(&glsl_type_cache_mutex);
+    if (glsl_type_cache.users == 0) {
+       glsl_type_cache.mem_ctx = ralloc_context(NULL);
+-      glsl_type_cache.lin_ctx = linear_context(glsl_type_cache.mem_ctx);
++      /* In one piece, and not in 2 KiB each between a compiler's memory, which
++       * then could not go back to the system: see mesa_cache_db.c. */
++      const linear_opts lin_opts = {.min_buffer_size = 256 * 1024};
++      glsl_type_cache.lin_ctx = linear_context_with_opts(glsl_type_cache.mem_ctx, &lin_opts);
+    }
+    glsl_type_cache.users++;
+    simple_mtx_unlock(&glsl_type_cache_mutex);
+--- a/src/util/mesa_cache_db.c
++++ b/src/util/mesa_cache_db.c
+@@ -61,6 +61,40 @@
+    bool time_dirty;
+ };
+ 
++/* What db->mem_ctx is: entries come many at a time. One by one, each lies
++ * between what a compiler has just allocated, and once that is freed the few
++ * bytes left there keep its memory from going back to the system. */
++struct mesa_index_db_entry_pool {
++   struct mesa_index_db_hash_entry *next;
++   unsigned left;
++};
++
++static void *
++mesa_db_entry_pool_create(void)
++{
++   return rzalloc(NULL, struct mesa_index_db_entry_pool);
++}
++
++/* Freed with the pool, never alone. */
++static struct mesa_index_db_hash_entry *
++mesa_db_entry_create(struct mesa_cache_db *db)
++{
++   struct mesa_index_db_entry_pool *pool = db->mem_ctx;
++
++   if (!pool)
++      return NULL;
++
++   if (!pool->left) {
++      pool->next = rzalloc_array(pool, struct mesa_index_db_hash_entry, 4096);
++      if (!pool->next)
++         return NULL;
++      pool->left = 4096;
++   }
++
++   pool->left--;
++   return pool->next++;
++}
++
+ static inline bool mesa_db_seek_end(FILE *file)
+ {
+    return !fseek(file, 0, SEEK_END);
+@@ -319,7 +353,7 @@
+       if (!mesa_db_index_entry_valid(index_entry))
+          break;
+ 
+-      hash_entry = ralloc(db->mem_ctx, struct mesa_index_db_hash_entry);
++      hash_entry = mesa_db_entry_create(db);
+       if (!hash_entry)
+          break;
+ 
+@@ -347,7 +381,7 @@
+ {
+    _mesa_hash_table_u64_clear(db->index_db);
+    ralloc_free(db->mem_ctx);
+-   db->mem_ctx = ralloc_context(NULL);
++   db->mem_ctx = mesa_db_entry_pool_create();
+ }
+ 
+ static bool
+@@ -795,7 +829,7 @@
+       db->owned = true;
+    }
+ 
+-   db->mem_ctx = ralloc_context(NULL);
++   db->mem_ctx = mesa_db_entry_pool_create();
+    if (!db->mem_ctx)
+       goto close_locks;
+ 
+@@ -1041,7 +1075,7 @@
+    index_entry.last_access_time = os_time_get_nano();
+    index_entry.cache_db_file_offset = ftell(db->cache.file);
+ 
+-   hash_entry = ralloc(db->mem_ctx, struct mesa_index_db_hash_entry);
++   hash_entry = mesa_db_entry_create(db);
+    if (!hash_entry)
+       goto fail;
+ 
+@@ -1071,8 +1105,6 @@
+ fail:
+    mesa_db_unlock(db);
+ 
+-   ralloc_free(hash_entry);
+-
+    return false;
+ }
+ 

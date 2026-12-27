@@ -11969,38 +11969,24 @@ static bool q36_gpu_prepare_model_weights(q36_engine *e) {
 #endif
 
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
-/* What everything after the experts takes, with the cache a session starts with. known: vy_kernels_known(). */
-static uint64_t q36_q4_paged_reserve(const q36_engine *e, const q36_engine_options *opt, uint32_t known) {
+/* What everything after the experts takes, with the cache a session starts with. compiled: the driver has all kernels. */
+static uint64_t q36_q4_paged_reserve(const q36_engine *e, const q36_engine_options *opt, bool compiled) {
     const uint64_t mib = 1u << 20;
     const uint32_t cap = q36_q4_gpu_prefill_cap(e), ctx = e->context_start;
     const uint32_t drafts = e->q4_mtp ? (uint32_t)e->mtp_draft_tokens : 1, attention = Q36_N_LAYER / 4;
     const q36_context_memory m = q36_context_memory_estimate_configured(Q36_BACKEND_VULKAN, (int)ctx, cap, opt->cache_type_k, opt->cache_type_v);
-    /* Cache and states. 36: threads, heap and small buffers (measured). 64: room to spare. */
-    uint64_t bytes = m.raw_bytes + m.compressed_bytes + (36 + 64) * mib;
+    /* Cache and states. 120: threads, heap and small buffers (measured). 128: room to spare, for a download beside it. */
+    uint64_t bytes = m.raw_bytes + m.compressed_bytes + (120 + 128) * mib;
     /* The state to go back to, the draft layer's cache, scores for each row. 8: small buffers (measured). */
     if (drafts > 1) bytes += m.compressed_bytes + m.raw_bytes / attention + (uint64_t)drafts * Q36_N_VOCAB * sizeof(float) + 8 * mib;
     /* What every row of a block leaves for q36_q4_gpu_block_commit(). */
     if (drafts > 2) bytes += (uint64_t)drafts * ((2 * (Q36_N_LAYER - attention) + 1) * 65536 + attention * 512);
-    /* Compiling leaves pieces of the heap in use: 178 for a first prompt, 144 for each other set of expert tiles
-     * (both measured), 16 for another number of rows (a guess). */
-    const uint32_t sets = known >> 16 & 7;
-    for (uint32_t i = 0; i < 3; i++) if (!(sets >> i & 1)) bytes += (sets || i ? 144 : 178) * mib;
-    for (uint32_t n = 2; n <= drafts && n <= 15; n++) if (!(known >> n & 1)) bytes += 16 * mib;
-    return bytes;
+    /* Compiling leaves pieces of the heap in use: 178 for a first prompt, 144 for each of the other two sets of expert
+     * tiles (both measured), 16 for another number of rows (a guess). */
+    if (!compiled) bytes += (178 + 2 * 144 + 16 * (drafts > 1 ? (uint64_t)drafts - 1 : 0)) * mib;
+    return bytes + vy_memory_was_short() * mib;
 }
 
-/* What decides which kernels run: the types of all tensors and of the cache. */
-static uint32_t q36_q4_kernels_of(const q36_engine *e, const q36_engine_options *opt) {
-    uint32_t hash = 2166136261u;
-    for (uint64_t i = 0; i < e->model.n_tensors; i++) {
-        const q36_tensor *t = e->model.tensors + i;
-        if (t->name.len == 27 && !memcmp(t->name.ptr, "per_layer_token_embd.weight", 27)) continue; /* on the drive */
-        for (uint64_t c = 0; c < t->name.len; c++) hash = (hash ^ (uint8_t)t->name.ptr[c]) * 16777619u;
-        hash = (hash ^ t->type) * 16777619u;
-    }
-    hash = (hash ^ (uint32_t)opt->cache_type_k) * 16777619u;
-    return (hash ^ (uint32_t)opt->cache_type_v) * 16777619u;
-}
 #endif
 
 int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
@@ -12297,6 +12283,9 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
         g_q36_q4_streaming = e->ssd_streaming;
         q36_cpu_threads_reserve(e->n_threads);
 #if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
+        /* Before the weights: memory is given out from the lowest address, so these fill the holes a compiler leaves there,
+         * and the experts still get one large piece above. */
+        const bool compiled = e->experts && q36_gpu_vy_warm();
         if (q36_q4_resident(e) && !q36_gpu_prepare_model_weights(e)) {
             fprintf(stderr,"veyra: unable to make %s weights resident\n",g_q36_shape.name);
             q36_engine_close(e);
@@ -12305,14 +12294,13 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
         if (e->experts) {
             /* Experts get what the cache and the buffers of a batch leave. */
             const char *fixed = getenv("VEYRA_EXPERT_MIB"), *keep = getenv("VEYRA_EXPERT_RESERVE_MIB");
-            const uint32_t known = q36_gpu_vy_warm(q36_q4_kernels_of(e,opt)) ? UINT32_MAX : vy_kernels_known();
             const uint64_t row = q36_kv_cache_row_bytes(opt->cache_type_k,512) + q36_kv_cache_row_bytes(opt->cache_type_v,512);
             uint64_t largest;
             e->context_start = q36_q4_context_start(opt->context_size);
             /* A setting is without the cache, which has 12 rows a token. */
-            const uint64_t left = vy_free_memory(&largest), reserve = !keep ? q36_q4_paged_reserve(e,opt,known) :
+            const uint64_t left = vy_free_memory(&largest), reserve = !keep ? q36_q4_paged_reserve(e,opt,compiled) :
                 (strtoull(keep,NULL,10) << 20) + (uint64_t)e->context_start * 12 * row;
-            fprintf(stderr,"veyra: %.0f MiB free, %.0f of it kept back, steps with known kernels: %x\n",left/1048576.0,reserve/1048576.0,known);
+            fprintf(stderr,"veyra: %.0f MiB free, %.0f of it in one piece, %.0f of it kept back\n",left/1048576.0,largest/1048576.0,reserve/1048576.0);
             /* Experts need a few large pieces. The rest finds room in the smaller holes. */
             uint64_t budget = fixed ? strtoull(fixed,NULL,10) << 20 : left > reserve ? left - reserve : 0;
             if (!fixed && largest && budget > largest - (16u << 20)) budget = largest - (16u << 20);
@@ -13281,6 +13269,16 @@ int q36_session_reusable_prefix(q36_session *s, const q36_tokens *prompt) {
     }
 #endif
     return s->checkpoint.len <= MUSE_WINDOW ? keep : 0;
+}
+
+/* A step failed because the memory was used up, and the next one gives the experts less of it. */
+bool q36_engine_makes_room(const q36_engine *e) {
+#if !defined(Q36_NO_GPU) && !defined(Q36_METAL)
+    return e && e->experts && vy_memory_is_short();
+#else
+    (void)e;
+    return false;
+#endif
 }
 
 int q36_session_sync(q36_session *s, const q36_tokens *prompt, char *err, size_t errlen) {

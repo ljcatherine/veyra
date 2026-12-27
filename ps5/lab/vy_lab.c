@@ -7,14 +7,18 @@
  *
  * Jobs here measure the console: caps, gpu, sync, cpu, event, spin,
  * io <file>, reads <file> <run>..., index <folder> <KiB>,
- * batch <folder> <threads>, stream <folder> <KiB:threads[:b]|mib=|skew=|beside=|times=>..., copy <from> <to> <MiB> <KiB> <how>, df <path>.
+ * batch <folder> <threads>, stream <folder> <KiB:threads[:b]|mib=|skew=|beside=|times=>..., copy <from> <to> <MiB> <KiB> <how>, df <path>,
+ * net <address> <port> <host> <path> <seconds> <KiB:connections>... (plain HTTP).
  * The engine adds its own through vy_engine_job(); the title starts afresh after
  * each of those, so none inherits memory or a lost device from the one before.
  * Jobs named llama-* belong to /app0/llama.bin, the same lab with llama.cpp in
  * place of the engine (engine/reference), which this one starts for them.
  * SPDX-License-Identifier: GPL-3.0-or-later */
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -23,8 +27,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/sysctl.h>
 #include <time.h>
 #include <unistd.h>
 #include <immintrin.h>
@@ -1259,6 +1265,60 @@ static int job_df(const char *path) {
     return 0;
 }
 
+/* How fast sockets take in a file, by the size of their buffer and their number. */
+static struct { struct sockaddr_in to; const char *host, *path; int kib, got; double end; atomic_ullong bytes; atomic_int failed; } net;
+
+static void *net_main(void *arg) {
+    (void)arg;
+    const int fd = socket(AF_INET, SOCK_STREAM, 0), wish = net.kib << 10;
+    char *b = malloc(1 << 20);
+    int one = 1, n = 0;
+    socklen_t size = sizeof net.got;
+    struct timeval limit = {.tv_sec = 10};
+    if (fd >= 0 && wish && setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &wish, sizeof wish)) printf("SO_RCVBUF %d KiB: %s\n", net.kib, strerror(errno));
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    if (b) n = snprintf(b, 4096, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Veyra\r\nConnection: close\r\n\r\n", net.path, net.host);
+    if (fd < 0 || !b || connect(fd, (struct sockaddr *)&net.to, sizeof net.to) || send(fd, b, (size_t)n, 0) != n) {
+        printf("FAIL connecting: %s\n", strerror(errno));
+        net.failed++;
+    } else {
+        getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &net.got, &size);
+        for (ssize_t r; now() < net.end && (r = recv(fd, b, 1 << 20, 0)) > 0;) net.bytes += (unsigned long long)r;
+    }
+    if (fd >= 0) close(fd);
+    free(b);
+    return NULL;
+}
+
+static int job_net(int argc, char **argv) {
+    static const char *const names[] = {"kern.ipc.maxsockbuf", "net.inet.tcp.recvspace", "net.inet.tcp.recvbuf_max", "net.inet.tcp.recvbuf_auto", "net.inet.tcp.rfc1323"};
+    if (argc < 7) { printf("FAIL net ADDRESS PORT HOST PATH SECONDS KIB:CONNECTIONS...\n"); return -1; }
+    for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
+        unsigned long v = 0;
+        size_t n = sizeof v;
+        if (sysctlbyname(names[i], &v, &n, NULL, 0)) printf("%s: %s\n", names[i], strerror(errno));
+        else printf("%s: %lu\n", names[i], v);
+    }
+    net.to = (struct sockaddr_in){.sin_len = sizeof net.to, .sin_family = AF_INET, .sin_port = htons((uint16_t)atoi(argv[2]))};
+    net.to.sin_addr.s_addr = inet_addr(argv[1]);
+    net.host = argv[3], net.path = argv[4];
+    for (int i = 6; i < argc; i++) {
+        pthread_t t[32];
+        int count = 1, made = 0;
+        if (sscanf(argv[i], "%d:%d", &net.kib, &count) < 1 || count > 32) { printf("FAIL %s\n", argv[i]); return -1; }
+        net.bytes = 0;
+        const double start = now();
+        net.end = start + atof(argv[5]);
+        while (made < count && !pthread_create(&t[made], NULL, net_main, NULL)) made++;
+        while (made) pthread_join(t[--made], NULL);
+        const double s = now() - start;
+        printf("%5d KiB asked, %5d got, %2d connections: %7.2f MB/s over %.1f s\n", net.kib, net.got >> 10, count, (double)net.bytes / s / 1e6, s);
+        fflush(stdout);
+    }
+    return net.failed ? -1 : 0;
+}
+
 /* ------------------------------------------------------------------ driver */
 
 _Noreturn static void leave(const char *path) {
@@ -1345,6 +1405,7 @@ static int job(int argc, char **argv) {
     if (!strcmp(argv[0], "apr") && argc > 1) return job_apr(argc, argv);
     if (!strcmp(argv[0], "copy")) return job_copy(argc, argv);
     if (!strcmp(argv[0], "df") && argc > 1) return job_df(argv[1]);
+    if (!strcmp(argv[0], "net")) return job_net(argc, argv);
     if (!strcmp(argv[0], "event")) return job_event();
     if (!strcmp(argv[0], "spin")) return job_spin();
     if (!strcmp(argv[0], "stale")) return job_stale();

@@ -299,7 +299,7 @@ static int random_test(void) {
     /* A model may close while a layer is read ahead (run this with -fsanitize=address). */
     CHECK(vy_experts_lend(x, false) && vy_experts_after(x, 0, LAYERS, 512));
     vy_experts_quiet(x);
-    for (uint32_t g = 0; g < groups; g++) free(memory[g]);
+    for (uint32_t g = 0; g < groups; g++) vy_free_aligned(memory[g]);
     usleep(50000);
     vy_experts_close(x);
     free(rows);

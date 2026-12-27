@@ -14,6 +14,8 @@
 
 #ifdef __PROSPERO__
 #include <ps5platform/kernel.h>
+#elif defined(__GLIBC__)
+#include <malloc.h>
 #endif
 
 enum { PAGE = 0x4000, MODELS = 4, THREADS_MAX = 12 };
@@ -355,79 +357,80 @@ uint64_t vy_free_memory(uint64_t *largest) {
     if (largest) *largest = 0;
     return free_between(0, (int64_t)sceKernelGetDirectMemorySize(), largest);
 }
+
+/* The title's heap is a few arenas of dlmalloc, which nobody but heap.c of the platform library knows. It has no call to
+ * give back what was freed, so the link brings every arena past here as it is made (--wrap=create_mspace). */
+void *__real_create_mspace(size_t capacity, int locked);
+int mspace_trim(void *space, size_t pad);
+int mspace_mallopt(int what, int value);
+static void *arenas[16];
+static unsigned arena_count;
+void *__wrap_create_mspace(size_t capacity, int locked);
+void *__wrap_create_mspace(size_t capacity, int locked) {
+    /* An arena takes 4 MiB at a time, not 16: what is left in a piece keeps all of it, and there are eight arenas. */
+    mspace_mallopt(-2 /* M_GRANULARITY */, 4 << 20);
+    mspace_mallopt(-1 /* M_TRIM_THRESHOLD */, 16 << 20);
+    void *space = __real_create_mspace(capacity, locked);
+    const unsigned i = space ? __atomic_fetch_add(&arena_count, 1, __ATOMIC_RELAXED) : 16;
+    if (i < 16) __atomic_store_n(&arenas[i], space, __ATOMIC_RELEASE);
+    return space;
+}
+void vy_give_back(void) {
+    for (unsigned i = 0; i < 16; i++) {
+        void *space = __atomic_load_n(&arenas[i], __ATOMIC_ACQUIRE);
+        if (space) mspace_trim(space, 0);
+    }
+}
 #elif defined(Q36_NO_GPU)
 uint64_t vy_free_memory(uint64_t *largest) {
     if (largest) *largest = 0;
     return 0;
 }
 #endif /* on a computer the graphics card says it: q36_vulkan.c */
-
-/* Kinds of steps: 1 to 15 rows, and three that run other tiles for the experts: up to 95, up to 383, and more. */
-enum { KIND_TILES = 16, KINDS = 19, KIND_QUIET = 32 };
-static struct { uint32_t known, seen, before, made, step, last[KINDS]; bool asked; } kernels;
-
-/* In the driver's folder, which has one of two names. */
-static FILE *kernels_note(const char *mode) {
-    static const char *const kind[] = {"mesa_shader_cache_db", "mesa_shader_cache"};
-    const char *folder = getenv("MESA_SHADER_CACHE_DIR");
-    for (unsigned i = 0; folder && *folder && i < 2; i++) {
-        char path[512];
-        if (snprintf(path, sizeof path, "%s/%s/veyra-kernels", folder, kind[i]) >= (int)sizeof path) break;
-        FILE *f = mode ? fopen(path, mode) : NULL;
-        if (f) return f;
-        if (!mode) remove(path);
-    }
-    return NULL;
+#ifndef __PROSPERO__
+void vy_give_back(void) {
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
 }
+#endif
 
-bool vy_kernels_kept(void) {
+/* The driver's folder for compiled kernels has one of two names. */
+bool vy_cache_file(char *to, size_t room, const char *name) {
     static const char *const kind[] = {"mesa_shader_cache_db", "mesa_shader_cache"};
     const char *folder = getenv("MESA_SHADER_CACHE_DIR");
     for (unsigned i = 0; folder && *folder && i < 2; i++) {
-        char path[512];
-        if (snprintf(path, sizeof path, "%s/%s", folder, kind[i]) < (int)sizeof path && !access(path, F_OK)) return true;
+        if (snprintf(to, room, "%s/%s", folder, kind[i]) >= (int)room || access(to, F_OK)) continue;
+        return snprintf(to, room, "%s/%s/%s", folder, kind[i], name) < (int)room;
     }
     return false;
 }
 
-uint32_t vy_kernels_known(void) {
-    char build[32] = "";
-    unsigned known = 0;
-    FILE *f = kernels_note("r");
-    if (f) {
-        if (fscanf(f, "%31[^\n]\n%x", build, &known) != 2 || strcmp(build, __DATE__ " " __TIME__)) known = 0;
-        fclose(f);
-    }
-    memset(&kernels, 0, sizeof kernels);
-    kernels.asked = true;
-    return kernels.known = known;
-}
-
-void vy_kernels_made(void) { __atomic_fetch_add(&kernels.made, 1, __ATOMIC_RELAXED); }
-
-void vy_kernels_ran(uint32_t rows) {
-    if (!kernels.asked) return;
-    /* What was made until now belongs to the step before. A kind is known once 32 steps of
-     * any kind have passed since it last made one: the driver has written its files by then. */
-    kernels.step++;
-    if (kernels.made) kernels.last[kernels.before] = kernels.step;
-    kernels.made = 0;
-    kernels.seen |= 1u << kernels.before;
-    kernels.before = rows < KIND_TILES ? rows : rows < 96 ? KIND_TILES : rows < 384 ? KIND_TILES + 1 : KIND_TILES + 2;
-    uint32_t known = kernels.known;
-    for (uint32_t i = 1; i < KINDS; i++) if ((kernels.seen >> i & 1) && kernels.step - kernels.last[i] >= KIND_QUIET) known |= 1u << i;
-    if (known == kernels.known) return;
-    kernels.known = known;
-    FILE *f = kernels_note("w");
-    if (!f) return;
-    fprintf(f, "%s\n%x\n", __DATE__ " " __TIME__, (unsigned)kernels.known);
+/* The note says for which build it is: another one may need less. */
+unsigned vy_memory_was_short(void) {
+    char name[512], build[32] = "";
+    unsigned mib = 0;
+    FILE *f = vy_cache_file(name, sizeof name, "veyra-short") ? fopen(name, "r") : NULL;
+    if (!f) return 0;
+    if (fscanf(f, "%31[^\n]\n%u", build, &mib) != 2 || strcmp(build, __DATE__ " " __TIME__) || mib > VY_SHORT_MOST) mib = 0;
     fclose(f);
+    return mib;
 }
 
-void vy_kernels_forget(void) {
-    if (!kernels.asked) return; /* before there is a budget, larger pieces are tried first */
-    kernels_note(NULL);
-    kernels.known = kernels.seen = kernels.before = 0;
+static bool short_now;
+bool vy_memory_is_short(void) { return __atomic_load_n(&short_now, __ATOMIC_RELAXED); }
+bool vy_memory_short_now(void) { return __atomic_exchange_n(&short_now, false, __ATOMIC_RELAXED); }
+
+void vy_memory_short(void) { __atomic_store_n(&short_now, true, __ATOMIC_RELAXED); }
+
+void vy_memory_short_note(void) {
+    char name[512];
+    const unsigned mib = vy_memory_was_short() + VY_SHORT_STEP;
+    if (mib > VY_SHORT_MOST) return;
+    FILE *f = vy_cache_file(name, sizeof name, "veyra-short") ? fopen(name, "w") : NULL;
+    if (!f) return;
+    fprintf(f, "%s\n%u\n", __DATE__ " " __TIME__, mib);
+    fclose(f);
 }
 
 bool vy_route_tracing(void) {

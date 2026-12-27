@@ -4,6 +4,8 @@
 #   make cpu         build/cpu/veyra, the reference that runs on the processor alone
 #   make windows     build/windows/veyra.exe and veyrad.exe (WINDOWS_CC, by default llvm-mingw)
 #   make test        all tests that need no model and no graphics card
+#   make windows-tests  build/windows/tests/*.exe, to be run on Windows together with tests/test_cli.py
+#   make layouts     whether every published layout of Qwen4 opens, on a driver that computes nothing (Linux)
 #   make install     into PREFIX (/usr/local); DESTDIR for packages
 #   make dist        build/veyra-VERSION-PLATFORM.tar.gz (or .zip) for this version
 #   make ps5-dist    build/veyra-VERSION-ps5.zip with both titles, after ps5/app/build.sh
@@ -24,7 +26,7 @@ PLATFORM ?= linux
 B := build/$(PLATFORM)
 EXE :=
 S := engine/src
-ENGINE := q36 q36_ssd q36_image q36_distributed q36_prompt_prefix vy_port vy_table vy_experts vy_pack
+ENGINE := q36 q36_ssd q36_image q36_distributed q36_prompt_prefix vy_port vy_table vy_experts vy_files vy_pack
 PROGRAMS := q36_cli q36_server q36_bench vy_engine rax linenoise
 CLI := main client system
 
@@ -52,7 +54,7 @@ endif
 OBJECTS := $(ENGINE:%=$(B)/%.o) $(PROGRAMS:%=$(B)/%.o) $(CLI:%=$(B)/cli_%.o)
 WARN := -Wall -Wextra
 
-.PHONY: all cpu windows kernels test install dist ps5-dist sums clean ps5-lab
+.PHONY: all cpu windows kernels test windows-tests layouts install dist ps5-dist sums clean ps5-lab
 all: $(B)/veyra$(EXE) $(B)/veyrad$(EXE) $(if $(VULKAN),$(B)/vulkan/.made)
 
 cpu windows:
@@ -73,7 +75,7 @@ $(B)/%.o: $(S)/%.c Makefile | $(B)
 	$(CC) $(CFLAGS_ALL) $(VULKAN) $(MACHINE) $(WARN) $(RENAME) -MMD -c $< -o $@
 $(B)/vy_windows.o: engine/windows/vy_windows.c Makefile | $(B)
 	$(CC) $(CFLAGS_ALL) $(MACHINE) $(WARN) -MMD -c $< -o $@
-$(B)/vy_windows.o $(B)/vy_port.o $(B)/vy_table.o $(B)/vy_experts.o $(B)/vy_pack.o: CFLAGS_ALL := $(filter-out -std=c99 -DVY_ENGINE,$(CFLAGS_ALL)) -std=gnu11
+$(B)/vy_windows.o $(B)/vy_port.o $(B)/vy_table.o $(B)/vy_experts.o $(B)/vy_files.o $(B)/vy_pack.o: CFLAGS_ALL := $(filter-out -std=c99 -DVY_ENGINE,$(CFLAGS_ALL)) -std=gnu11
 $(B)/cli_%.o: cli/%.c cli/cli.h Makefile | $(B)
 	$(CC) $(filter-out -std=c99 -DVY_ENGINE,$(CFLAGS_ALL)) -std=gnu11 $(MACHINE) $(WARN) -MMD -c $< -o $@
 $(B):
@@ -91,7 +93,7 @@ $(B)/vulkan/.made: kernels | $(B)
 T := build/test
 TEST_FLAGS = $(OPT) $(CFLAGS) $(MACHINE) -D_GNU_SOURCE -DQ36_NO_GPU -include $(S)/vy_port.h -I$(S) -Wall -Wextra -Wno-unused-function
 C := build/cpu
-CPU := $(C)/q36_ssd.o $(C)/q36_image.o $(C)/q36_distributed.o $(C)/q36_prompt_prefix.o $(C)/vy_port.o $(C)/vy_table.o $(C)/vy_experts.o $(C)/vy_pack.o
+CPU := $(C)/q36_ssd.o $(C)/q36_image.o $(C)/q36_distributed.o $(C)/q36_prompt_prefix.o $(C)/vy_port.o $(C)/vy_table.o $(C)/vy_experts.o $(C)/vy_files.o $(C)/vy_pack.o
 SOURCES := $(wildcard $(S)/*.c $(S)/*.h $(S)/*.inc)
 
 # Tests that take a source of the engine into themselves get the objects of the others.
@@ -123,6 +125,27 @@ test: $(T)/prompt_prefix $(T)/sampling $(T)/ssd_prefetch $(T)/distributed $(T)/q
 	$(T)/pack
 	cd engine && ../$(T)/unit --mtp-lookup --quant-primitives --muse-image --routed-q4-quants --ssd-cache-shrink --qwen-tool-call-format --vector-fixtures --server
 	python3 -m unittest discover -s tests -p "test_*.py"
+
+# What differs most between the systems is files, threads and memory.
+windows-tests:
+	$(MAKE) PLATFORM=windows $(patsubst %,build/windows/tests/%.exe,port table experts pack)
+build/windows/tests/%.exe: engine/tests/test_%.c $(OBJECTS)
+	mkdir -p $(@D) && $(CC) $(filter-out -std=c99 -DVY_ENGINE,$(CFLAGS_ALL)) -std=gnu11 $(MACHINE) $(WARN) -Wno-unused-function $< \
+		$(filter-out $(if $(filter pack,$*),%/vy_pack.o),$(ENGINE:%=$(B)/%.o)) -o $@ $(LIBS)
+
+# The engine with a Vulkan driver that computes nothing: engine/tests/layouts/layouts.py.
+L := build/layouts
+WRAPPED := fopen pread pread64 preadv2 vy_free_memory vy_pager_ask vy_pager_behind
+layouts: $(L)/engine $(L)/model $(L)/root/vulkan/vy_kernels.txt
+	python3 engine/tests/layouts/layouts.py $(L) $(if $(ALL),--all) $(if $(WRITE),--write)
+$(L)/engine: all engine/tests/layouts/fake_vk.c
+	mkdir -p $(L) && $(CC) $(OPT) $(CFLAGS) -std=gnu11 -D_GNU_SOURCE -I$(S) $(WARN) -c engine/tests/layouts/fake_vk.c -o $(L)/fake_vk.o
+	$(CC) $(OPT) $(CFLAGS) -std=gnu11 -D_GNU_SOURCE -D__PROSPERO__ -I$(S) -c $(S)/vy_vk.c -o $(L)/vy_vk.o
+	$(CC) -no-pie -rdynamic $(filter-out %/vy_vk.o,$(OBJECTS)) $(L)/fake_vk.o $(L)/vy_vk.o $(WRAPPED:%=-Wl,--wrap=%) -o $@ $(LIBS)
+$(L)/model: engine/tests/layouts/fake_model.c $(SOURCES) | cpu
+	mkdir -p $(L) && $(CC) $(TEST_FLAGS) -std=gnu11 $< $(C)/q36.o $(CPU) -o $@ -lm -pthread
+$(L)/root/vulkan/vy_kernels.txt: all $(S)/vy_kernels.txt
+	mkdir -p $(L)/root/vulkan && cp -u $(B)/vulkan/*.spv $(S)/vy_kernels.txt $(L)/root/vulkan/
 
 # ---------------------------------------------------------------- packages
 install: all
@@ -158,4 +181,4 @@ ps5-lab:
 	bash ps5/lab/build-engine.sh title
 
 clean:
-	rm -rf build/linux build/cpu build/windows build/test
+	rm -rf build/linux build/cpu build/windows build/test build/layouts

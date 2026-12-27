@@ -79,7 +79,7 @@ if [[ -n $extra ]]; then # llama.cpp's support objects bring their own getaddrin
     for f in "${radv_link_flags[@]}"; do case $f in --defsym=getaddrinfo=*|--defsym=freeaddrinfo=*) ;; *) kept+=("$f") ;; esac; done
     radv_link_flags=("${kept[@]}")
 fi
-link() { "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" \
+link() { "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" --wrap=create_mspace \
     --version-script "$native/app-symbols.map" --exclude-libs=ALL -e _start -o "$out/pie.elf" \
     "$out/obj/app_crt.o" "$out/obj/app_cpp_runtime.o" "$out/obj/vy_lab.o" "$out/obj/vy_vk.o" "$@" --start-group "${engine[@]}" --end-group \
     "$out/stubs/libSceAgc.so" "$out/stubs/libSceAgcDriver.so" "$out/stubs/libSceAmpr.so" "${radv_link_inputs[@]}" --as-needed "$sdk"/target/lib/*.so; }

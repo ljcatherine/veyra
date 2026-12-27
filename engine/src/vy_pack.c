@@ -6,6 +6,7 @@
 #endif
 #include "vy_pack.h"
 #include "vy_experts.h"
+#include "vy_files.h"
 #include "vy_sha256.h"
 
 #include <errno.h>
@@ -71,10 +72,10 @@ static uint64_t type_bytes(uint32_t type, uint64_t weights) {
 }
 
 /* The type experts are stored in. IQ1_S becomes IQ1_M, which has the same grid and room for finer scales: every weight
- * stays the same number. Q4_0 becomes Q6_K, within 0.4 % of its scales, but only for a draft layer: it proposes tokens,
- * and what does not hold is thrown away. */
+ * stays the same number. Q4_0 and Q8_0 become Q6_K, which is a little less exact, but only for a draft layer: it proposes
+ * tokens, and what does not hold is thrown away. */
 static uint32_t stored_type(uint32_t type, bool draft) {
-    return type == IQ1_S ? IQ1_M : type == Q4_0 && draft ? Q6_K : vy_expert_block(type) ? type : UINT32_MAX;
+    return type == IQ1_S ? IQ1_M : (type == Q4_0 || type == Q8_0) && draft ? Q6_K : vy_expert_block(type) ? type : UINT32_MAX;
 }
 
 static float half_to_float(uint32_t h) {
@@ -99,6 +100,16 @@ static uint32_t float_to_half(float f) {
     if (e < -10) return sign;
     m |= 0x800000u;
     return sign | (m + (1u << (13 - e))) >> (14 - e);
+}
+
+/* The codes of a block of Q6_K, from 0 to 63, where they belong. */
+static void q6_codes(uint8_t *to, const uint8_t code[256]) {
+    for (int part = 0; part < 2; part++) for (int i = 0; i < 32; i++) {
+        const uint8_t *c = code + 128 * part + i;
+        to[64 * part + i] = (uint8_t)((c[0] & 15) | (c[64] & 15) << 4);
+        to[64 * part + 32 + i] = (uint8_t)((c[32] & 15) | (c[96] & 15) << 4);
+        to[128 + 32 * part + i] = (uint8_t)(c[0] >> 4 | c[32] >> 4 << 2 | c[64] >> 4 << 4 | c[96] >> 4 << 6);
+    }
 }
 
 /* Eight blocks of Q4_0 as one of Q6_K: a weight d (q - 8) as D s (k (q - 8)), with a scale s for 16 weights and k from
@@ -128,12 +139,37 @@ static void q4_0_to_q6(uint8_t *to, const uint8_t *from) {
         to[192 + 2 * g] = to[193 + 2 * g] = (uint8_t)(int8_t)best;
         for (int i = 0; i < 32; i++) code[32 * g + i] = (uint8_t)(((from[18 * g + 2 + i % 16] >> (i < 16 ? 0 : 4) & 15) - 8) * times + 32);
     }
-    for (int part = 0; part < 2; part++) for (int i = 0; i < 32; i++) {
-        const uint8_t *c = code + 128 * part + i;
-        to[64 * part + i] = (uint8_t)((c[0] & 15) | (c[64] & 15) << 4);
-        to[64 * part + 32 + i] = (uint8_t)((c[32] & 15) | (c[96] & 15) << 4);
-        to[128 + 32 * part + i] = (uint8_t)(c[0] >> 4 | c[32] >> 4 << 2 | c[64] >> 4 << 4 | c[96] >> 4 << 6);
+    q6_codes(to, code);
+}
+
+/* Eight blocks of Q8_0 as one of Q6_K, whose 16 scales are so large that the largest of 16 weights just fits. */
+static void q8_0_to_q6(uint8_t *to, const uint8_t *from) {
+    float d[8], step[16], most = 0;
+    uint8_t code[256];
+    for (int k = 0; k < 16; k++) {
+        const int8_t *c = (const int8_t *)from + 34 * (k / 2) + 2 + 16 * (k % 2);
+        int largest = 0;
+        for (int i = 0; i < 16; i++) largest = c[i] > largest ? c[i] : -c[i] > largest ? -c[i] : largest;
+        d[k / 2] = half_to_float(rd16(from + 34 * (k / 2)));
+        step[k] = (d[k / 2] < 0 ? -d[k / 2] : d[k / 2]) * (float)largest / 31;
+        if (step[k] > most) most = step[k];
     }
+    const uint16_t half = (uint16_t)float_to_half(most / 126);
+    const float unit = half_to_float(half);
+    memset(to, 0, 210);
+    memcpy(to + 208, &half, 2);
+    for (int k = 0; k < 16; k++) {
+        const int8_t *c = (const int8_t *)from + 34 * (k / 2) + 2 + 16 * (k % 2);
+        int s = unit > 0 ? (int)(step[k] / unit) + 1 : 0;
+        if (s > 127) s = 127;
+        to[192 + k] = (uint8_t)s;
+        for (int i = 0; i < 16; i++) {
+            const float at = s ? d[k / 2] * (float)c[i] / (unit * (float)s) : 0;
+            const int q = (int)(at < 0 ? at - 0.5f : at + 0.5f);
+            code[16 * k + i] = (uint8_t)((q > 31 ? 31 : q < -32 ? -32 : q) + 32);
+        }
+    }
+    q6_codes(to, code);
 }
 
 /* The same weights: IQ1_M has a scale for 16 of them, not 32, and a shift for 8. */
@@ -246,6 +282,7 @@ static void pack_rows(uint8_t *to, const uint8_t *from, unsigned was, unsigned t
     for (unsigned row = 0; row < rows; row++) for (unsigned b = 0; b < blocks; b++, from += step) {
         if (was == IQ1_S) iq1_s_to_m(other, from);
         else if (was == Q4_0) q4_0_to_q6(other, from);
+        else if (was == Q8_0) q8_0_to_q6(other, from);
         pack_block((uint32_t *)to + (size_t)(row / 8 * blocks + b) * 2 * bytes, was == type ? from : other, row % 8, type);
     }
 }
@@ -367,6 +404,7 @@ struct region {
     uint32_t unit;            /* taken whole, so many bytes at a time; 0: any number */
     uint8_t output, layer, part;
     bool wider;               /* Q4_0 that becomes Q8_0 */
+    bool first, last;         /* of a layer's experts, if no other layer's are between them */
 };
 
 struct plan {
@@ -556,6 +594,14 @@ static bool plan_regions(struct plan *p, uint64_t file_bytes, const uint8_t *sta
     }
     if (next < file_bytes) *r++ = (struct region){.from = next, .bytes = file_bytes - next, .output = NOWHERE};
     p->regions = (uint32_t)(r - p->region);
+    /* Layers whose experts follow each other. */
+    struct region *run = NULL;
+    int parts = 0;
+    for (r = p->region; r < p->region + p->regions; r++) {
+        if (!r->unit || r->output != IN_PIECES) continue;
+        if (!run || run->layer != r->layer) run = r, parts = 0;
+        if (++parts == 3) run->first = r->last = true;
+    }
     return true;
 }
 
@@ -568,7 +614,8 @@ static void plan_free(struct plan *p) {
 }
 
 /* 1, 0 or -1 as vy_pack_look(). */
-static int plan_make(struct plan **out, const uint8_t *start, size_t have, uint64_t file_bytes, FILE *counts, bool table, char why[VY_PACK_WHY]) {
+static int plan_make(struct plan **out, const uint8_t *start, size_t have, uint64_t file_bytes, FILE *counts, bool table, enum vy_pack_kind *kind,
+                     char why[VY_PACK_WHY]) {
     struct plan *p = calloc(1, sizeof *p);
     *out = NULL;
     if (!p) { because(why, "There is not enough memory"); return -1; }
@@ -577,6 +624,11 @@ static int plan_make(struct plan **out, const uint8_t *start, size_t have, uint6
     if (now == 1 && p->g.base > have) now = 0; /* padding is still to come */
     if (now == 0 && (have >= file_bytes || have > 256u << 20)) now = -1;
     if (now < 0) because(why, "It is not a GGUF Veyra can read, or it is damaged");
+    if (now == 1 && kind) {
+        bool experts = false;
+        for (int l = 0; l < VY_EXPERT_LAYERS; l++) experts = experts || p->g.part[l][0].dims;
+        *kind = experts && !strcmp(p->g.arch, "qwen4exp") ? VY_PACK_EXPERTS : p->g.table.dims && !p->g.embedding.dims ? VY_PACK_PIECES : VY_PACK_FILE;
+    }
     if (now == 1 && !(plan_head(p, file_bytes, counts, why) && plan_regions(p, file_bytes, start, table, why))) now = -1;
     p->g.data = NULL;
     if (now == 1) *out = p;
@@ -587,9 +639,10 @@ static int plan_make(struct plan **out, const uint8_t *start, size_t have, uint6
 int vy_pack_look(const void *start, size_t have, uint64_t file_bytes, struct vy_pack_about *about, char why[VY_PACK_WHY]) {
     struct plan *p;
     memset(about, 0, sizeof *about);
-    const int now = plan_make(&p, start, have, file_bytes, NULL, false, why);
+    about->kind = VY_PACK_FILE;
+    const int now = plan_make(&p, start, have, file_bytes, NULL, false, &about->kind, why);
     if (now != 1) return now;
-    *about = (struct vy_pack_about){.header = p->g.base, .rest = p->rest, .experts = p->experts, .layers = p->head.layers, .drafts = p->g.drafts != 0, .table = p->g.table.dims != 0};
+    *about = (struct vy_pack_about){.kind = about->kind, .header = p->g.base, .rest = p->rest, .experts = p->experts, .embeddings = (uint64_t)p->head.embedding_row * p->head.embedding_rows, .layers = p->head.layers, .drafts = p->g.drafts != 0, .table = p->g.table.dims != 0};
     uint32_t seen[3][64] = {{0}};
     for (uint32_t l = 0; l + about->drafts < p->head.layers; l++) {
         const struct vy_expert_layer *e = &p->head.layer[l];
@@ -628,8 +681,12 @@ struct vy_pack {
     uint8_t *held;                 /* the start of a unit */
     uint32_t held_have;
     uint8_t *made[HELPERS + 1];    /* a unit on its way out, for each thread */
+    uint8_t *layer;                /* a layer's experts, if they are written in one go */
+    bool layers, holding;          /* wanted; and some of them have come */
+    struct { uint64_t done; struct vy_sha256 hash; } sure; /* the byte that layer starts with */
+    uint64_t kept;
     pthread_mutex_t mu;
-    struct { int fd, output, piece; uint64_t used; } open[OPEN];
+    struct { struct vy_file *file; int output, piece; uint64_t used; } open[OPEN];
     uint64_t turn;
     FILE *counts;
 };
@@ -661,33 +718,34 @@ static uint64_t size_of(const char *name) { struct stat st; return stat(name, &s
 static uint64_t least(uint64_t a, uint64_t b) { return a < b ? a : b; }
 
 static bool shut(struct vy_pack *t, int i) {
-    if (t->open[i].fd < 0) return true;
-    const bool ok = !t->tagged || !fsync(t->open[i].fd), closed = !close(t->open[i].fd);
-    t->open[i].fd = -1;
-    return (ok && closed) || fail(t, "Cannot write to", t->path);
+    struct vy_file *f = t->open[i].file;
+    if (!f) return true;
+    t->open[i].file = NULL;
+    const bool ok = (!t->tagged || vy_file_sync(f)) || fail(t, "Cannot write to", t->path);
+    return (vy_file_close(f) || fail(t, "Cannot write to", t->path)) && ok;
 }
 
 /* The file for a place in an output, open. It stays open while the next OPEN - 1 others are asked for. */
-static int file_for(struct vy_pack *t, int output, int piece) {
+static struct vy_file *file_for(struct vy_pack *t, int output, int piece) {
     int at = 0;
     pthread_mutex_lock(&t->mu);
     for (int i = 0; i < OPEN; i++) {
-        if (t->open[i].fd >= 0 && t->open[i].output == output && t->open[i].piece == piece) {
-            const int fd = t->open[i].fd;
+        if (t->open[i].file && t->open[i].output == output && t->open[i].piece == piece) {
+            struct vy_file *f = t->open[i].file;
             t->open[i].used = ++t->turn;
             pthread_mutex_unlock(&t->mu);
-            return fd;
+            return f;
         }
-        if (t->open[at].fd >= 0 && (t->open[i].fd < 0 || t->open[i].used < t->open[at].used)) at = i;
+        if (t->open[at].file && (!t->open[i].file || t->open[i].used < t->open[at].used)) at = i;
     }
     pthread_mutex_unlock(&t->mu);
-    if (!shut(t, at)) return -1;
+    if (!shut(t, at)) return NULL;
     char name[NAME];
     name_of(name, t->path, t->kind, output, piece, false);
-    const int fd = open(name, O_RDWR | O_CREAT | O_BINARY, 0666);
-    if (fd < 0) { fail(t, "Cannot write", name); return -1; }
-    t->open[at].fd = fd, t->open[at].output = output, t->open[at].piece = piece, t->open[at].used = ++t->turn;
-    return fd;
+    struct vy_file *f = vy_file_open(name, false);
+    if (!f) { fail(t, "Cannot write", name); return NULL; }
+    t->open[at].file = f, t->open[at].output = output, t->open[at].piece = piece, t->open[at].used = ++t->turn;
+    return f;
 }
 
 static bool put(struct vy_pack *t, int output, uint64_t at, const void *data, uint64_t bytes) {
@@ -695,27 +753,25 @@ static bool put(struct vy_pack *t, int output, uint64_t at, const void *data, ui
     while (bytes) {
         const bool cut = output != IN_REST;
         const uint64_t in = cut ? at % VY_EXPERT_PIECE : at, n = least(cut ? VY_EXPERT_PIECE - in : 1u << 30, bytes);
-        const int fd = file_for(t, output, cut ? (int)(at / VY_EXPERT_PIECE) : 0);
-        if (fd < 0) return false;
-        errno = 0;
-        const ssize_t done = pwrite(fd, p, (size_t)n, (off_t)in);
-        if (done < 0 && errno == EINTR) continue;
-        if (done <= 0) { if (!errno) errno = ENOSPC; return fail(t, "Cannot write to", t->path); }
-        p += done, bytes -= (uint64_t)done, at += (uint64_t)done;
+        struct vy_file *f = file_for(t, output, cut ? (int)(at / VY_EXPERT_PIECE) : 0);
+        if (!f) return false;
+        if (!vy_file_write(f, p, (size_t)n, in)) return fail(t, "Cannot write to", t->path);
+        p += n, bytes -= n, at += n;
     }
     return true;
 }
 
-/* The files of an output at their last size, so that every expert can go to its place. */
+/* The files of an output at their last size, so that every expert can go to its place. What is not written after that may
+ * hold anything: the PS5 does not clear it. */
 static bool sized(struct vy_pack *t, int output, uint64_t bytes) {
     const uint64_t step = output == IN_REST ? bytes : VY_EXPERT_PIECE;
     for (uint64_t at = 0; at < bytes; at += step) {
         char name[NAME];
         name_of(name, t->path, t->kind, output, (int)(at / step), false);
-        const int fd = open(name, O_RDWR | O_CREAT | O_BINARY, 0666);
-        if (fd < 0) return fail(t, "Cannot write", name);
-        const bool ok = !ftruncate(fd, (off_t)least(step, bytes - at));
-        if (close(fd) || !ok) return fail(t, "Cannot make room for", name);
+        struct vy_file *f = vy_file_open(name, false);
+        if (!f) return fail(t, "Cannot write", name);
+        const bool ok = vy_file_size(f, least(step, bytes - at)) || fail(t, "Cannot make room for", name);
+        if (!vy_file_close(f) || !ok) return fail(t, "Cannot make room for", name);
     }
     return true;
 }
@@ -724,15 +780,9 @@ static bool folder(struct vy_pack *t, const char *name) { return !mkdir(name, 07
 
 /* A small file, on the drive when this returns. */
 static bool write_note(struct vy_pack *t, const char *name, const void *data, size_t bytes) {
-    const int fd = open(name, O_RDWR | O_CREAT | O_TRUNC | O_BINARY, 0666);
-    bool ok = fd >= 0;
-    for (size_t at = 0; ok && at < bytes;) {
-        const ssize_t n = pwrite(fd, (const uint8_t *)data + at, bytes - at, (off_t)at);
-        ok = n > 0, at += ok ? (size_t)n : 0;
-    }
-    ok = ok && !fsync(fd);
-    if (fd >= 0 && close(fd)) ok = false;
-    return ok || fail(t, "Cannot write", name);
+    struct vy_file *f = vy_file_open(name, true);
+    const bool ok = (f && vy_file_write(f, data, bytes, 0) && vy_file_sync(f)) || fail(t, "Cannot write", name);
+    return (vy_file_close(f) || fail(t, "Cannot write", name)) && ok;
 }
 
 /* Memory for the units. */
@@ -741,7 +791,7 @@ static bool plan_room(struct vy_pack *t) {
     uint32_t held = 0, made = 0;
     for (uint32_t i = 0; i < p->regions; i++) {
         const struct region *r = &p->region[i];
-        const uint32_t out = r->wider ? r->unit / 18 * 34 : r->unit ? p->head.layer[r->layer].bytes[r->part] : 0;
+        const uint32_t out = r->wider ? r->unit / 18 * 34 : r->unit ? p->head.layer[r->layer].bytes[r->part] + VY_EXPERT_ALIGN : 0;
         if (r->unit > held) held = r->unit;
         if (out > made) made = out;
     }
@@ -750,9 +800,35 @@ static bool plan_room(struct vy_pack *t) {
     return true;
 }
 
+/* Zeros from *at to there, and *at moves behind what comes next. */
+static bool clear_to(struct vy_pack *t, int output, uint64_t *at, uint64_t to, uint64_t next) {
+    static const uint8_t zeros[VY_EXPERT_ALIGN];
+    for (uint64_t n; *at < to; *at += n) {
+        n = least(sizeof zeros, to - *at);
+        if (!put(t, output, *at, zeros, n)) return false;
+    }
+    *at = to + next;
+    return true;
+}
+/* What lies between the parts. The end of each expert's record is written with it. */
+static bool clear_gaps(struct vy_pack *t) {
+    const struct plan *p = t->plan;
+    uint64_t at = p->g.base;
+    for (uint32_t i = 0; i < p->regions; i++) {
+        const struct region *r = &p->region[i];
+        if (r->output == IN_REST && !clear_to(t, IN_REST, &at, r->to, r->wider ? r->bytes / 18 * 34 : r->bytes)) return false;
+    }
+    if (!clear_to(t, IN_REST, &at, p->rest, 0)) return false;
+    at = sizeof p->head;
+    if (!clear_to(t, IN_PIECES, &at, p->head.embedding, (uint64_t)p->head.embedding_row * p->head.embedding_rows)) return false;
+    for (uint32_t l = 0; l < p->head.layers; l++)
+        if (!clear_to(t, IN_PIECES, &at, p->head.layer[l].offset, (uint64_t)VY_EXPERTS * p->head.layer[l].record)) return false;
+    return clear_to(t, IN_PIECES, &at, p->experts, 0);
+}
+
 static bool plan_begin(struct vy_pack *t) {
     const struct plan *p = t->plan;
-    if (!plan_room(t) || !sized(t, IN_PIECES, p->experts) || !sized(t, IN_REST, p->rest)) return false;
+    if (!plan_room(t) || !sized(t, IN_PIECES, p->experts) || !sized(t, IN_REST, p->rest) || !clear_gaps(t)) return false;
     if (!put(t, IN_REST, 0, p->header, p->g.base) || !put(t, IN_PIECES, 0, &p->head, sizeof p->head)) return false;
     if (p->table) {
         char name[NAME];
@@ -767,6 +843,7 @@ static bool plan_begin(struct vy_pack *t) {
 /* ------------------------------------------------------ taking bytes */
 
 struct batch { struct vy_pack *t; const struct region *r; const uint8_t *from; uint32_t first, count; atomic_uint next, thread; };
+enum { STRIPE = 8 << 20 };
 
 static bool unit(struct vy_pack *t, const struct region *r, uint32_t i, const uint8_t *from, uint8_t *to) {
     if (r->wider) {
@@ -776,8 +853,39 @@ static bool unit(struct vy_pack *t, const struct region *r, uint32_t i, const ui
     }
     const struct vy_expert_layer *l = &t->plan->head.layer[r->layer];
     const struct tensor *m = &t->plan->g.part[r->layer][r->part];
+    const uint64_t at = (uint64_t)t->plan->where[r->layer][i] * l->record + r->to;
+    if (t->holding) to = t->layer + at;
     pack_rows(to, from, t->plan->was[r->layer][r->part], l->type[r->part], (unsigned)m->dim[1], (unsigned)m->dim[0] / 256);
-    return put(t, IN_PIECES, l->offset + (uint64_t)t->plan->where[r->layer][i] * l->record + r->to, to, l->bytes[r->part]);
+    if (t->holding) return true;
+    const uint32_t rest = r->part == 2 ? l->record - (uint32_t)r->to - l->bytes[2] : 0; /* less than a page */
+    memset(to + l->bytes[r->part], 0, rest);
+    return put(t, IN_PIECES, l->offset + at, to, l->bytes[r->part] + rest);
+}
+
+/* Makes room for a whole layer. Without the memory each expert is written by itself. */
+static void hold(struct vy_pack *t, const struct region *r) {
+    if (!t->layers) return;
+    if (!t->layer) {
+        uint64_t most = 0;
+        for (uint32_t l = 0; l < t->plan->head.layers; l++) if (t->plan->head.layer[l].record > most) most = t->plan->head.layer[l].record;
+        if (!(t->layer = malloc(VY_EXPERTS * most))) { t->layers = false; return; }
+    }
+    const struct vy_expert_layer *l = &t->plan->head.layer[r->layer];
+    const uint32_t used = l->bytes[0] + l->bytes[1] + l->bytes[2];
+    for (int i = 0; i < VY_EXPERTS; i++) memset(t->layer + (size_t)i * l->record + used, 0, l->record - used);
+    t->holding = true;
+    t->sure.done = t->done, t->sure.hash = t->hash;
+}
+
+static bool release(struct vy_pack *t, const struct region *r) {
+    const struct vy_expert_layer *l = &t->plan->head.layer[r->layer];
+    const uint64_t bytes = (uint64_t)VY_EXPERTS * l->record;
+    for (uint64_t at = 0, n; at < bytes; at += n) {
+        n = least(STRIPE - (l->offset + at) % STRIPE, bytes - at);
+        if (!put(t, IN_PIECES, l->offset + at, t->layer + at, n)) return false;
+    }
+    t->holding = false;
+    return true;
 }
 
 static void *batch_main(void *arg) {
@@ -796,8 +904,8 @@ static bool units(struct vy_pack *t, const struct region *r, uint32_t first, uin
         /* Opened here: helpers must not close each other's files. */
         const struct vy_expert_layer *l = &t->plan->head.layer[r->layer];
         const uint64_t a = l->offset / VY_EXPERT_PIECE, z = (l->offset + (uint64_t)VY_EXPERTS * l->record - 1) / VY_EXPERT_PIECE;
-        bool few = z - a < OPEN;
-        for (uint64_t i = a; few && i <= z; i++) if (file_for(t, IN_PIECES, (int)i) < 0) return false;
+        const bool few = t->holding || z - a < OPEN;
+        for (uint64_t i = a; few && !t->holding && i <= z; i++) if (!file_for(t, IN_PIECES, (int)i)) return false;
         while (few && n < t->threads && n + 1 < (int)count && !pthread_create(&thread[n], NULL, batch_main, &b)) n++;
     }
     batch_main(&b);
@@ -817,7 +925,7 @@ static bool begin(struct vy_pack *t, const uint8_t *data, size_t bytes) {
     t->start_have += bytes;
     if (t->start_have < t->try_at && t->start_have < t->file_bytes) return true;
     t->try_at = 2 * t->start_have;
-    const int now = plan_make(&t->plan, t->start, t->start_have, t->file_bytes, t->counts, t->table, t->why);
+    const int now = plan_make(&t->plan, t->start, t->start_have, t->file_bytes, t->counts, t->table, NULL, t->why);
     if (now < 0) t->failed = true;
     if (now != 1) return now == 0;
     if (!plan_begin(t)) return false;
@@ -848,6 +956,7 @@ bool vy_pack_bytes(struct vy_pack *t, const void *data, size_t bytes) {
         const uint8_t *from = p;
         size_t n;
         if (in == r->bytes) { t->at++; continue; }
+        if (r->first && !in && !t->held_have && !t->holding) hold(t, r);
         if (!r->unit) {
             n = (size_t)least(r->bytes - in, bytes);
             if (r->output != NOWHERE && !put(t, r->output, r->to + in, p, n)) return false;
@@ -868,6 +977,7 @@ bool vy_pack_bytes(struct vy_pack *t, const void *data, size_t bytes) {
         }
         if (t->tagged) vy_sha256_add(&t->hash, from, n);
         t->done += n;
+        if (t->holding && r->last && t->done == r->from + r->bytes && !release(t, r)) return false;
     }
     return true;
 }
@@ -883,20 +993,24 @@ static uint32_t check_of(const struct kept *k) {
 bool vy_pack_keep(struct vy_pack *t) {
     if (t->failed) return false;
     if (!t->tagged || !t->planned) return true;
-    for (int i = 0; i < OPEN; i++) if (t->open[i].fd >= 0 && fsync(t->open[i].fd)) return fail(t, "Cannot write to", t->path);
+    for (int i = 0; i < OPEN; i++) if (t->open[i].file && !vy_file_sync(t->open[i].file)) return fail(t, "Cannot write to", t->path);
     struct kept k;
     memset(&k, 0, sizeof k);
     memcpy(k.magic, "VYPACK01", 8);
-    k.bytes = sizeof k, k.kind = t->kind, k.file_bytes = t->file_bytes, k.done = t->done, k.hash = t->hash, k.table = t->table;
+    k.bytes = sizeof k, k.kind = t->kind, k.file_bytes = t->file_bytes, k.table = t->table;
+    k.done = t->holding ? t->sure.done : t->done, k.hash = t->holding ? t->sure.hash : t->hash;
     memcpy(k.tag, t->tag, sizeof k.tag);
     k.check = check_of(&k);
     char name[NAME], old[NAME];
     note_name(name, t->path, t->kind, "state.new");
     note_name(old, t->path, t->kind, "state");
-    return write_note(t, name, &k, sizeof k) && (!rename(name, old) || fail(t, "Cannot write", name));
+    if (!write_note(t, name, &k, sizeof k) || (rename(name, old) && !fail(t, "Cannot write", name))) return false;
+    t->kept = k.done;
+    return true;
 }
 
 uint64_t vy_pack_done(const struct vy_pack *t) { return t->done; }
+uint64_t vy_pack_kept(const struct vy_pack *t) { return t->kept; }
 const char *vy_pack_why(const struct vy_pack *t) { return t->why; }
 bool vy_pack_hash(struct vy_pack *t, uint8_t sha256[32]) {
     if (!t->tagged || t->failed || t->done != t->file_bytes) return false;
@@ -944,6 +1058,7 @@ bool vy_pack_close(struct vy_pack *t, enum vy_pack_end end) {
     plan_free(t->plan);
     free(t->start);
     free(t->held);
+    free(t->layer);
     for (int i = 0; i <= HELPERS; i++) free(t->made[i]);
     if (t->counts) fclose(t->counts);
     pthread_mutex_destroy(&t->mu);
@@ -981,7 +1096,7 @@ static bool resume(struct vy_pack *t) {
         const uint64_t bytes = size_of(name);
         uint8_t *start = bytes && bytes <= k.done ? malloc(bytes) : NULL;
         fd = start ? open(name, O_RDONLY | O_BINARY) : -1;
-        bool ok = fd >= 0 && pread(fd, start, bytes, 0) == (ssize_t)bytes && plan_make(&t->plan, start, bytes, t->file_bytes, t->counts, t->table, t->why) == 1 &&
+        bool ok = fd >= 0 && pread(fd, start, bytes, 0) == (ssize_t)bytes && plan_make(&t->plan, start, bytes, t->file_bytes, t->counts, t->table, NULL, t->why) == 1 &&
                   t->plan->g.base == bytes;
         if (fd >= 0) close(fd);
         free(start);
@@ -994,7 +1109,7 @@ static bool resume(struct vy_pack *t) {
         if (!ok) { plan_free(t->plan); t->plan = NULL; return false; }
         plan_room(t); /* without memory it says so later, and nothing is lost */
     }
-    t->done = k.done, t->hash = k.hash, t->planned = true;
+    t->done = t->kept = k.done, t->hash = k.hash, t->planned = true;
     while (t->plan && t->at < t->plan->regions && t->plan->region[t->at].from + t->plan->region[t->at].bytes <= t->done) t->at++;
     return true;
 }
@@ -1010,17 +1125,17 @@ struct vy_pack *vy_pack_open(const char *path, const struct vy_pack_how *how, ch
     snprintf(t->path, sizeof t->path, "%s", path);
     t->kind = how->kind, t->file_bytes = how->file_bytes, t->table = how->table && how->kind == VY_PACK_EXPERTS;
     t->threads = how->threads < 0 ? 0 : how->threads > HELPERS ? HELPERS : how->threads;
+    t->layers = how->layers;
     t->tagged = how->tag != NULL;
     if (how->tag) snprintf(t->tag, sizeof t->tag, "%s", how->tag);
     t->try_at = 1 << 20;
     vy_sha256_init(&t->hash);
     pthread_mutex_init(&t->mu, NULL);
-    for (int i = 0; i < OPEN; i++) t->open[i].fd = -1;
     t->whole = (struct region){.bytes = t->file_bytes, .output = t->kind == VY_PACK_FILE ? IN_REST : IN_PIECES};
     t->planned = t->kind != VY_PACK_EXPERTS;
     bool ok = !how->counts || (t->counts = fopen(how->counts, "r")) || because(t->why, "Cannot open %.150s", how->counts);
-    if (ok && t->kind != VY_PACK_FILE) {
-        name_of(name, path, t->kind, t->kind == VY_PACK_EXPERTS ? IN_REST : IN_PIECES, 0, true);
+    if (ok) {
+        name_of(name, path, t->kind, t->kind == VY_PACK_PIECES ? IN_PIECES : IN_REST, 0, true);
         if (there(name)) ok = because(t->why, "%.140s is there already. Delete it first", path);
         name_of(name, path, t->kind, IN_TABLE, 0, true);
         if (t->table && there(name)) t->table = false; /* one is enough */
@@ -1086,7 +1201,7 @@ static int report(bool ok, const char *path, const char *why) {
 int vy_experts_pack(const char *model, const char *counts, const char *folder, bool table) {
     char why[VY_PACK_WHY] = "", name[NAME];
     int said = 0;
-    const struct vy_pack_how how = {.kind = VY_PACK_EXPERTS, .counts = counts, .table = table, .threads = (int)sysconf(_SC_NPROCESSORS_ONLN) - 1};
+    const struct vy_pack_how how = {.kind = VY_PACK_EXPERTS, .counts = counts, .table = table, .threads = (int)sysconf(_SC_NPROCESSORS_ONLN) - 1, .layers = true};
     const bool ok = vy_pack_file(model, folder, &how, print_progress, &said, why);
     name_of(name, folder, VY_PACK_EXPERTS, IN_REST, 0, true);
     if (ok) printf("model.gguf: %.2f GiB, everything but the experts\n", size_of(name) / 1073741824.0);

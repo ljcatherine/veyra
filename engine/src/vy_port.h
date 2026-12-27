@@ -50,17 +50,21 @@ void vy_model_io_stats(uint64_t *bytes, double *seconds);
 /* Bytes the GPU can still get in all, 0 if the system does not say, and in one
  * piece (largest may be NULL). */
 uint64_t vy_free_memory(uint64_t *largest);
+/* Gives freed heap memory back to the system. On the console the GPU's memory comes from the same pool. */
+void vy_give_back(void);
 
-/* Which steps ran with kernels that the driver now has in its cache: bit n for steps of n rows up to 15,
- * bits 16, 17 and 18 for 16 to 95, 96 to 383 and more rows. Only for models without a list (vy_warm_vk.inc).
- * The note lies in the driver's cache folder, so both are deleted together, and another build starts at 0. */
-uint32_t vy_kernels_known(void);
-/* A step of so many rows begins. A kind of step counts once 32 steps have passed since it last made a kernel. */
-void vy_kernels_ran(uint32_t rows);
-void vy_kernels_made(void);
-bool vy_kernels_kept(void); /* the driver has a folder for compiled kernels */
-/* Memory ran out: the next start keeps more back again. */
-void vy_kernels_forget(void);
+/* A file of our own in the driver's folder for compiled kernels, so that both are deleted together. False if there is no
+ * such folder. */
+bool vy_cache_file(char *to, size_t room, const char *name);
+
+/* The GPU's memory ran out beside the experts. A step that failed for it gives them VY_SHORT_STEP MiB less, and notes it
+ * for the following starts of this build. */
+enum { VY_SHORT_STEP = 128, VY_SHORT_MOST = 1024 };
+void vy_memory_short(void);        /* an allocation failed */
+bool vy_memory_is_short(void);
+bool vy_memory_short_now(void);    /* the same, and forgets it */
+void vy_memory_short_note(void);
+unsigned vy_memory_was_short(void); /* what the note says, in MiB */
 
 /* Barriers recorded for the GPU so far. */
 extern uint64_t vy_barriers;

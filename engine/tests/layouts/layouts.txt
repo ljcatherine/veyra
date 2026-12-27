@@ -1,0 +1,1318 @@
+# The types of every Qwen4 35B A3B layout found on Hugging Face on 2026-12-27: 202 GGUF files with 94 different ones.
+# Read by layouts.py. A layout: how many files have it, how many blocks (41 with the draft layer) and one of the files.
+# Then lines of types, by the numbers of GGUF, over the layers that have such a weight, and the weights of this kind. F32 is not listed.
+# Two more were found that Veyra cannot read: NVFP4 (magnitudedev) and Q1_0 (ngquocvinh).
+
+layout 3 41 unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-IQ1_M-00001-of-00002.gguf
+  13*10,12 attn_k attn_output attn_q attn_v
+  12*30 attn_qkv_gate ssm_out
+  16*8,22*8,17*24,12 ffn_down_exps
+  13*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  29*8,16*32,12 ffn_gate_exps ffn_up_exps
+  8*40,12 hc_attn_down_inject hc_ffn_down_inject
+  12*41 hc_attn_up hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up output
+  8 output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  8*30 ssm_beta_alpha
+  20 token_embd
+layout 4 41 unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf
+  13*10,12 attn_k attn_output attn_q attn_v
+  12*30 attn_qkv_gate ssm_out
+  16*32,17*8,12 ffn_down_exps
+  13*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  19*24,29*8,16*8,12 ffn_gate_exps ffn_up_exps
+  8*40,12 hc_attn_down_inject hc_ffn_down_inject
+  12*41 hc_attn_up hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up output
+  8 output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  8*30 ssm_beta_alpha
+  20 token_embd
+layout 3 41 unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf
+  8*10,12 attn_k attn_output attn_q attn_v
+  12*30 attn_qkv_gate
+  18*8,21*32,12 ffn_down_exps
+  13*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  22*8,18*32,12 ffn_gate_exps ffn_up_exps
+  8*40,12 hc_attn_down_inject hc_ffn_down_inject
+  14*40,12 hc_attn_up hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  13 output
+  8 output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  8*30 ssm_beta_alpha
+  14*30 ssm_out
+  20 token_embd
+layout 4 41 unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf
+  14*10,12 attn_k attn_output attn_q attn_v
+  12*30 attn_qkv_gate
+  18*24,21*16,12 ffn_down_exps
+  13*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  22*32,18*8,12 ffn_gate_exps ffn_up_exps
+  8*40,12 hc_attn_down_inject hc_ffn_down_inject
+  14*40,12 hc_attn_up hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  13 output
+  8 output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  8*30 ssm_beta_alpha
+  14*30 ssm_out
+  20 token_embd
+layout 4 41 unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf
+  14*10,12 attn_k attn_output attn_q attn_v
+  13*30 attn_qkv_gate
+  22*24,18*16,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_ffn_down_inject
+  17*24,22*16,12 ffn_gate_exps ffn_up_exps
+  14*40,12 hc_attn_up hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  8 output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  8*30 ssm_beta_alpha
+  14*30 ssm_out
+  20 token_embd
+layout 4 41 unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf
+  14*10,12 attn_k attn_output attn_q attn_v
+  12*30 attn_qkv_gate
+  17*24,22*8,18*8,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_ffn_down_inject
+  16*24,17*8,22*8,12 ffn_gate_exps ffn_up_exps
+  12*41 hc_attn_up hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  13 output
+  8 output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  8*30 ssm_beta_alpha
+  14*30 ssm_out
+  20 token_embd
+layout 5 41 unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf
+  14*10,12 attn_k attn_output attn_q attn_v
+  13*30 attn_qkv_gate ssm_out
+  21*8,23*8,12*16,23*8,12 ffn_down_exps
+  14*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_up hc_ffn_up
+  18*8,21*8,23*16,21*8,12 ffn_gate_exps ffn_up_exps
+  8*40,12 hc_attn_down_inject hc_ffn_down_inject
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  8 output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  8*30 ssm_beta_alpha
+  13 token_embd
+layout 5 41 unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf
+  8*10,12 attn_k attn_output attn_q attn_v
+  14*30 attn_qkv_gate
+  21*24,12*8,23*8,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  18*24,23*8,21*8,12 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  8 output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  8*30 ssm_beta_alpha ssm_out
+  20 token_embd
+layout 4 41 unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-IQ4_NL-00001-of-00002.gguf
+  8*10,13 attn_k attn_output attn_q attn_v
+  8*30 attn_qkv_gate ssm_beta_alpha ssm_out
+  12*24,13*17 ffn_down_exps
+  8*40,13 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  23*24,12*16,13 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  13 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  8 output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  20 token_embd
+layout 8 41 unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+  8*10,13 attn_k attn_output attn_q attn_v
+  13*30 attn_qkv_gate
+  12*40,13 ffn_down_exps
+  8*40,13 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_ffn_down_inject
+  23*40,13 ffn_gate_exps ffn_up_exps
+  14*40,13 hc_attn_up hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  13 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up token_embd
+  14 output
+  8 output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  8*30 ssm_beta_alpha ssm_out
+layout 8 41 unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf
+  8*10,12 attn_k attn_output attn_q attn_v
+  13*30 attn_qkv_gate
+  21*16,23*8,21*8,23*8,12 ffn_down_exps
+  13*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  18*40,12 ffn_gate_exps ffn_up_exps
+  8*40,12 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  8 output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  8*30 ssm_beta_alpha ssm_out
+  20 token_embd
+layout 9 41 unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf
+  8*10,12 attn_k attn_output attn_q attn_v
+  8*30 attn_qkv_gate ssm_beta_alpha ssm_out
+  12*41 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  21*24,23*16,12 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  8 output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  20 token_embd
+layout 1 41 AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00001-of-00002.gguf
+  14*10,12 attn_k attn_output attn_q attn_v
+  14*30 attn_qkv_gate ssm_beta_alpha ssm_out
+  18*3,22*30,18*7,12 ffn_down_exps
+  14*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  22*3,17*30,22*7,12 ffn_gate_exps ffn_up_exps
+  13*40,12 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output output_hc_down output_hc_up ple_key ple_value
+  30 ple_conv1d
+  2 token_embd
+layout 1 41 AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS-00001-of-00002.gguf
+  14*10,12 attn_k attn_output attn_q attn_v
+  14*30 attn_qkv_gate ssm_beta_alpha ssm_out
+  22*3,17*30,22*7,12 ffn_down_exps
+  14*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  17*3,16*30,17*7,12 ffn_gate_exps ffn_up_exps
+  13*40,12 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output output_hc_down output_hc_up ple_key ple_value
+  30 ple_conv1d
+  2 token_embd
+layout 2 41 AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf
+  8*11 attn_k attn_output attn_q attn_v
+  8*30 attn_qkv_gate ssm_beta_alpha ssm_out
+  12*3,23*30,12*7,8 ffn_down_exps
+  8*41 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  23*3,21*30,23*7,8 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  8 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up output output_hc_down output_hc_up ple_key ple_value token_embd
+  30 ple_conv1d
+layout 11 41 ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf
+  30*10,12 attn_k attn_v
+  23,12,13,14*2,13,23*3,12*2 attn_output
+  12,23,12,13*2,23*5,12 attn_q
+  23*3,12,23*5,12,23,13*4,23,13*3,12,23*5,12,23*3,12 attn_qkv_gate
+  17,16*2,21,22,16,17*2,21,17,21,17,22,17,22,21,17,21,22,21*3,17,22,21*2,18,17,22,21*2,22,18,21,22,21,17,21,22,21,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  29,19,29,16,19*2,17,16*3,17,16*4,17,21,17,29,22,21,17,16*3,17*3,22,16*3,21*2,16,22,21,17,21*2,12 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  13 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value token_embd
+  30*30 ssm_beta_alpha
+  13,23,12*4,23,13,12,23*2,13*2,23,13*6,23,12,13,23,12*3,23,13,12 ssm_out
+layout 12 41 ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf
+  30*10,12 attn_k attn_v
+  8,14,13,8*2,14,23,13,12*3 attn_output
+  23*2,13*3,14,12,13,12,13,12 attn_q
+  23*2,12*2,14,13,12,13*7,14,13,14,13*6,23*2,12,23,13,23,13 attn_qkv_gate
+  21*2,22,21*12,18,21*19,18,21*4,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  16,29,16,17,22,21*3,18*2,21,18*3,21*4,18,21*3,22,21*14,18,21*2,12 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value token_embd
+  30*30 ssm_beta_alpha
+  23,12,13,12,13,14,13*3,14,13,8,14,8,13*3,14*2,8,13*5,12*2,13,14*2 ssm_out
+layout 13 41 ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
+  30*10,12 attn_k attn_v
+  13,12,13,14*2,13,12,13,12*3 attn_output
+  23*2,12,13*3,23*4,12 attn_q
+  12,23,12,23,12*2,13,23,13*12,12,13,23*7,12 attn_qkv_gate
+  21,16,17,22,21*4,18,21,18,21,22,21*13,18,21,22,21*6,22,21,18,21*2,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  16,29,16,22,16,17,22,21,22,16,22*2,17,18,16,21*2,22*2,21*3,17,21*3,17,21,22,21*4,22,18,21*2,18,21*2,12 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value token_embd
+  30*30 ssm_beta_alpha
+  14,13,12,13*2,14,23,14,13,14,13*8,14*2,13,23,13,23*2,13,12,14,13,12 ssm_out
+layout 9 41 ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-GSQ-RCO-Q2_K_XL-00001-of-00002.gguf
+  30*10,12 attn_k attn_v
+  23,12,13,14*2,13,23,13,12*3 attn_output
+  23*2,12,13*2,23*5,12 attn_q
+  23*2,12,23*3,12,23*2,12,23,13*4,23,13,23,13*2,23*7,12,23,12 attn_qkv_gate
+  21,16*2,22,18,22,21*5,22,19,17,21*6,22,16,21*6,18,21*5,22,18,17*2,22,21,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  16,19,16*3,17,16,17,16*2,22,17,16,17,16,21*2,22*2,21*3,17*3,22*5,21,22,21*2,22*2,21,18,17,21,12 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value token_embd
+  30*30 ssm_beta_alpha
+  13,23,12,23,13,23,12,13,12,13*4,23,13*7,23,13,23*2,12*2,13*2,12 ssm_out
+layout 2 41 ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-GSQ-RCO-Q3_K-00001-of-00002.gguf
+  30*10,12 attn_k attn_v
+  8*10,12 attn_output attn_q
+  8*30 attn_qkv_gate ssm_out
+  11,10*3,11,10,11*12,10,11*14,10,11*2,10,42,10,11,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  42*2,10*13,11*2,10*2,11*7,10,11*4,10,11*6,13,11,12 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value token_embd
+  30*30 ssm_beta_alpha
+layout 2 41 ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-GSQ-RCO-Q3_K_XL-00001-of-00002.gguf
+  30*10,12 attn_k attn_v
+  8*10,12 attn_output attn_q
+  8*30 attn_qkv_gate ssm_out
+  11*2,23,12,11*2,23*3,11,23,11*2,23*3,12,23*14,12,23,11*3,23,11*2,23,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  10*3,11*2,10,11*13,23,11,23,11*3,23,11,23,11*4,23*2,11*5,23,12 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value token_embd
+  30*30 ssm_beta_alpha
+layout 2 41 ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-GSQ-RCO-Q3_K_XXS-00001-of-00002.gguf
+  30*10,12 attn_k attn_v
+  8*10,12 attn_output attn_q
+  8*30 attn_qkv_gate ssm_out
+  10,42,12,42,10*2,11,10*7,11*2,10*3,11*2,10*18,11,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  42*6,10*3,42,10,42*2,10*8,42,10*5,42,10*11,11,12 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  13 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value token_embd
+  30*30 ssm_beta_alpha
+layout 2 41 ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-GSQ-RCO-Q4_K_S-00001-of-00002.gguf
+  30*10,12 attn_k attn_v
+  8*10,12 attn_output attn_q
+  8*30 attn_qkv_gate ssm_out
+  23*7,12,23,12*2,23*2,12,23*2,12,23*3,12,23,12*2,23,12,23,12,23,12,23*4,12,23*2,12,23*2,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  10,11*2,23*7,12,23,11*2,23*6,12,23*18,12*2 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value token_embd
+  30*30 ssm_beta_alpha
+layout 1 40 synthetic0x/Qwen4-35B-A3B-Heretic-GGUF/Qwen4-35B-A3B-Heretic-IQ1_M.gguf
+  29*10 attn_k attn_q
+  16*10 attn_output
+  12*30 attn_qkv_gate
+  12*10 attn_v
+  10*5,29*35 ffn_down_exps
+  12*40 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  29*40 ffn_gate_exps ffn_up_exps
+  30*40 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*10 indexer.k_proj indexer.q_proj
+  13 output
+  30 output_hc_down output_hc_up ple_conv1d
+  29 ple_key ple_value
+  30*30 ssm_beta_alpha
+  29*30 ssm_out
+  10 token_embd
+layout 1 40 synthetic0x/Qwen4-35B-A3B-Heretic-GGUF/Qwen4-35B-A3B-Heretic-IQ2_XXS.gguf
+  16*10 attn_k attn_output attn_q
+  12*30 attn_qkv_gate
+  12*10 attn_v
+  10*5,16*35 ffn_down_exps
+  12*40 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  16*40 ffn_gate_exps ffn_up_exps
+  30*40 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*10 indexer.k_proj indexer.q_proj
+  13 output
+  30 output_hc_down output_hc_up ple_conv1d
+  16 ple_key ple_value
+  30*30 ssm_beta_alpha
+  16*30 ssm_out
+  10 token_embd
+layout 1 41 nokeepai/Qwen4-35B-A3B-Unbound-GGUF/Qwen4-35B-A3B-Unbound-IQ2_M-Paired-00001-of-00002.gguf
+  14*2,8*4,14,8*2,14,2 attn_k
+  13*2,14*5,13*2,14,2 attn_output
+  12*7,13*3,2 attn_q
+  14,13*7,12*22 attn_qkv_gate
+  8*10,2 attn_v
+  21*4,22*3,21,22*23,21,22*3,21,22*3,23,2 ffn_down_exps
+  8*40,2 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  21*10,22*29,23,2 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  2 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  8 output token_embd
+  30 output_hc_down output_hc_up ple_conv1d
+  13 ple_key
+  14 ple_value
+  8,13*29 ssm_out
+layout 1 41 nokeepai/Qwen4-35B-A3B-Unbound-GGUF/Qwen4-35B-A3B-Unbound-IQ2_M-00001-of-00002.gguf
+  14*2,8*4,14,8*2,14,2 attn_k
+  13*2,14*5,13*2,14,2 attn_output
+  12*7,13*3,2 attn_q
+  14,13*7,12*22 attn_qkv_gate
+  8*10,2 attn_v
+  21*4,22*3,21,22*23,21,22*3,21,22*3,23,2 ffn_down_exps
+  8*40,2 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  22*39,21,2 ffn_gate_exps
+  21*10,22*29,23,2 ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  2 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  8 output token_embd
+  30 output_hc_down output_hc_up ple_conv1d
+  13 ple_key
+  14 ple_value
+  8,13*29 ssm_out
+layout 1 41 nokeepai/Qwen4-35B-A3B-Unbound-GGUF/Qwen4-35B-A3B-Unbound-IQ3_M-Paired-00001-of-00002.gguf
+  8*10,2 attn_k attn_output attn_q attn_v
+  8*25,14*5 attn_qkv_gate
+  13*10,21*20,13*10,2 ffn_down_exps
+  8*40,2 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  13*10,21*20,12*9,13,2 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  2 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  8 output ple_key ple_value token_embd
+  30 output_hc_down output_hc_up ple_conv1d
+  8*30 ssm_out
+layout 1 41 nokeepai/Qwen4-35B-A3B-Unbound-GGUF/Qwen4-35B-A3B-Unbound-IQ3_M-00001-of-00002.gguf
+  8*10,2 attn_k attn_output attn_q attn_v
+  8*25,14*5 attn_qkv_gate
+  13*10,21*20,13*10,2 ffn_down_exps
+  8*40,2 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  21*39,13,2 ffn_gate_exps
+  13*10,21*20,12*9,13,2 ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  2 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  8 output ple_key ple_value token_embd
+  30 output_hc_down output_hc_up ple_conv1d
+  8*30 ssm_out
+layout 1 41 nokeepai/Qwen4-35B-A3B-Unbound-GGUF/Qwen4-35B-A3B-Unbound-IQ3_XXS-Paired-00001-of-00002.gguf
+  8*10,2 attn_k attn_output attn_v
+  13*9,14,2 attn_q
+  8,14*3,13*26 attn_qkv_gate
+  23*4,18*3,23,18*23,23,18*3,23,18*3,13,2 ffn_down_exps
+  8*40,2 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  23*10,18*29,12,2 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  2 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  8 output ple_value token_embd
+  30 output_hc_down output_hc_up ple_conv1d
+  14 ple_key
+  8*8,14*22 ssm_out
+layout 1 41 nokeepai/Qwen4-35B-A3B-Unbound-GGUF/Qwen4-35B-A3B-Unbound-IQ3_XXS-00001-of-00002.gguf
+  8*10,2 attn_k attn_output attn_v
+  13*9,14,2 attn_q
+  8,14*3,13*26 attn_qkv_gate
+  23*4,18*3,23,18*23,23,18*3,23,18*3,13,2 ffn_down_exps
+  8*40,2 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  18*39,23,2 ffn_gate_exps
+  23*10,18*29,12,2 ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  2 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  8 output ple_value token_embd
+  30 output_hc_down output_hc_up ple_conv1d
+  14 ple_key
+  8*8,14*22 ssm_out
+layout 1 41 nokeepai/Qwen4-35B-A3B-Unbound-GGUF/Qwen4-35B-A3B-Unbound-IQ4_XS-00001-of-00002.gguf
+  8*10,2 attn_k attn_output attn_q attn_v
+  8*30 attn_qkv_gate ssm_out
+  23*40,2 ffn_down_exps ffn_gate_exps ffn_up_exps
+  8*40,2 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  2 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  8 output ple_key ple_value token_embd
+  30 output_hc_down output_hc_up ple_conv1d
+layout 1 41 nokeepai/Qwen4-35B-A3B-Unbound-GGUF/Qwen4-35B-A3B-Unbound-Q3_K_M-Paired-00001-of-00002.gguf
+  8*10,2 attn_k attn_output attn_v
+  8*2,14*5,8*3,2 attn_q
+  8*8,14*22 attn_qkv_gate
+  13,12*3,11*3,12,11*23,12,11*3,12,11*3,13,2 ffn_down_exps
+  8*40,2 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  12*3,13,12*3,13,12*2,11*29,13,2 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  2 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  8 output ple_key ple_value token_embd
+  30 output_hc_down output_hc_up ple_conv1d
+  8*30 ssm_out
+layout 1 41 nokeepai/Qwen4-35B-A3B-Unbound-GGUF/Qwen4-35B-A3B-Unbound-Q3_K_M-00001-of-00002.gguf
+  8*10,2 attn_k attn_output attn_v
+  8*2,14*5,8*3,2 attn_q
+  8*8,14*22 attn_qkv_gate
+  13,12*3,11*3,12,11*23,12,11*3,12,11*3,13,2 ffn_down_exps
+  8*40,2 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  11*39,13,2 ffn_gate_exps
+  12*3,13,12*3,13,12*2,11*29,13,2 ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  2 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  8 output ple_key ple_value token_embd
+  30 output_hc_down output_hc_up ple_conv1d
+  8*30 ssm_out
+layout 1 41 nokeepai/Qwen4-35B-A3B-Unbound-GGUF/Qwen4-35B-A3B-Unbound-Q3_K_S-00001-of-00002.gguf
+  8*10,2 attn_k attn_output attn_v
+  14*10,2 attn_q
+  8,14*7,13*22 attn_qkv_gate
+  11*40,2 ffn_down_exps ffn_gate_exps ffn_up_exps
+  8*40,2 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  2 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  8 output ple_value token_embd
+  30 output_hc_down output_hc_up ple_conv1d
+  14 ple_key
+  8*8,14*15,8,14*6 ssm_out
+layout 1 41 nokeepai/Qwen4-35B-A3B-Unbound-GGUF/Qwen4-35B-A3B-Unbound-Q4_K_S-00001-of-00002.gguf
+  8*10,2 attn_k attn_output attn_q attn_v
+  8*30 attn_qkv_gate ssm_out
+  12*40,2 ffn_down_exps ffn_gate_exps ffn_up_exps
+  8*40,2 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  2 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  8 output ple_key ple_value token_embd
+  30 output_hc_down output_hc_up ple_conv1d
+layout 1 40 sergiogmn/Qwen4-35B-A3B-Cyber-GGUF/Qwen4-35B-A3B-Cyber-Q4_K_M-00001-of-00002.gguf
+  8*10 attn_k attn_output attn_q attn_v
+  8*30 attn_qkv_gate ssm_out
+  12*40 ffn_down_exps ffn_gate_exps ffn_up_exps
+  8*40 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up
+  30*40 hc_ffn_down_inject hc_ffn_up
+  30*10 indexer.k_proj indexer.q_proj
+  8 output ple_key ple_value token_embd
+  12 output_hc_down output_hc_up
+  30 ple_conv1d
+  30*30 ssm_beta_alpha
+layout 1 41 spellbreak/Qwen4-35B-A3B-uncensored-GGUF/Qwen4-35B-A3B-uncensored-IQ2_XXS-no-ple.gguf
+  8*11 attn_k attn_output attn_q attn_v
+  8*30 attn_qkv_gate ssm_out
+  10*5,16*35,2 ffn_down_exps
+  8*41 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up
+  16*40,2 ffn_gate_exps ffn_up_exps
+  30*41 hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  8 nextn.eh_proj output ple_key ple_value token_embd
+  30 nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up ple_conv1d
+  16*30 ssm_beta_alpha
+layout 1 41 spellbreak/Qwen4-35B-A3B-uncensored-GGUF/Qwen4-35B-A3B-uncensored-IQ3_XXS-no-ple.gguf
+  8*11 attn_k attn_output attn_q attn_v
+  8*30 attn_qkv_gate ssm_out
+  18*40,2 ffn_down_exps ffn_gate_exps ffn_up_exps
+  8*41 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up
+  30*41 hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  8 nextn.eh_proj output ple_key ple_value token_embd
+  30 nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up ple_conv1d
+  18*30 ssm_beta_alpha
+layout 1 41 spellbreak/Qwen4-35B-A3B-uncensored-GGUF/Qwen4-35B-A3B-uncensored-IQ4_XS-no-ple.gguf
+  8*11 attn_k attn_output attn_q attn_v
+  8*30 attn_qkv_gate ssm_out
+  23*41 ffn_down_exps ffn_gate_exps ffn_up_exps
+  8*41 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up
+  30*41 hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  23 nextn.eh_proj
+  30 nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up ple_conv1d
+  8 output ple_key ple_value token_embd
+  23*30 ssm_beta_alpha
+layout 3 41 bartowski/OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF/OpenUncensored_Qwen4-35B-A3B-Uncensored-IQ1_M.gguf
+  13*10,2 attn_k
+  23*2,12*7,13,2 attn_output
+  23*2,21*5,23*3,2 attn_q
+  13,23*7,21*22 attn_qkv_gate
+  13*7,14*3,2 attn_v
+  22,29*2,22,29*3,22,29*23,22,29*3,22,29*3,18,2 ffn_down_exps
+  14*39,8,2 ffn_down_shexp
+  29*39,18,2 ffn_gate_exps
+  14,13*38,8,2 ffn_gate_shexp
+  22*10,29*29,18,2 ffn_up_exps
+  14*25,13*2,14,13*2,14*9,8,2 ffn_up_shexp
+  13*40,2 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  2 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  8 output token_embd
+  30 output_hc_down output_hc_up
+  1 ple_conv1d
+  23 ple_key
+  12 ple_value
+  13,23*29 ssm_out
+layout 1 40 AtomicChat/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-AD-IQ1-NoMTP.gguf
+  14*10 attn_k attn_output attn_q attn_v
+  12*30 attn_qkv_gate
+  21*40 ffn_down_exps
+  14*40 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  22*9,18*30,21 ffn_gate_exps
+  22*11,18*28,21 ffn_up_exps
+  13*40 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*10 indexer.k_proj indexer.q_proj
+  14 output output_hc_down output_hc_up
+  30 ple_conv1d ple_key ple_value
+  14*30 ssm_beta_alpha ssm_out
+  20 token_embd
+layout 1 41 AtomicChat/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-AD-IQ1-PLE4-Mixed-v1-00001-of-00002.gguf
+  13*10,12 attn_k attn_output attn_q attn_v
+  12*30 attn_qkv_gate ssm_out
+  16*18,17,16*13,17*8,12 ffn_down_exps
+  13*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  19*24,29*8,16*8,12 ffn_gate_exps
+  19*16,16,19*4,16,19*2,29*8,16*8,12 ffn_up_exps
+  8*40,12 hc_attn_down_inject hc_ffn_down_inject
+  12*41 hc_attn_up hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up output
+  8 output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  8*30 ssm_beta_alpha
+  20 token_embd
+layout 1 41 AtomicChat/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-AD-IQ1-Quality-v4-00001-of-00002.gguf
+  14*10,12 attn_k attn_output attn_q attn_v
+  14*30 attn_qkv_gate ssm_beta_alpha ssm_out
+  18*3,23,22,23*27,18*8,12 ffn_down_exps
+  14*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  16,17*11,21*2,17,21*18,22,23,22,23*3,22,12 ffn_gate_exps
+  16,19,17*2,19,17*2,19,21*2,19,21*2,19,17,21,19,21*2,19,21*2,19,21*2,19,21*2,19,21*2,19,21,22,19,22*2,19,22*2,12 ffn_up_exps
+  13*40,12 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up output
+  14 output_hc_down output_hc_up
+  30 ple_conv1d ple_key ple_value
+  2 token_embd
+layout 1 41 AtomicChat/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-AD-IQ1-Quality-v5-00001-of-00002.gguf
+  14*10,12 attn_k attn_output attn_q attn_v
+  12*30 attn_qkv_gate
+  21*3,18*15,21*22,10 ffn_down_exps
+  14*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  22*12,18*27,21,10 ffn_gate_exps
+  22*14,18*25,21,10 ffn_up_exps
+  13*40,12 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output output_hc_down output_hc_up
+  30 ple_conv1d ple_key ple_value
+  14*30 ssm_beta_alpha ssm_out
+  20 token_embd
+layout 1 41 AtomicChat/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-AD-IQ2-PLE4-Mixed-v1-00001-of-00002.gguf
+  14*10,12 attn_k attn_output attn_q attn_v
+  12*30 attn_qkv_gate
+  17*2,18,17,22,17*19,22*8,18*8,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_ffn_down_inject
+  16*24,17*8,22*8,12 ffn_gate_exps ffn_up_exps
+  12*41 hc_attn_up hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up output
+  8 output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  8*30 ssm_beta_alpha
+  14*30 ssm_out
+  20 token_embd
+layout 1 41 AtomicChat/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-AD-IQ2-Quality-v3-00001-of-00002.gguf
+  14*10,12 attn_k attn_output attn_q attn_v
+  12*30 attn_qkv_gate
+  18*2,12,23*30,12*6,18,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_ffn_down_inject
+  16,22*2,21*26,23*2,21,23*7,22,12 ffn_gate_exps
+  16,22*2,21*30,23*7,12 ffn_up_exps
+  12*41 hc_attn_up hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up output
+  8 output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  8*30 ssm_beta_alpha
+  14*30 ssm_out
+  20 token_embd
+layout 1 41 AtomicChat/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-AD-IQ2_XS-PLE-00001-of-00002.gguf
+  14*10,12 attn_k attn_output attn_q attn_v
+  14*30 attn_qkv_gate ssm_beta_alpha ssm_out
+  18*3,22*30,18*7,12 ffn_down_exps
+  14*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  22*3,17*30,22*7,12 ffn_gate_exps ffn_up_exps
+  13*40,12 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up output
+  14 output_hc_down output_hc_up ple_key ple_value
+  30 ple_conv1d
+  2 token_embd
+layout 1 41 AtomicChat/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-AD-IQ2_XXS-00001-of-00002.gguf
+  14*10,12 attn_k attn_output attn_q attn_v
+  14*30 attn_qkv_gate ssm_beta_alpha ssm_out
+  22*3,17*30,22*7,12 ffn_down_exps
+  14*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  17*3,16*30,17*7,12 ffn_gate_exps ffn_up_exps
+  13*40,12 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up output
+  14 output_hc_down output_hc_up ple_key ple_value
+  30 ple_conv1d
+  2 token_embd
+layout 1 41 AtomicChat/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-AD-IQ3-Quality-00001-of-00002.gguf
+  8*10,12 attn_k attn_output attn_q attn_v
+  13*30 attn_qkv_gate
+  13*4,12*33,13*3,10 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  23*3,21*21,23*12,12*4,10 ffn_gate_exps
+  23*3,21*21,23*13,12*3,10 ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  8 output_hc_down output_hc_up ple_key ple_value
+  30 ple_conv1d
+  8*30 ssm_beta_alpha ssm_out
+  20 token_embd
+layout 1 41 AtomicChat/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-AD-IQ3_S-00001-of-00002.gguf
+  8*10,12 attn_k attn_output attn_q attn_v
+  8*30 attn_qkv_gate ssm_beta_alpha ssm_out
+  12*17,23*16,12*8 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  23*9,21*24,23*7,12 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up output
+  8 output_hc_down output_hc_up ple_key ple_value token_embd
+  30 ple_conv1d
+layout 1 41 AtomicChat/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-AD-IQ4_XS-00001-of-00002.gguf
+  8*10,12 attn_k attn_output attn_q attn_v
+  8*30 attn_qkv_gate ssm_beta_alpha ssm_out
+  13*3,12*30,13*7,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  13*3,23*30,13*7,12 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up output
+  8 output_hc_down output_hc_up ple_key ple_value token_embd
+  30 ple_conv1d
+layout 1 41 AtomicChat/Qwen4-35B-A3B-Pi-LoRA/Qwen4-35B-A3B-Pi070-AD-IQ1-Quality.gguf
+  14*10,12 attn_k attn_output
+  14*9,0,12 attn_q attn_v
+  14*30 attn_qkv_gate ssm_beta_alpha ssm_out
+  18*3,22*7,12,23*15,22*6,18*8,12 ffn_down_exps
+  14*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  23*3,21*11,23,21*18,22*7,12 ffn_gate_exps
+  23,19,23,21,19,21*2,19,21*2,19,21*2,19,21*2,19,21*2,19,21*2,19,21*2,19,21*2,19,21*2,19,21,22,19,22*2,19,22*2,12 ffn_up_exps
+  13*40,12 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up output
+  14 output_hc_down output_hc_up
+  30 ple_conv1d ple_key ple_value
+  2 token_embd
+layout 1 41 AtomicChat/Qwen4-35B-A3B-Pi-LoRA/Qwen4-35B-A3B-Pi070-AD-IQ2-Quality-v3-00001-of-00002.gguf
+  14*10,12 attn_k attn_output
+  14*9,0,12 attn_q attn_v
+  12*30 attn_qkv_gate
+  18*2,12,23*30,12*6,18,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_ffn_down_inject
+  16,22*2,21*26,23*2,21,23*7,22,12 ffn_gate_exps
+  16,22*2,21*30,23*7,12 ffn_up_exps
+  12*41 hc_attn_up hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up output
+  8 output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  8*30 ssm_beta_alpha
+  14*30 ssm_out
+  20 token_embd
+layout 1 41 banyohavlusu23/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF-IQ2_XS.gguf
+  1*10,12 attn_k attn_output attn_q attn_v
+  1*30 attn_qkv_gate ssm_out
+  22*24,18*16,12 ffn_down_exps
+  1*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  17*24,22*16,12 ffn_gate_exps ffn_up_exps
+  8*40,12 hc_attn_down_inject hc_ffn_down_inject
+  14*40,12 hc_attn_up hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  8 output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  8*30 ssm_beta_alpha
+  20 token_embd
+layout 1 41 banyohavlusu23/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF-IQ2_XXS.gguf
+  1*10,12 attn_k attn_output attn_q attn_v
+  1*30 attn_qkv_gate ssm_out
+  17*24,22*8,18*8,12 ffn_down_exps
+  1*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  16*24,17*8,22*8,12 ffn_gate_exps ffn_up_exps
+  8*40,12 hc_attn_down_inject hc_ffn_down_inject
+  12*41 hc_attn_up hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  13 output
+  8 output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  8*30 ssm_beta_alpha
+  20 token_embd
+layout 2 41 banyohavlusu23/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF-IQ4_XS.gguf
+  23*11 attn_k attn_output attn_q
+  13*30 attn_qkv_gate
+  13*11 attn_v
+  13*5,23*36 ffn_down_exps ffn_down_shexp hc_ffn_down_inject
+  23*41 ffn_gate_exps ffn_gate_shexp ffn_up_exps ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  23 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up ple_key ple_value token_embd
+  14 output
+  1 ple_conv1d
+  23*30 ssm_beta_alpha ssm_out
+layout 1 41 banyohavlusu23/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF-Q3_K_M.gguf
+  11*11 attn_k attn_q
+  12*11 attn_output attn_v
+  13*2,12*28 attn_qkv_gate
+  13*2,12*39 ffn_down_exps ffn_down_shexp hc_ffn_down_inject
+  11*41 ffn_gate_exps ffn_gate_shexp ffn_up_exps ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  11 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up ple_key ple_value token_embd
+  14 output
+  1 ple_conv1d
+  11*30 ssm_beta_alpha ssm_out
+layout 2 41 banyohavlusu23/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF-Q4_K_M.gguf
+  12*11 attn_k attn_output attn_q
+  14*4,12*4,14,12,14,12,14,12*4,14,12,14,12,14,12*4,14*4 attn_qkv_gate
+  14*2,12*2,14,12*2,14*4 attn_v
+  14*5,12*2,14,12*2,14,12*2,14,12*2,14,12*2,14,12*2,14,12*2,14,12*2,14,12*2,14,12*2,14*7 ffn_down_exps ffn_down_shexp hc_ffn_down_inject
+  12*41 ffn_gate_exps ffn_gate_shexp ffn_up_exps ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up ple_key ple_value token_embd
+  14 output
+  1 ple_conv1d
+  12*30 ssm_beta_alpha ssm_out
+layout 1 40 master-is-six/Qwen4-35B-A3B-RP-Uncensored-GGUF/Qwen4-35B-A3B-RP-Uncensored-NoPLE-IQ3_S.gguf
+  21*10 attn_k attn_output attn_q
+  12*30 attn_qkv_gate
+  12*10 attn_v
+  21*40 ffn_down_exps ffn_down_shexp ffn_gate_exps ffn_gate_shexp ffn_up_exps ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  8*10 indexer.k_proj indexer.q_proj
+  14 output
+  21 output_hc_down output_hc_up ple_key ple_value token_embd
+  1 ple_conv1d
+  21*30 ssm_beta_alpha ssm_out
+layout 1 40 master-is-six/Qwen4-35B-A3B-RP-Uncensored-GGUF/Qwen4-35B-A3B-RP-Uncensored-NoPLE-IQ4_XS.gguf
+  23*10 attn_k attn_output attn_q
+  13*30 attn_qkv_gate
+  13*10 attn_v
+  13*5,23*35 ffn_down_exps ffn_down_shexp hc_ffn_down_inject
+  23*40 ffn_gate_exps ffn_gate_shexp ffn_up_exps ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_up
+  8*10 indexer.k_proj indexer.q_proj
+  14 output
+  23 output_hc_down output_hc_up ple_key ple_value token_embd
+  1 ple_conv1d
+  23*30 ssm_beta_alpha ssm_out
+layout 1 40 master-is-six/Qwen4-35B-A3B-RP-Uncensored-GGUF/Qwen4-35B-A3B-RP-Uncensored-NoPLE-Q4_K_M.gguf
+  12*10 attn_k attn_output attn_q
+  14*4,12*4,14,12,14,12,14,12*4,14,12,14,12,14,12*4,14*4 attn_qkv_gate
+  14*2,12*2,14,12*2,14*3 attn_v
+  14*5,12*2,14,12*2,14,12*2,14,12*2,14,12*2,14,12*2,14,12*2,14,12*2,14,12*2,14,12*2,14*6 ffn_down_exps ffn_down_shexp hc_ffn_down_inject
+  12*40 ffn_gate_exps ffn_gate_shexp ffn_up_exps ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_up
+  8*10 indexer.k_proj indexer.q_proj
+  14 output
+  12 output_hc_down output_hc_up ple_key ple_value token_embd
+  1 ple_conv1d
+  12*30 ssm_beta_alpha ssm_out
+layout 1 41 QUASAR-QAT/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-QUASAR-IQ1_S-00001-of-00002.gguf
+  30*11 attn_k attn_v indexer.k_proj indexer.q_proj
+  13*2,14*4,13,23*2,14,12 attn_output
+  23*10,12 attn_q
+  23*17,13,23,14,23*2,14,23,13,14,23*2,13,23 attn_qkv_gate
+  19*13,16*2,19*2,16,19,16*7,29,16*11,19,16,12 ffn_down_exps
+  8*41 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  19*21,16,19*5,16*9,19,16*3,12 ffn_gate_exps
+  19*17,16,19*3,16,19*5,16*13,12 ffn_up_exps
+  14 nextn.eh_proj
+  8 nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up
+  13 output
+  1 ple_conv1d
+  30 ple_key ple_value
+  30*30 ssm_beta_alpha
+  14,13*2,23,13*2,23*2,13*2,23,13*2,23,13,23,13*3,14,23,13,14,23*2,14,23,13,14,23 ssm_out
+  20 token_embd
+layout 1 41 QUASAR-QAT/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-QUASAR-IQ2_S-00001-of-00002.gguf
+  30*11 attn_k attn_v indexer.k_proj indexer.q_proj
+  14*2,8*4,14,13*2,8,12 attn_output
+  23*9,13,12 attn_q
+  23,13,23*2,13,23*2,13,23,13*6,23,13,14,13,8,13,23,8,13,14*2,23*2,14,13 attn_qkv_gate
+  22*14,10,22*3,10,22,18,22,10*2,18*2,10,18*9,10,18,22,10,12 ffn_down_exps
+  8*41 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  17*6,22*2,17*4,22,17*3,22*3,17,22*2,17*2,22*2,17,22,18*2,22*2,18*4,17,18*3,12 ffn_gate_exps
+  17*6,22*2,17,22*5,17,22*11,17,22*2,18*2,22,18*8,12 ffn_up_exps
+  14 nextn.eh_proj
+  8 nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up
+  13 output
+  1 ple_conv1d
+  30 ple_key ple_value
+  30*30 ssm_beta_alpha
+  14*2,13*2,14*2,13*2,14*2,13,14*2,13,14,13,14*2,13,8,13,14,8,13*2,8,13,14,8,13 ssm_out
+  20 token_embd
+layout 1 41 QUASAR-QAT/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-QUASAR-IQ2_XXS-00001-of-00002.gguf
+  30*11 attn_k attn_v indexer.k_proj indexer.q_proj
+  13*2,14*3,8,14,13*2,14,12 attn_output
+  23*10,12 attn_q
+  23*4,12,23*12,13,23,14,23*2,8,13*2,14,23*2,14,13 attn_qkv_gate
+  16*5,17,16*3,17,16*2,17*5,22,17,22*3,17*2,22*2,10,22*9,10,22,17,10,12 ffn_down_exps
+  8*41 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  29,16*19,17,22,16*3,17,16,22*9,16,22*3,12 ffn_gate_exps
+  29,16*16,17,16*2,17,22,17,16*2,17,16,22*13,12 ffn_up_exps
+  14 nextn.eh_proj
+  8 nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up
+  13 output
+  1 ple_conv1d
+  30 ple_key ple_value
+  30*30 ssm_beta_alpha
+  14*2,13*15,14,13,8,13*2,8,13*2,8,13,14,8,13 ssm_out
+  20 token_embd
+layout 1 41 QUASAR-QAT/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-QUASAR-IQ3_S-00001-of-00002.gguf
+  30*11 attn_k attn_v indexer.k_proj indexer.q_proj
+  14*2,8*5,14*2,8,12 attn_output
+  13*9,14,12 attn_q
+  13*4,14,13*12,14,13,8,13*2,8,14*2,8,13,23,8,14 attn_qkv_gate
+  11*24,21*2,11,21*2,23*2,21,23*2,21*2,11,21,11*2,12 ffn_down_exps
+  8*41 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  18*6,21*2,11*2,18,11*3,18*2,11*3,18,21,11*3,21*2,18,21*6,23,21*2,18,21*3,12 ffn_gate_exps
+  18*3,11,18*2,21*2,11*6,18,11*4,21*2,11*3,21*2,11,21*13,12 ffn_up_exps
+  14 nextn.eh_proj
+  8 nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up
+  13 output
+  1 ple_conv1d
+  30 ple_key ple_value
+  30*30 ssm_beta_alpha
+  8*2,14*15,8,14,8,14*2,8,14*2,8,14*2,8,14 ssm_out
+  20 token_embd
+layout 1 41 QUASAR-QAT/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-QUASAR-IQ3_XXS-00001-of-00002.gguf
+  30*11 attn_k attn_v indexer.k_proj indexer.q_proj
+  14*2,8*5,14,13,8,12 attn_output
+  23*2,13,23,13*3,23*2,13,12 attn_q
+  23,13*16,14,13,8,13*2,8,14*2,8,13,23,8,14 attn_qkv_gate
+  18*12,11*3,18*2,11,18,11*3,18,11,21*2,18,21*3,11,21*5,11,21,18,11,12 ffn_down_exps
+  8*41 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  22*3,18,22*2,18*4,22,18*3,22,18*4,22,18*6,22,21*9,18,21*3,12 ffn_gate_exps
+  22*3,18,22,18*9,22,18*2,11,18*3,11,18*5,21*13,12 ffn_up_exps
+  14 nextn.eh_proj
+  8 nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up
+  13 output
+  1 ple_conv1d
+  30 ple_key ple_value
+  30*30 ssm_beta_alpha
+  8*2,14*4,13,14*3,13,14*8,8,13,14,8,14*2,8,13,14,8,14 ssm_out
+  20 token_embd
+layout 1 41 QUASAR-QAT/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-QUASAR-Q2_K_XL-00001-of-00002.gguf
+  30*11 attn_k attn_v indexer.k_proj indexer.q_proj
+  14*2,8*4,14,13*2,8,12 attn_output
+  23*9,13,12 attn_q
+  23,13*4,23,13*11,14,13,8,13*2,8,13,14*2,13,23,14,13 attn_qkv_gate
+  22*2,10,22*3,10,22*5,18*3,22,18*2,10,18*4,10,18*2,10,18*6,21,18*2,10,18*3,12 ffn_down_exps
+  8*41 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  22*21,18,22*5,18*6,21,18*2,22,18*3,12 ffn_gate_exps
+  22*17,18,22*3,18*2,22*3,10,18*13,12 ffn_up_exps
+  14 nextn.eh_proj
+  8 nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up
+  13 output
+  1 ple_conv1d
+  30 ple_key ple_value
+  30*30 ssm_beta_alpha
+  8,14*2,13,14*2,13*2,14*2,13,14*2,13,14,13,14*3,8,13,14,8,14,13,8,13,14,8,13 ssm_out
+  20 token_embd
+layout 1 41 QUASAR-QAT/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-QUASAR-Q3_K_XL-00001-of-00002.gguf
+  30*11 attn_k attn_v indexer.k_proj indexer.q_proj
+  8*7,14*2,8,12 attn_output
+  13*2,14,13*6,14,12 attn_q
+  13,14*16,8,14,8,14*2,8,14,8*2,14,13,8,14 attn_qkv_gate
+  23*7,11,23*28,12,23*2,12*2 ffn_down_exps
+  8*41 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  21,11*5,23*2,11*8,23*3,21,23*2,11*2,23*2,11,23*9,21,23*3,12 ffn_gate_exps
+  21,11*5,23*2,11*4,23*2,11*2,23*3,21,23*6,11,23*13,12 ffn_up_exps
+  14 nextn.eh_proj output token_embd
+  8 nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  30*30 ssm_beta_alpha
+  8*2,14*2,8*2,14*2,8,14*2,8*2,14,8,14,8*2,14,8,14,8*2,14*2,8,14,8*2,14 ssm_out
+layout 1 41 QUASAR-QAT/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-QUASAR-Q4_K_M-00001-of-00002.gguf
+  30*11 attn_k attn_v indexer.k_proj indexer.q_proj
+  8*10,12 attn_output
+  14*10,12 attn_q
+  14*17,8,14,8,14*2,8*4,14,13,8*2 attn_qkv_gate
+  12*24,13*2,12,13*9,12*5 ffn_down_exps
+  8*41 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  23*29,13,23*2,13*4,23,13,23,12*2 ffn_gate_exps
+  23*29,13,23*2,13*5,23*3,12 ffn_up_exps
+  14 nextn.eh_proj output token_embd
+  8 nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up
+  1 ple_conv1d
+  30 ple_key ple_value
+  30*30 ssm_beta_alpha
+  8*30 ssm_out
+layout 1 41 Abiray/Qwen4-35B-A3B-GSQ-RCO-Uncensored-abliterated-GGUF/Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ2_S-00001-of-00002.gguf
+  30*10,12 attn_k attn_v
+  23,12,13,14*2,13,23*3,12*2 attn_output
+  12,23,12,13*2,23*5,12 attn_q
+  23*3,12,23*5,12,23,13*4,23,13*3,12,23*5,12,23*3,12 attn_qkv_gate
+  17,16*2,21,22,16,17*2,21*26,22,21,17,21,22,21,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  29,19,29,16,19*2,17,16*3,17,16*4,17,21,17,29,22,21,17,16*3,17*3,22,16*3,21*2,16,22,21,17,21*2,12 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  13 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value token_embd
+  30*30 ssm_beta_alpha
+  13,23,12*4,23,13,12,23*2,13*2,23,13*6,23,12,13,23,12*3,23,13,12 ssm_out
+layout 1 41 Abiray/Qwen4-35B-A3B-GSQ-RCO-Uncensored-abliterated-GGUF/Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_S-00001-of-00002.gguf
+  30*10,12 attn_k attn_v
+  8,14,13,8*2,14,23,13,12*3 attn_output
+  23*2,13*3,14,12,13,12,13,12 attn_q
+  23*2,12*2,14,13,12,13*7,14,13,14,13*6,23*2,12,23,13,23,13 attn_qkv_gate
+  21*2,22,21*5,23*26,21,18,21*4,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  16,29,16,17,22,21*3,18*2,21,18*3,21*4,18,21*3,22,21*14,18,21*2,12 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value token_embd
+  30*30 ssm_beta_alpha
+  23,12,13,12,13,14,13*3,14,13,8,14,8,13*3,14*2,8,13*5,12*2,13,14*2 ssm_out
+layout 1 41 Abiray/Qwen4-35B-A3B-GSQ-RCO-Uncensored-abliterated-GGUF/Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
+  30*10,12 attn_k attn_v
+  13,12,13,14*2,13,12,13,12*3 attn_output
+  23*2,12,13*3,23*4,12 attn_q
+  12,23,12,23,12*2,13,23,13*12,12,13,23*7,12 attn_qkv_gate
+  21,16,17,22,21*4,23*26,21,22,21,18,21*2,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  16,29,16,22,16,17,22,21,22,16,22*2,17,18,16,21*2,22*2,21*3,17,21*3,17,21,22,21*4,22,18,21*2,18,21*2,12 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value token_embd
+  30*30 ssm_beta_alpha
+  14,13,12,13*2,14,23,14,13,14,13*8,14*2,13,23,13,23*2,13,12,14,13,12 ssm_out
+layout 1 41 Abiray/Qwen4-35B-A3B-GSQ-RCO-Uncensored-abliterated-GGUF/Qwen4-35B-A3B-Uncensored-GSQ-RCO-Q2_K_XL-00001-of-00002.gguf
+  30*10,12 attn_k attn_v
+  23,12,13,14*2,13,23,13,12*3 attn_output
+  23*2,12,13*2,23*5,12 attn_q
+  23*2,12,23*3,12,23*2,12,23,13*4,23,13,23,13*2,23*7,12,23,12 attn_qkv_gate
+  21,16*2,22,18,22,21*2,23*26,22,18,17*2,22,21,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  16,19,16*3,17,16,17,16*2,22,17,16,17,16,21*2,22*2,21*3,17*3,22*5,21,22,21*2,22*2,21,18,17,21,12 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value token_embd
+  30*30 ssm_beta_alpha
+  13,23,12,23,13,23,12,13,12,13*4,23,13*7,23,13,23*2,12*2,13*2,12 ssm_out
+layout 1 41 Abiray/Qwen4-35B-A3B-GSQ-RCO-Uncensored-abliterated-GGUF/Qwen4-35B-A3B-Uncensored-GSQ-RCO-Q3_K-00001-of-00002.gguf
+  30*10,12 attn_k attn_v
+  8*10,12 attn_output attn_q
+  8*30 attn_qkv_gate ssm_out
+  11,10*3,11,10,11*2,23*26,11*2,10,42,10,11,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  42*2,10*13,11*2,10*2,11*7,10,11*4,10,11*6,13,11,12 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value token_embd
+  30*30 ssm_beta_alpha
+layout 1 41 Abiray/Qwen4-35B-A3B-GSQ-RCO-Uncensored-abliterated-GGUF/Qwen4-35B-A3B-Uncensored-GSQ-RCO-Q3_K_XL-00001-of-00002.gguf
+  30*10,12 attn_k attn_v
+  8*10,12 attn_output attn_q
+  8*30 attn_qkv_gate ssm_out
+  11*2,23,12,11*2,23*2,12*26,11*2,23,11*2,23,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  10*3,11*2,10,11*13,23,11,23,11*3,23,11,23,11*4,23*2,11*5,23,12 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value token_embd
+  30*30 ssm_beta_alpha
+layout 1 41 Abiray/Qwen4-35B-A3B-GSQ-RCO-Uncensored-abliterated-GGUF/Qwen4-35B-A3B-Uncensored-GSQ-RCO-Q3_K_XXS-00001-of-00002.gguf
+  30*10,12 attn_k attn_v
+  8*10,12 attn_output attn_q
+  8*30 attn_qkv_gate ssm_out
+  10,42,12,42,10*2,11,10,11*26,10*5,11,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  42*6,10*3,42,10,42*2,10*8,42,10*5,42,10*11,11,12 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  13 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value token_embd
+  30*30 ssm_beta_alpha
+layout 1 41 Abiray/Qwen4-35B-A3B-GSQ-RCO-Uncensored-abliterated-GGUF/Qwen4-35B-A3B-Uncensored-GSQ-RCO-Q4_K_S-00001-of-00002.gguf
+  30*10,12 attn_k attn_v
+  8*10,12 attn_output attn_q
+  8*30 attn_qkv_gate ssm_out
+  23*7,12*28,23*2,12,23*2,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  10,11*2,23*7,12,23,11*2,23*6,12,23*18,12*2 ffn_gate_exps ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value token_embd
+  30*30 ssm_beta_alpha
+layout 4 41 AtomicChat/Qwen4-35B-A3B-Uncensored-GSQ-RCO-GGUF/Qwen4-35B-A3B-Uncensored-v6-IQ1_S-GSQ.gguf
+  30*10,12 attn_k attn_v
+  8,14,13,8*2,14,23,13,12*3 attn_output
+  23*2,13*3,14,12,13,12,13,12 attn_q
+  23*2,12*2,14,13,12,13*7,14,13,14,13*6,23*2,12,23,13,23,13 attn_qkv_gate
+  19*26,29,19*9,29,19*2,29,12 ffn_down_exps
+  8*40,12 ffn_down_shexp ffn_gate_shexp ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  19*23,29,19*2,29,19,29,19,29,19,29*3,19,29*4,12 ffn_gate_exps
+  19*22,29*2,19*2,29*2,19,29*4,19,29*6,12 ffn_up_exps
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value token_embd
+  30*30 ssm_beta_alpha
+  23,12,13,12,13,14,13*3,14,13,8,14,8,13*3,14*2,8,13*5,12*2,13,14*2 ssm_out
+layout 1 41 Xylolabs/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-24GB-VRAM-FULL.gguf
+  8*11 attn_k attn_output attn_q attn_v
+  8*30 attn_qkv_gate ssm_out
+  23*4,21*32,23*4,14 ffn_down_exps
+  8*41 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  18*6,22,18,22*3,18,22*3,18,22*3,18,22*14,18*6,12 ffn_gate_exps ffn_up_exps
+  30*41 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj
+  30 nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up ple_conv1d
+  8 output ple_key ple_value token_embd
+  30*30 ssm_beta_alpha
+layout 1 41 Xylolabs/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-IQ1_S.gguf
+  13*9,14,8 attn_k attn_output attn_q attn_v
+  12*30 attn_qkv_gate ssm_out
+  16*32,17*8,14 ffn_down_exps
+  14*3,13*35,14*2,8 ffn_down_shexp
+  29*32,16*8,12 ffn_gate_exps
+  14*2,13*36,14*2,8 ffn_gate_shexp ffn_up_shexp
+  16*12,29*3,16,29*3,16,29*3,16,29*3,16,29*3,16*9,12 ffn_up_exps
+  8*40,30 hc_attn_down_inject hc_ffn_down_inject
+  12*40,30 hc_attn_up hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj output
+  30 nextn.hc_head_down nextn.hc_head_up ple_conv1d ple_key ple_value
+  8 output_hc_down output_hc_up
+  8*30 ssm_beta_alpha
+  20 token_embd
+layout 1 41 ngquocvinh/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-IQ1_M.gguf
+  29*10,12 attn_k attn_q
+  16*10,12 attn_output
+  12*30 attn_qkv_gate
+  12*11 attn_v
+  10*2,29*38,12 ffn_down_exps ffn_down_shexp
+  29*40,12 ffn_gate_exps ffn_gate_shexp ffn_up_exps ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_up
+  10,29*39,12 hc_ffn_down_inject
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  13 output
+  8 output_hc_down output_hc_up
+  30 ple_conv1d
+  29 ple_key ple_value
+  29*30 ssm_beta_alpha ssm_out
+  10 token_embd
+layout 1 41 ngquocvinh/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-IQ2_XXS.gguf
+  16*10,12 attn_k attn_output attn_q
+  12*30 attn_qkv_gate
+  12*11 attn_v
+  10*2,16*38,12 ffn_down_exps ffn_down_shexp
+  16*40,12 ffn_gate_exps ffn_gate_shexp ffn_up_exps ffn_up_shexp hc_attn_down_inject hc_attn_up hc_ffn_up
+  10,16*39,12 hc_ffn_down_inject
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  13 output
+  8 output_hc_down output_hc_up
+  30 ple_conv1d
+  16 ple_key ple_value
+  16*30 ssm_beta_alpha ssm_out
+  10 token_embd
+layout 1 41 oracomputing/Qwen4-35B-A3B-Ora-GGUF/Qwen4-35B-A3B-Ora-2.6bpw-00001-of-00002.gguf
+  21*3,23*2,12*2,23*3,12 attn_k
+  23*3,13*7,12 attn_output
+  21,23*9,12 attn_q
+  21*4,23*26 attn_qkv_gate
+  14*10,12 attn_v
+  17*15,22*15,17*5,16*5,12 ffn_down_exps
+  23*40,12 ffn_down_shexp
+  16*15,17*5,22*15,17*5,12 ffn_gate_exps
+  21*10,23*30,12 ffn_gate_shexp
+  16*5,17*5,16*5,22*15,17*10,12 ffn_up_exps
+  21*15,23*20,21*5,12 ffn_up_shexp
+  8*40,12 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up token_embd
+  13 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value
+  8*30 ssm_beta_alpha
+  23*12,13*18 ssm_out
+layout 1 41 oracomputing/Qwen4-35B-A3B-Ora-GGUF/Qwen4-35B-A3B-Ora-3.5bpw-00001-of-00002.gguf
+  13,14*9,12 attn_k
+  13*3,14*4,13*3,12 attn_output
+  23*3,13*6,23,12 attn_q
+  23*8,13*15,23*3,13,23*3 attn_qkv_gate
+  14*2,8*8,12 attn_v
+  18,22*4,18*10,21*20,18*5,12 ffn_down_exps
+  13*15,14*18,13,14*6,12 ffn_down_shexp
+  17*5,22*10,21*10,18*5,22*5,18*5,12 ffn_gate_exps
+  13*15,14,13*24,12 ffn_gate_shexp
+  22*2,17,22*12,21*15,18*5,22*5,12 ffn_up_exps
+  23*15,13*25,12 ffn_up_shexp
+  8*40,12 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  12 nextn.eh_proj nextn.hc_head_down nextn.hc_head_up
+  14 output
+  30 output_hc_down output_hc_up ple_conv1d ple_key ple_value token_embd
+  8*30 ssm_beta_alpha
+  13*14,14*3,13*2,14,13*10 ssm_out
+layout 1 40 hletrd/Qwen4-35B-A3B-Uncensored-GGUF/Qwen4-35B-A3B-Uncensored-IQ1_S.gguf
+  13*10 attn_k attn_output attn_q attn_v
+  12*30 attn_qkv_gate ssm_out
+  17*8,16*3,17,16*3,17,16*3,17,16*3,17,16*3,17,16*3,17*9 ffn_down_exps
+  13*40 ffn_down_shexp ffn_gate_shexp ffn_up_shexp
+  29*32,16*8 ffn_gate_exps ffn_up_exps
+  8*40 hc_attn_down_inject hc_ffn_down_inject
+  12*40 hc_attn_up hc_ffn_up
+  30*10 indexer.k_proj indexer.q_proj
+  13 output
+  8 output_hc_down output_hc_up
+  30 ple_conv1d ple_key ple_value
+  8*30 ssm_beta_alpha
+  20 token_embd
+layout 2 40 mradermacher/Qwen4-35B-A3B-OBLITERATED-i1-GGUF/Qwen4-35B-A3B-OBLITERATED.i1-IQ1_M.gguf
+  29*10 attn_k attn_q
+  16*10 attn_output
+  12*30 attn_qkv_gate
+  12*10 attn_v
+  10*3,29*37 ffn_down_exps
+  10*2,29*38 ffn_down_shexp
+  29*40 ffn_gate_exps ffn_gate_shexp ffn_up_exps ffn_up_shexp
+  30*40 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*10 indexer.k_proj indexer.q_proj
+  13 output
+  30 output_hc_down output_hc_up ple_conv1d
+  29 ple_key ple_value
+  30*30 ssm_beta_alpha
+  29*30 ssm_out
+  10 token_embd
+layout 2 40 mradermacher/Qwen4-35B-A3B-OBLITERATED-i1-GGUF/Qwen4-35B-A3B-OBLITERATED.i1-IQ1_S.gguf
+  19*10 attn_k attn_q
+  16*10 attn_output
+  12*30 attn_qkv_gate
+  12*10 attn_v
+  10*3,19*37 ffn_down_exps
+  10*2,19*38 ffn_down_shexp
+  19*40 ffn_gate_exps ffn_gate_shexp ffn_up_exps ffn_up_shexp
+  30*40 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*10 indexer.k_proj indexer.q_proj
+  13 output
+  30 output_hc_down output_hc_up ple_conv1d
+  19 ple_key ple_value
+  30*30 ssm_beta_alpha
+  19*30 ssm_out
+  10 token_embd
+layout 2 40 mradermacher/Qwen4-35B-A3B-OBLITERATED-i1-GGUF/Qwen4-35B-A3B-OBLITERATED.i1-IQ2_XXS.gguf
+  16*10 attn_k attn_output attn_q
+  12*30 attn_qkv_gate
+  12*10 attn_v
+  10*3,16*37 ffn_down_exps
+  10*2,16*38 ffn_down_shexp
+  16*40 ffn_gate_exps ffn_gate_shexp ffn_up_exps ffn_up_shexp
+  30*40 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*10 indexer.k_proj indexer.q_proj
+  13 output
+  30 output_hc_down output_hc_up ple_conv1d
+  16 ple_key ple_value
+  30*30 ssm_beta_alpha
+  16*30 ssm_out
+  10 token_embd
+layout 1 41 mradermacher/Qwen4-35B-A3B-StyleTune-i1-GGUF/Qwen4-35B-A3B-StyleTune.i1-IQ1_M.gguf
+  29*10,8 attn_k attn_q
+  16*10,8 attn_output
+  12*30 attn_qkv_gate
+  12*10,8 attn_v
+  10*3,29*37,8 ffn_down_exps
+  10*2,29*38,8 ffn_down_shexp
+  29*40,8 ffn_gate_exps ffn_gate_shexp ffn_up_exps ffn_up_shexp
+  30*41 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  8 nextn.eh_proj
+  30 nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up ple_conv1d
+  13 output
+  29 ple_key ple_value
+  30*30 ssm_beta_alpha
+  29*30 ssm_out
+  10 token_embd
+layout 1 41 mradermacher/Qwen4-35B-A3B-StyleTune-i1-GGUF/Qwen4-35B-A3B-StyleTune.i1-IQ1_S.gguf
+  19*10,8 attn_k attn_q
+  16*10,8 attn_output
+  12*30 attn_qkv_gate
+  12*10,8 attn_v
+  10*3,19*37,8 ffn_down_exps
+  10*2,19*38,8 ffn_down_shexp
+  19*40,8 ffn_gate_exps ffn_gate_shexp ffn_up_exps ffn_up_shexp
+  30*41 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  8 nextn.eh_proj
+  30 nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up ple_conv1d
+  13 output
+  19 ple_key ple_value
+  30*30 ssm_beta_alpha
+  19*30 ssm_out
+  10 token_embd
+layout 2 41 mradermacher/Swift-Qwen4-35B-A3B-Abliterated-i1-GGUF/Swift-Qwen4-35B-A3B-Abliterated.i1-IQ1_M.gguf
+  29*11 attn_k attn_q
+  16*11 attn_output
+  12*30 attn_qkv_gate
+  12*11 attn_v
+  10*3,29*38 ffn_down_exps
+  10*2,29*39 ffn_down_shexp
+  29*41 ffn_gate_exps ffn_gate_shexp ffn_up_exps ffn_up_shexp
+  30*41 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  29 nextn.eh_proj ple_key ple_value
+  30 nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up ple_conv1d
+  13 output
+  30*30 ssm_beta_alpha
+  29*30 ssm_out
+  10 token_embd
+layout 2 41 mradermacher/Swift-Qwen4-35B-A3B-Abliterated-i1-GGUF/Swift-Qwen4-35B-A3B-Abliterated.i1-IQ1_S.gguf
+  19*11 attn_k attn_q
+  16*11 attn_output
+  12*30 attn_qkv_gate
+  12*11 attn_v
+  10*3,19*38 ffn_down_exps
+  10*2,19*39 ffn_down_shexp
+  19*41 ffn_gate_exps ffn_gate_shexp ffn_up_exps ffn_up_shexp
+  30*41 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  19 nextn.eh_proj ple_key ple_value
+  30 nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up ple_conv1d
+  13 output
+  30*30 ssm_beta_alpha
+  19*30 ssm_out
+  10 token_embd
+layout 2 41 mradermacher/Swift-Qwen4-35B-A3B-Abliterated-i1-GGUF/Swift-Qwen4-35B-A3B-Abliterated.i1-IQ2_XXS.gguf
+  16*11 attn_k attn_output attn_q
+  12*30 attn_qkv_gate
+  12*11 attn_v
+  10*3,16*38 ffn_down_exps
+  10*2,16*39 ffn_down_shexp
+  16*41 ffn_gate_exps ffn_gate_shexp ffn_up_exps ffn_up_shexp
+  30*41 hc_attn_down_inject hc_attn_up hc_ffn_down_inject hc_ffn_up
+  30*11 indexer.k_proj indexer.q_proj
+  16 nextn.eh_proj ple_key ple_value
+  30 nextn.hc_head_down nextn.hc_head_up output_hc_down output_hc_up ple_conv1d
+  13 output
+  30*30 ssm_beta_alpha
+  16*30 ssm_out
+  10 token_embd

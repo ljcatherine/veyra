@@ -26,7 +26,7 @@
 enum { FLYING = 5 << 20 };
 enum { SHARE = 64 << 10 }; /* reads that meet within such a piece of a file both fetch it */
 enum { STACK = 128 << 10 }; /* of a reader */
-enum { BLOCK = 4096, PIECES = 128, THREADS_MAX = 96, QUEUE = 1 << 15, PART = 512 << 10, ROWS = 8192, NONE = 0xffff };
+enum { BLOCK = 4096, PIECES = 128, THREADS_MAX = 96, QUEUE = 1 << 15, PART = 512 << 10, ROWS = 8192, ROWS_BYTES = 16 << 20, NONE = 0xffff };
 
 /* A use counts for this much less with every token after it. */
 static const double DECAY = 0.995;
@@ -85,6 +85,7 @@ struct vy_experts {
     struct part queue[QUEUE];
     uint8_t *row;
     int row_token[ROWS];
+    uint32_t rows;
     struct vy_expert_stats stats;
     struct vy_need *_Atomic need; /* vy_experts_watch() */
 };
@@ -263,7 +264,11 @@ struct vy_experts *vy_experts_open(const char *folder, uint64_t model_bytes) {
     if (threads < 1) threads = 1;
     if (threads > THREADS_MAX) threads = THREADS_MAX;
     start_threads(x, threads);
-    if (!x->threads) { vy_experts_close(x); return NULL; }
+    /* Rows of the embeddings that were used last. Here, so that what the experts may take later is right for all types. */
+    const uint32_t row = x->head->embedding_row;
+    x->rows = !row ? 0 : row > ROWS_BYTES / ROWS ? ROWS_BYTES / row : ROWS;
+    x->row = malloc((size_t)x->rows * row + 1);
+    if (!x->threads || !x->row) { vy_experts_close(x); return NULL; }
     return x;
 }
 
@@ -699,16 +704,15 @@ bool vy_experts_after(struct vy_experts *x, uint32_t layer, uint32_t layers, uin
 bool vy_experts_embedding(struct vy_experts *x, const int *tokens, uint32_t count, uint8_t *out) {
     const uint32_t bytes = x->head->embedding_row;
     struct ticket t = {0};
-    if (!x->row && !(x->row = malloc((size_t)ROWS * bytes))) return false;
     for (uint32_t i = 0; i < count; i++) {
         if (tokens[i] < 0 || (uint32_t)tokens[i] >= x->head->embedding_rows) { finish(&t); return false; }
-        const uint32_t place = (uint32_t)tokens[i] % ROWS;
+        const uint32_t place = (uint32_t)tokens[i] % x->rows;
         if (x->row_token[place] == tokens[i]) memcpy(out + (size_t)i * bytes, x->row + (size_t)place * bytes, bytes);
         else submit(x, &t, x->head->embedding + (uint64_t)tokens[i] * bytes, NULL, out + (size_t)i * bytes, bytes);
     }
     if (!finish(&t)) return false;
     for (uint32_t i = 0; i < count; i++) {
-        const uint32_t place = (uint32_t)tokens[i] % ROWS;
+        const uint32_t place = (uint32_t)tokens[i] % x->rows;
         if (x->row_token[place] == tokens[i]) continue;
         memcpy(x->row + (size_t)place * bytes, out + (size_t)i * bytes, bytes);
         x->row_token[place] = tokens[i];

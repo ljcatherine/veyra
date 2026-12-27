@@ -77,15 +77,7 @@ fi
 
 [[ -z "${STAGES_ONLY:-}" ]] || { echo "== toolchain ready in $W"; exit 0; }
 
-# What the app is built from beside this repository: llama.cpp for ordinary GGUF files, and the interface kit.
-D="$W/app/third_party"
-mkdir -p "$D"
-[[ -e "$D/llama.cpp/.git" ]] || git init -q "$D/llama.cpp"
-if [[ "$(git -C "$D/llama.cpp" rev-parse -q --verify HEAD)" != 620d2225cc436ab0b001e3200e590e3b286ef9ab ]]; then
-    git -C "$D/llama.cpp" fetch -q --depth 1 https://github.com/ggml-org/llama.cpp 620d2225cc436ab0b001e3200e590e3b286ef9ab
-    git -C "$D/llama.cpp" checkout -q --detach --force FETCH_HEAD
-fi
-pin https://github.com/abhi245y/ps5-homebrew-ui "$D/ps5-homebrew-ui" bf44d80384d5b8f8f4f213cf98d748887211328d
+bash "$REPO/ps5/toolchain/sources.sh" "$W/app/third_party"
 
 if [[ -f "$PIN" ]]; then # the build wants a header that only its owner can read
     pin_copy=$(mktemp -d)/pin.h

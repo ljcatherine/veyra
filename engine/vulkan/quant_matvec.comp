@@ -447,8 +447,13 @@ float down_row(uint row,uint lane) {
     }
     return sum.x+sum.y;
 }
-const uint k_bytes=TYPE==12 ? 144 : TYPE==13 ? 176 : TYPE==14 ? 210 : 136;
-const bool k_min=TYPE==12 || TYPE==13;
+// 10 Q2_K, 11 Q3_K, 12 Q4_K, 13 Q5_K, 14 Q6_K, 23 IQ4_XS, 42 Q2_0. The first
+// two and the last only as paged experts, packed (vy_pack.c): four blocks of
+// Q2_0 are one, with their scales in front of the codes.
+const uint k_bytes=TYPE==12 ? 144 : TYPE==13 ? 176 : TYPE==14 ? 210 : TYPE==10 ? 84 : TYPE==11 ? 110 : TYPE==42 ? 72 : 136;
+const bool k_min=TYPE==12 || TYPE==13 || TYPE==10;
+// Where a block keeps its scale, and that of its minima.
+const uint k_scale=TYPE==14 ? 208 : TYPE==10 ? 80 : TYPE==11 ? 108 : 0, k_below=TYPE==10 ? 82 : 2;
 uint k_base(uint row,uint b) { return wbase/4+(row/8*(WIDTH/256)+b)*2*k_bytes; }
 uint k_word(uint base,uint row,uint off,uint j) {
     return packed_k ? w[base+8*(j/4)+row%8] : word(off+j);
@@ -459,13 +464,25 @@ uint k_byte(uint base,uint row,uint off,uint j) {
 uint k_half(uint base,uint row,uint off,uint j) {
     if (!packed_k) return halfword(off+j);
     if (TYPE==14 && j==208) return w[base+416+(row%8)/2]>>(16*(row%2));
+    if (TYPE==11 && j==108) return w[base+216+(row%8)/2]>>(16*(row%2));
     return k_word(base,row,off,j)>>(8*(j%4));
 }
 int q6_scale(uint base,uint row,uint off,uint i) {
     return int(k_byte(base,row,off,192+i)^128u)-128;
 }
+// Bytes from 0 to 15, less a number of at most 8 each, as signed bytes.
+uint k_less(uint v,uint four) { return ((v|0x80808080u)-four)^0x80808080u; }
 uint k_codes(uint base,uint row,uint off,uint g,uint lane) {
     uint j=4*lane;
+    if (TYPE==10 || TYPE==11) {
+        uint two=(k_word(base,row,off,(TYPE==10 ? 16 : 32)+16*(g/2)+4*(lane%4))>>(4*(g%2)+2*(lane/4)))&0x03030303u;
+        if (TYPE==10) return two;
+        return k_less(two|(((k_word(base,row,off,j)>>g)&0x01010101u)<<2),0x04040404u);
+    }
+    if (TYPE==42) {
+        uint c=k_byte(base,row,off,8+8*g+lane);
+        return k_less((c|(c<<6)|(c<<12)|(c<<18))&0x03030303u,0x01010101u);
+    }
     if (TYPE==23) return iq4_codes(k_word(base,row,off,8+16*g+4*(lane%4))>>(4*(lane/4)));
     if (TYPE==14) {
         uint lo=k_word(base,row,off,(g/4)*64+(g%2)*32+j), hi=k_word(base,row,off,128+(g/4)*32+j);
@@ -481,6 +498,12 @@ int iq4_xs_scale(uint base,uint row,uint off,uint g) {
 ivec2 k_factors(uint base,uint row,uint off,uint g,uint lane) {
     if (TYPE==23) return ivec2(iq4_xs_scale(base,row,off,g),0);
     if (TYPE==14) return ivec2(q6_scale(base,row,off,2*g+lane/4),0);
+    if (TYPE==42) return ivec2(1,0);
+    if (TYPE==10 || TYPE==11) {
+        uint i=2*g+lane/4, v=k_byte(base,row,off,TYPE==10 ? i : 96+i%8);
+        if (TYPE==10) return ivec2(v&15u,v>>4);
+        return ivec2(int(((v>>(4*(i/8)))&15u)|(((k_byte(base,row,off,104+i%4)>>(2*(i/4)))&3u)<<4))-32,0);
+    }
     uint hi=k_byte(base,row,off,8+g), lo=k_byte(base,row,off,4+g);
     if (g<4) return ivec2(lo&63u,hi&63u);
     return ivec2((hi&15u)|((k_byte(base,row,off,g)>>6)<<4),(hi>>4)|((lo>>6)<<4));
@@ -497,14 +520,24 @@ float k_row(uint row,uint lane,out float minimum) {
             acc+=f.x*dot4(int(k_codes(base,row,off,g,lane)),act);
             if ((t==12 && lane==g/2) || (t==13 && lane==0))
                 mins+=f.y*(bsum(xb,2*g)+bsum(xb,2*g+1));
+            if (t==42 && g%2==1) { // a scale for each 64 weights
+                float d=unpackHalf2x16(k_half(base,row,off,g-1)).x*uintBitsToFloat(x[xbase+xb]);
+                sum=ink_fma(d,float(acc),sum);
+                acc=0;
+            }
+        }
+        if (t==42) continue;
+        if (t==10) { // two of the sixteen minima in every lane, without a branch
+            uint i=lane%4*4+lane/4;
+            mins=int(k_byte(base,row,off,i)>>4)*bsum(xb,i)+int(k_byte(base,row,off,i+2)>>4)*bsum(xb,i+2);
         }
         float xd=uintBitsToFloat(x[xbase+xb]);
         if (t==14) {
             for (uint k=2*lane;k<=2*lane+1;k++)
                 acc-=32*q6_scale(base,row,off,k)*bsum(xb,k);
         }
-        float m=k_min ? -unpackHalf2x16(k_half(base,row,off,2)).x*xd : 0;
-        float d=unpackHalf2x16(k_half(base,row,off,TYPE==14 ? 208 : 0)).x*xd;
+        float m=k_min ? -unpackHalf2x16(k_half(base,row,off,k_below)).x*xd : 0;
+        float d=unpackHalf2x16(k_half(base,row,off,k_scale)).x*xd;
         sum=ink_fma(d,float(acc),sum);
         if (k_min) minimum=ink_fma(m,float(mins),minimum);
     }
@@ -1622,7 +1655,7 @@ void nvDownRows(uint row,uint lane,uint path,uint other,bool paired) {
 
 #endif
 const uint iq_bytes=TYPE==18 ? 98 : 82;
-const bool vy_k=(TYPE>=12 && TYPE<=14) || TYPE==23;
+const bool vy_k=(TYPE>=10 && TYPE<=14) || TYPE==23 || TYPE==42;
 void iqGateRows(uint l,uint row,uint path,uint other,bool paired) {
     uint lane=l%8;
     uint src=gl_SubgroupInvocationID&~7u;
@@ -1687,8 +1720,9 @@ void main() {
         precise float v=k_row(row,lane,minimum);
         v+=subgroupShuffleXor(v,4); v+=subgroupShuffleXor(v,2); v+=subgroupShuffleXor(v,1);
         if (k_min) {
-            precise float m=minimum+subgroupShuffleXor(minimum,2);
-            m+=subgroupShuffleXor(m,1); v+=m;
+            precise float m=minimum;
+            if (TYPE==10) m+=subgroupShuffleXor(m,4);
+            m+=subgroupShuffleXor(m,2); m+=subgroupShuffleXor(m,1); v+=m;
         }
         if (lane==0) y[iq_output(8*token+rank,row)]=v;
         return;
@@ -1723,13 +1757,13 @@ void main() {
 // Accumulate two tokens together, then restore the CPU block scales and sums.
 const uint bytes=TYPE==16 ? 66 : TYPE==17 ? 74 : TYPE==18 ? 98 : TYPE==21 ? 110 : TYPE==29 ? 56 : 82;
 #ifdef VY_EXPERT
-const bool vy_k=(TYPE>=12 && TYPE<=14) || TYPE==23;
+const bool vy_k=(TYPE>=10 && TYPE<=14) || TYPE==23 || TYPE==42;
 int vy_weight(uint row,uint b,uint g,uint lane,out float factor,out float below) {
     below=0;
     if (vy_k) {
         uint base=k_base(row,b), codes=k_codes(base,row,0,g,lane);
         ivec2 f=k_factors(base,row,0,g,lane);
-        factor=float(f.x); below=float(f.y);
+        factor=TYPE==42 ? unpackHalf2x16(k_half(base,row,0,g&~1u)).x : float(f.x); below=float(f.y);
         // Q6_K codes less 32, as signed bytes.
         return int(TYPE==14 ? (codes+0x60606060u)^0x80808080u : codes);
     }
@@ -1741,8 +1775,8 @@ int vy_weight(uint row,uint b,uint g,uint lane,out float factor,out float below)
 vec2 vy_scale(uint row,uint b) {
     if (vy_k) {
         uint base=k_base(row,b);
-        return vec2(unpackHalf2x16(k_half(base,row,0,TYPE==14 ? 208 : 0)).x,
-                    k_min ? -unpackHalf2x16(k_half(base,row,0,2)).x : 0);
+        return vec2(TYPE==42 ? 1 : unpackHalf2x16(k_half(base,row,0,k_scale)).x,
+                    k_min ? -unpackHalf2x16(k_half(base,row,0,k_below)).x : 0);
     }
     return vec2(iq_scale(row,b,bytes,0)*(TYPE==18 || TYPE==21 ? 1 : .125),0);
 }

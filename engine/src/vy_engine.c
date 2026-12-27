@@ -1,7 +1,7 @@
 /* Runs the engine by itself: as jobs of the lab title on the PS5, and as a
  * program on Linux, where its CPU backend gives the reference logits.
  *
- *   bench -m MODEL [-p PROMPT.txt] [-s 32,512,2048] [-n TOKENS] [-r RUNS]
+ *   bench -m MODEL [-p PROMPT.txt] [-s 32,512,2000-2048] [-n TOKENS] [-r RUNS]
  *         [-c CTX] [-ctk TYPE] [-ctv TYPE] [-mtp DRAFT] [-b CHUNK] [-t THREADS]
  *         [-logits DIR] [-warm] [-cpu] [-draft DRAFT.gguf] [-margin M] [-nll]
  *         [-empty] [-file FILE]
@@ -44,6 +44,7 @@
 
 int vy_q36_bench_main(int argc, char **argv);
 #ifdef __PROSPERO__
+#include <ps5platform/heap.h>
 int veyra_serve_main(int argc, char **argv);
 #endif
 
@@ -56,6 +57,17 @@ static double now(void) {
 static double free_gib(void) {
     const uint64_t left = vy_free_memory(NULL);
     return left ? left / 1073741824.0 : -1;
+}
+
+/* What malloc has taken of the same memory. */
+static double heap_mib(void) {
+#ifdef __PROSPERO__
+    struct ps5_heap_stats heap;
+    ps5_heap_stats(&heap);
+    return heap.mapped_bytes / 1048576.0;
+#else
+    return -1;
+#endif
 }
 
 static double free_piece_gib(void) {
@@ -102,7 +114,7 @@ static char *read_text(const char *path) {
 struct options {
     const char *model, *prompt, *logits, *draft, *file;
     float margin;
-    int sizes[16], size_count, tokens, runs, ctx;
+    int sizes[2048], size_count, tokens, runs, ctx;
     bool warm, nll, empty;
     q36_engine_options engine;
 };
@@ -142,8 +154,13 @@ static bool parse(struct options *o, int argc, char **argv) {
         else if (!strcmp(a, "-ctv")) ctv = v;
         else if (!strcmp(a, "-s")) {
             o->size_count = 0;
-            for (char *s = (char *)v; *s && o->size_count < 16;) {
-                o->sizes[o->size_count++] = (int)strtol(s, &s, 10);
+            for (char *s = (char *)v; *s;) {
+                const int first = (int)strtol(s, &s, 10), last = *s == '-' ? (int)strtol(s + 1, &s, 10) : first;
+                if ((*s && *s != ',') || last < first || last - first >= (int)(sizeof o->sizes / sizeof *o->sizes) - o->size_count) {
+                    printf("FAIL bad sizes %s\n", v);
+                    return false;
+                }
+                for (int size = first; size <= last; size++) o->sizes[o->size_count++] = size;
                 if (*s) s++;
             }
         } else { printf("FAIL unknown option %s\n", a); return false; }
@@ -351,10 +368,10 @@ static int run(q36_engine *e, q36_session *s, const struct options *o, const q36
     qsort(itl, (size_t)steps, sizeof *itl, by_value);
     max = itl[steps - 1];
     printf("{\"prompt\":%d,\"run\":%d,\"pp_tps\":%.2f,\"ttft_ms\":%.2f,\"tokens\":%d,\"tg_tps\":%.2f,\"steps\":%d,"
-           "\"step_ms_p50\":%.3f,\"step_ms_p95\":%.3f,\"step_ms_p99\":%.3f,\"step_ms_max\":%.3f,\"kv_mib\":%.1f,\"free_gib\":%.3f,\"free_piece_gib\":%.3f,"
+           "\"step_ms_p50\":%.3f,\"step_ms_p95\":%.3f,\"step_ms_p99\":%.3f,\"step_ms_max\":%.3f,\"kv_mib\":%.1f,\"free_gib\":%.3f,\"free_piece_gib\":%.3f,\"heap_mib\":%.1f,"
            "\"logits_hash\":\"%08x\",\"tokens_hash\":\"%08x\"}\n",
            size, number, (size - made_up) / (first - t0), (first - t0) * 1e3, made, made / (last - begin), steps,
-           itl[steps / 2], itl[steps * 95 / 100], itl[steps * 99 / 100], max, q36_session_kv_bytes(s) / 1048576.0, free_gib(), free_piece_gib(),
+           itl[steps / 2], itl[steps * 95 / 100], itl[steps * 99 / 100], max, q36_session_kv_bytes(s) / 1048576.0, free_gib(), free_piece_gib(), heap_mib(),
            logits_hash, hash(ids, (size_t)made * sizeof *ids));
     if (o->file) return !reload(e, s, o, size, file_bytes, saved, ids, made);
     return 0;
@@ -373,10 +390,10 @@ static int bench(int argc, char **argv) {
     double io_seconds;
     vy_model_io_stats(&io_bytes, &io_seconds);
     printf("{\"model\":\"%s\",\"backend\":\"%s\",\"ctx\":%d,\"ctk\":\"%s\",\"ctv\":\"%s\",\"mtp\":%d,\"load_s\":%.2f,\"session_s\":%.2f,"
-           "\"read_gib\":%.3f,\"read_s\":%.2f,\"free_gib_before\":%.3f,\"free_gib_after\":%.3f,\"free_piece_gib\":%.3f}\n",
+           "\"read_gib\":%.3f,\"read_s\":%.2f,\"free_gib_before\":%.3f,\"free_gib_after\":%.3f,\"free_piece_gib\":%.3f,\"heap_mib\":%.1f}\n",
            q36_engine_model_name(e), q36_backend_name(o.engine.backend), o.ctx, q36_kv_cache_type_name(o.engine.cache_type_k),
            q36_kv_cache_type_name(o.engine.cache_type_v), q36_engine_mtp_draft_tokens(e), opened - t0, now() - opened,
-           io_bytes / 1073741824.0, io_seconds, before, free_gib(), free_piece_gib());
+           io_bytes / 1073741824.0, io_seconds, before, free_gib(), free_piece_gib(), heap_mib());
 
     char *text = read_text(o.prompt);
     q36_tokens prompt = {0};
