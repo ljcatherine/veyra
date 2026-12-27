@@ -300,14 +300,15 @@ void Ui::draw_home(DrawList & l) const {
         } else {
             float at = r.y + 94;
             for (const auto & s : name_lines(f_.semibold, L.model_label, 28, r.w - 56, 2)) text(l, f_.semibold, s, r.x + 28, at, 28, kInk), at += 36;
-            at = r.y + 188;
-            const auto row = [&](const char * k, const std::string & v) {
-                text(l, f_.regular, k, r.x + 28, at, 22, kMuted), text(l, f_.semibold, v, r.x + r.w - 28, at, 22, kInk, Align::right), at += 42;
-            };
-            row("Engine", L.engine.empty() ? kDash : L.engine);
-            row("Size", fmt("%.1f GiB", L.model_gib));
-            row("Context", L.ctx ? with_commas(L.ctx) + " tokens" : kDash);
-            row("Written", with_commas(L.tokens) + " tokens");
+            // How full its context is. From 80 % on, chats are summed up.
+            const float used = L.ctx ? std::min(1.0f, (float) L.ctx_used / (float) L.ctx) : 0, cx = r.x + 98, cy = r.y + 236;
+            l.ring(cx, cy, 70, 13, kEdge);
+            if (used > 0) l.arc(cx, cy, 70, 13, 0, std::max(0.02f, 6.2832f * used), used >= 0.8f ? kWarn : kIndigo);
+            text(l, f_.semibold, !L.ctx ? kDash : used > 0 && used < 0.01f ? "<1%" : fmt("%.0f%%", 100 * used), cx, cy + 11, 31, kInk, Align::center);
+            text(l, f_.regular, "Context used", cx + 98, cy - 32, 22, kMuted);
+            text(l, f_.semibold, L.ctx ? with_commas(L.ctx_used) : kDash, cx + 98, cy + 9, 32, kInk);
+            if (L.ctx) text(l, f_.regular, "of " + with_commas(L.ctx) + " tokens", cx + 98, cy + 44, 22, kMuted);
+            line_of(l, f_.regular, (L.engine.empty() ? "" : L.engine + kDot) + with_commas(L.tokens) + " tokens written", r.x + 28, r.y + 352, 21, r.w - 56, kFaint);
         }
     }
     {   // Connect.

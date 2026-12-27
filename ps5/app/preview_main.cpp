@@ -54,6 +54,7 @@ bool load_font(hui::gfx::Renderer & r, const std::string & path, hui::gfx::Font 
 bool  g_veyra = true;
 uint32_t g_kernels = 0;  // > 0: and the GPU's programs are being made
 float g_loading = -1;  // >= 0: draw the loading state at this progress
+uint32_t g_used = 187432;  // tokens of the context
 float g_reading = -1;  // >= 0: a long prompt is read this far
 
 veyra::Live sample(float seconds, bool generating) {
@@ -147,7 +148,7 @@ veyra::Live sample(float seconds, bool generating) {
         L.gpu_busy = 0;
     }
     if (g_veyra) {
-        L.engine = "Veyra", L.model_label = "Qwen4-35B-A3B-UD-IQ3_XXS", L.preset = "Qwen 4", L.model_gib = 13.6, L.ctx = 524288, L.kv_type = "q8_0";
+        L.engine = "Veyra", L.model_label = "Qwen4-35B-A3B-UD-IQ3_XXS", L.preset = "Qwen 4", L.model_gib = 13.6, L.ctx = 524288, L.ctx_used = g_used, L.kv_type = "q8_0";
         L.gen_tps = generating ? 78.4f : 0, L.prompt_tps = 212;
         for (float & v : L.gen_history) v *= 3.8f;
         L.drafts_sent = 5210, L.drafts_kept = 3604, L.experts = 10240, L.experts_held = 7420, L.experts_asked = 1843200, L.experts_missed = 21400, L.drive_mbps = generating ? 611 : 0;
@@ -340,6 +341,7 @@ int main(int argc, char ** argv) {
     dash.set_chat(chat);
     step(60, {}, true);
     shot("02-home");
+    g_used = 441200, step(30, {}, true), shot("02-home-full"), g_used = 187432;
     for (int i = 0; i < 2; i++) step(12, nav(Direction::right), true);
     step(30, nav(Direction::down), true);
     shot("03-home-focus");

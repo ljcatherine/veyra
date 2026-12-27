@@ -17,6 +17,7 @@ Qwen4 and its variants go straight onto the console: no computer, no preparation
 - The screen and `veyra ps5 status` say how much of a question is read and how long the rest takes, with both engines.
 - The app on the television says when a new version is out. It learns that from veyra.liamjc.dev, and only after you said yes
   to its one question. Veyra Engine and the program on a computer never look.
+- The app's home page shows as a ring how much of the context is used.
 - Settings, About has a button to star Veyra on GitHub, with a code for your phone.
 - `veyra ps5 pack NAME` takes a Qwen4 apart that is on the console already. `veyra ps5 delete NAME` removes a model.
 - Tests on every push, on Linux and Windows.
