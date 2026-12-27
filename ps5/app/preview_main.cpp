@@ -55,6 +55,7 @@ bool  g_veyra = true;
 uint32_t g_kernels = 0;  // > 0: and the GPU's programs are being made
 float g_loading = -1;  // >= 0: draw the loading state at this progress
 uint32_t g_used = 187432;  // tokens of the context
+std::string g_newer;       // a version that is out
 float g_reading = -1;  // >= 0: a long prompt is read this far
 
 veyra::Live sample(float seconds, bool generating) {
@@ -157,7 +158,7 @@ veyra::Live sample(float seconds, bool generating) {
         for (auto & r : L.models) r.current = false;
         L.models.insert(L.models.begin(), m);
     } else L.engine = "llama.cpp";
-    L.newer = "9.9.9";
+    L.newer = g_newer;
     if (g_reading >= 0) L.reading_of = 41250, L.reading = (uint32_t) (g_reading * 41250), L.reading_left = (1 - g_reading) * 41250 / 640, L.gen_tps = 0;
     return L;
 }
@@ -384,7 +385,7 @@ int main(int argc, char ** argv) {
     dash.go(Page::settings), step(40, {}, true), shot("20-settings");
     for (int i = 0; i < 7; i++) step(12, nav(Direction::down), true);
     step(40, {}, true), shot("21-settings-more");
-    dash.go(Page::about), step(40, {}, true), shot("22-about");
+    g_newer = "9.9.9", dash.go(Page::about), step(40, {}, true), shot("22-about");
     step(30, press(Action::confirm), true), shot("27-star"), step(10, press(Action::back), true);
     step(30, press(Action::back), true), shot("23-rail");
     dash.set_busy("Switching models", "Unloading Qwen4-35B-A3B-UD-IQ3_XXS, then the app restarts with gpt-oss-20b-MXFP4"), step(30, {}, true), shot("24-busy"), dash.set_busy("");
