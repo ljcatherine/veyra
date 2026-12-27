@@ -174,7 +174,7 @@ std::optional<Manage::Reply> Manage::handle(const std::string & method, const st
         if (const std::string repo = field("repo"); !repo.empty()) {
             if (!is_repo(repo)) return error(400, "a repository looks like owner/name");
             out = { { "repo", repo }, { "files", json::array() } };
-            for (const auto & f : market_.files_of(repo, &why)) {
+            for (const auto & f : market_.files_with_speed(repo, &why)) {
                 out["files"].push_back({ { "name", f.name }, { "bytes", f.all_bytes() }, { "too_big", f.fits == 0 }, { "best", f.best } });
                 if (f.speed > 0) out["files"].back()["tokens_per_second"] = std::lround(f.speed);
             }

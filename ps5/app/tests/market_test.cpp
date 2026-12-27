@@ -63,7 +63,7 @@ int main() {
 
     const std::string good = fake::gguf("qwen4exp", 3), other = fake::gguf("qwen4exp", 4), bad = fake::gguf("qwen4exp", 2, 192), plain = fake::gguf("llama", 2, 0);
     a_repository("b/free", { { "UD/Free-Q3-00001-of-00002.gguf", good }, { "UD/Free-Q3-00002-of-00002.gguf", fake::gguf("qwen4exp", 1, 0) }, { "Free-Q2.gguf", other },
-                             { "Free-fewer.gguf", bad }, { "mmproj-F16.gguf", "x" }, { "engram/Free-ngram-Q8_0.gguf", "x" }, { "mtp-Free.gguf", "x" } });
+                             { "Free-fewer.gguf", bad }, { "mmproj-F16.gguf", "x" }, { "engram/Free-ngram-Q8_0.gguf", "x" }, { "mtp-Free.gguf", "x" }, { "MTP/dflash-draft-Q8_0.gguf", "x" } });
     a_repository("a/small", { { "two-00001-of-00002.gguf", plain }, { "two-00002-of-00002.gguf", "the rest" }, { "wrong.gguf", plain }, { "one.gguf", plain } });
     fake::pages[hub + "/a/small/resolve/main/wrong.gguf"].back() ^= 1;
 
@@ -137,6 +137,12 @@ int main() {
         assert(order == "A-Q2_KB-BF16C-IQ3_SD");
         if (first >= 3 * vocabulary) printf("market: %llu bytes for the headers, the vocabulary has %llu\n", (unsigned long long) first, (unsigned long long) vocabulary);
         assert(first > 2 * vocabulary && first < 3 * vocabulary && open() < 5000);
+        // A computer that asks for the list gets the same in one answer, from a console that knows nothing yet.
+        fake::pages[hub + "/api/models/c/words?expand%5B%5D=gguf"] = R"({"id":"c/words","gguf":{"architecture":"qwen4exp"}})";
+        auto third = a_market();
+        const auto told = third->files_with_speed("c/words", &error);
+        assert(error.empty() && told.size() == 4 && std::all_of(told.begin(), told.end(), [](const MarketFile & f) { return f.speed > 0 && f.fits == 1; }));
+        assert(third->files_with_speed("a/small", &error).size() == 3 && error.empty());
     }
 
     // No room for the model and the n-grams it brings along: nothing starts.

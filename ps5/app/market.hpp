@@ -106,7 +106,9 @@ class Market {
 
     // Ask Hugging Face and wait for the answer; `error` says why there is none.
     std::vector<MarketRepo> find(const std::string & query, std::string * error);
-    std::vector<MarketFile> files_of(const std::string & repo, std::string * error);
+    std::vector<MarketFile> files_of(const std::string & repo, std::string * error, bool * qwen4 = nullptr);
+    // The same, with what the headers of a Qwen4's files say: their size on the drive and their speed.
+    std::vector<MarketFile> files_with_speed(const std::string & repo, std::string * error);
 
     void search(const std::string & query);
     void open_repo(int index);
@@ -122,11 +124,12 @@ class Market {
     void set_loaded(bool model) { loaded_ = model; }  // beside a model a download takes less of the console
 
   private:
-    struct PlanJob { std::string repo; MarketFile file; };
+    struct PlanJob { std::string repo; MarketFile file; std::shared_ptr<int> wanted = {}; };  // wanted: shared with who waits for it
     void run(std::atomic<bool> & flag, std::function<void()> job);
     void plan(PlanJob job);        // under mutex_: queues it
     void more_planners(int most);  // under mutex_: starts threads until there are so many
     void planner();
+    bool known(const std::string & repo, MarketFile & f) const;  // under mutex_: its header was read before
     void judge(MarketFile & f, const std::string & start) const;  // from the start of the file
     std::string read_header(Https & https, const PlanJob & job, std::string * error);
     void worker();                 // the download thread: the queue in order, one at a time

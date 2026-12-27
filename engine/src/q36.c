@@ -12012,7 +12012,10 @@ int q36_engine_open(q36_engine **out, const q36_engine_options *opt) {
         return 1;
     }
 #endif
-    if (q36_backend_uses_graph(opt->backend) && !q36_gpu_init()) return 1;
+    if (q36_backend_uses_graph(opt->backend) && !q36_gpu_init()) {
+        fprintf(stderr, "veyra: no graphics card here that the engine can use. veyra doctor says what is missing\n");
+        return 1;
+    }
 #endif
     e = xcalloc(1, sizeof(*e));
     e->distributed = opt->distributed;

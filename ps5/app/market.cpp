@@ -22,6 +22,7 @@ extern "C" {
 #include <memory>
 #include <new>
 #include <pthread.h>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 
@@ -382,7 +383,7 @@ std::vector<MarketRepo> Market::find(const std::string & query, std::string * er
     return repos;
 }
 
-std::vector<MarketFile> Market::files_of(const std::string & repo, std::string * error) {
+std::vector<MarketFile> Market::files_of(const std::string & repo, std::string * error, bool * qwen4) {
     MarketRepo about;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -403,7 +404,7 @@ std::vector<MarketFile> Market::files_of(const std::string & repo, std::string *
         const std::string path = e.value("path", std::string()), base = small(base_name(path));
         // Projectors, tables of n-grams, draft layers and statistics are not models of their own.
         if (!ends_with(path, ".gguf") || base.find("mmproj") != std::string::npos || base.find("ngram") != std::string::npos ||
-            base.find("imatrix") != std::string::npos || base.rfind("ple-", 0) == 0 || base.rfind("mtp-", 0) == 0) {
+            base.find("imatrix") != std::string::npos || base.rfind("ple-", 0) == 0 || base.rfind("mtp-", 0) == 0 || base.rfind("dflash", 0) == 0) {
             continue;
         }
         MarketFile f;
@@ -456,6 +457,44 @@ std::vector<MarketFile> Market::files_of(const std::string & repo, std::string *
         const bool big = a.fits == 0, model = says_type(a.name);
         return a.best != b.best ? a.best : model != says_type(b.name) ? model : big != (b.fits == 0) ? !big : big ? a.all_bytes() < b.all_bytes() : about.qwen4() ? a.bytes < b.bytes : a.all_bytes() > b.all_bytes();
     });
+    if (qwen4) {
+        *qwen4 = about.qwen4();
+    }
+    return files;
+}
+
+bool Market::known(const std::string & repo, MarketFile & f) const {
+    const auto found = judged_.find(repo + "/" + f.name + "@" + f.sha256);
+    if (found == judged_.end()) {
+        return false;
+    }
+    f = found->second;
+    return true;
+}
+
+std::vector<MarketFile> Market::files_with_speed(const std::string & repo, std::string * error) {
+    bool qwen4 = false;
+    std::vector<MarketFile> files = files_of(repo, error, &qwen4);
+    if (!qwen4) {
+        return files;
+    }
+    const auto wanted = std::make_shared<int>();
+    std::unique_lock<std::mutex> lock(mutex_);
+    for (size_t i = files.size(); i-- > 0;) {
+        if (!known(repo, files[i])) {
+            plans_.push_back({ repo, files[i], wanted });
+        }
+    }
+    more_planners(words_ ? 4 : 1);
+    // Every job holds a share until it is done or dropped. What takes longer than an answer may is left without a speed.
+    for (int tenths = 0; wanted.use_count() > 1 && tenths < 450; tenths++) {
+        lock.unlock();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        lock.lock();
+    }
+    for (auto & f : files) {
+        known(repo, f);
+    }
     return files;
 }
 
@@ -502,10 +541,7 @@ void Market::open_repo(int index) {
             // Of a Qwen4 every file may run, and how fast is the question: all of them are read, the first one first.
             for (size_t i = files.size(); i-- > 0;) {
                 MarketFile & f = r.files[i];
-                const auto known = judged_.find(id + "/" + f.name + "@" + f.sha256);
-                if (known != judged_.end()) {
-                    f = known->second;
-                } else if (r.qwen4()) {
+                if (!known(id, f) && r.qwen4()) {
                     f.checking = true;
                     plans_.push_back({ id, f });
                 }
